@@ -133,6 +133,7 @@ async def api_state(request: web.Request) -> web.Response:
             )
 
         restart_pending = lms_bridge.rules_pending(cfg)
+        last_save = dict(request.app["last_save"])
     players = await lms_bridge.query_lms_players()
 
     peq_text = ""
@@ -155,6 +156,7 @@ async def api_state(request: web.Request) -> web.Response:
         "runtime_config": runtime_cfg,
         "restart_pending": restart_pending,
         "config_digest": config_digest,
+        "last_save": last_save,
         "effects_catalog": enriched,
         "players": players,
         "player_caps": storage.load_player_caps(),
@@ -239,7 +241,7 @@ async def api_save(request: web.Request) -> web.Response:
     if not isinstance(body, dict):
         return web.json_response({"ok": False, "message": tr("Request body must be a JSON object")}, status=400)
 
-    allowed_body_keys = {"config", "apply_lms", "live_reapply", "recovery", "expected_digest", "allow_restart"}
+    allowed_body_keys = {"config", "apply_lms", "live_reapply", "recovery", "expected_digest", "allow_restart", "save_id"}
     extra_body_keys = sorted(set(body.keys()) - allowed_body_keys)
     if extra_body_keys:
         return web.json_response(
@@ -255,6 +257,9 @@ async def api_save(request: web.Request) -> web.Response:
         return web.json_response({"ok": False, "message": tr("apply_lms, live_reapply, and recovery must be booleans")}, status=400)
     if raw_expected_digest is not None and not isinstance(raw_expected_digest, str):
         return web.json_response({"ok": False, "message": tr("expected_digest must be a string or null")}, status=400)
+    save_id = body.get("save_id", "")
+    if not isinstance(save_id, str) or len(save_id) > 64:
+        return web.json_response({"ok": False, "message": tr("save_id must be a short string")}, status=400)
     # An old tab can fetch today's revision with "Reset" but still cannot confirm a restart or edit the new cards.
     panel_save = request.headers.get("Origin") or ("recovery" in body and raw_expected_digest is not None)
     if panel_save and raw_apply and "config" in body and "allow_restart" not in body:
@@ -466,6 +471,7 @@ async def api_save(request: web.Request) -> web.Response:
                 return web.json_response({"ok": False, "rollback_ok": rollback_ok, "message": msg}, status=500)
 
             new_digest = storage._digest_bytes_state(new_prof_bytes, True)
+            request.app["last_save"].update(id=save_id, digest=new_digest)
 
             ok = True
             restarted = False
@@ -586,6 +592,7 @@ async def _panel_language(request: web.Request, handler) -> web.StreamResponse:
 async def _on_startup(app: web.Application) -> None:
     app["http_client"] = ClientSession(timeout=ClientTimeout(total=2.0))
     app["pending_reapply"] = {}
+    app["last_save"] = {}  # which save of which page wrote the settings, for a page that was closed before the answer
     if constants.MANAGED:
         app["rules_task"] = asyncio.create_task(_apply_rules(app["http_client"]))
 

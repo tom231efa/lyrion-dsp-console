@@ -92,7 +92,7 @@
       "id": "otl_hd820",
       "name": "OTL tube headphone amp",
       "vendor": "0–120 Ω",
-      "official_desc": "Softens headphone bass; output impedance load is fixed to the HD 820.",
+      "official_desc": "Softens headphone bass; choose a measured model or enter a custom impedance.",
       "engine": "builtin_otl_hd820",
       "stage": "post",
       "config": {}

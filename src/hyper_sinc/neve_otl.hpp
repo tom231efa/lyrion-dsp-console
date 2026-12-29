@@ -1,6 +1,6 @@
 #pragma once
 
-#include "analog_math.hpp"
+#include "otl_load.hpp"
 
 namespace brand_dsp {
 
@@ -113,17 +113,41 @@ private:
 // The OTL output stage sees the level at the headphones, including the room and the final gain.
 // Schiit Valhalla 3 APx, May 2025, pp. 8, 21: H2 at 1 V, high (300 ohm) and low (32 ohm + multiplier).
 struct OtlH2 {
-    static double coefficient(double r) noexcept {
+    static constexpr double reference = 380.6; // HD 820, Howard's left capsule at 1 kHz
+
+    // Crack, 5814 driver and 3 kohm cathode resistor. At fixed output voltage the follower's
+    // second-order term scales as G^2 / (1 + r G), the opposing driver's as 1 + r G.
+    // inferred: the 5998 THD sweep at 1 Vrms is mostly H2. Fitting +0.60, +0.09, -0.19 %
+    // (300, 600, 100k) gives a/b = 441467 ohm^2 at 75 ohms. For the 6080, 0.92 % at 300
+    // and -45 dBc at 380.6 give 624100. Only their ratios to the HD 820 set the load effect.
+    static double load_scale(double r, double z) noexcept {
+        // Valhalla 3 has a White cathode follower. The 32 ohm test also changes the gain
+        // and engages the multiplier. inferred: hold H2 per volt fixed through 43 ohms,
+        // then blend to the Crack on the same log resistance axis as the level calibration.
+        if (r <= 43.0) return 1.0;
+        const double ratio = std::lerp(441467.0, 624100.0, std::max(0.0, (r - 75.0) / 45.0));
+        const auto distortion = [&](double load) {
+            const double g = 1.0 / 3000.0 + 1.0 / load, d = 1.0 + r * g;
+            return ratio * g * g / d - d;
+        };
+        const double mix = std::min(1.0, std::log(r / 43.0) / std::log(75.0 / 43.0));
+        return std::lerp(1.0, distortion(z) / distortion(reference), mix);
+    }
+
+    static double coefficient(double r, double z) noexcept {
         if (r <= 1e-9) return 0.0;
-        // inferred: Crack 6080 family into the HD 820 at 1 kHz, -45 dBc. Keep its negative sign throughout
+        // inferred: Crack 6080 family into the HD 820 at 1 kHz, -45 dBc. Keep the reference sign
         // (V3 phase unknown) and interpolate dB against log R. Continue the low segment smoothly to zero.
         const double db = r <= 43.0 ? -66.3 + 10.1 * std::log(r / 25.0) / std::log(43.0 / 25.0)
                                     : -56.2 + 11.2 * std::log(r / 43.0) / std::log(120.0 / 43.0);
         // inferred: 0 dBFS sine = 0.5 Vrms. H2/fundamental = |c2| * peak / 2, so at 1 V it is |c2|.
-        return -std::pow(10.0, db / 20.0);
+        const double base = -std::pow(10.0, db / 20.0);
+        // inferred: equal apparent power at 1 kHz, including custom loads of unknown sensitivity.
+        if (z == reference) return base;
+        return base * load_scale(r, z) * std::sqrt(z / reference);
     }
 
-    double c2 = 0.0;
+    double c2 = 0.0, knee = 4.0;
     size_t delay = 0;
     int64_t ramp = 0;
     double gain = 1.0, a1 = 0.0, a2 = 0.0;
@@ -136,11 +160,14 @@ struct OtlH2 {
     };
     PerChannel<Channel> state;
 
-    void configure(double fs, double r) {
-        c2 = coefficient(r);
-        delay = c2 == 0.0 || fs >= 176400.0 ? 0 : (fs < 64000.0 ? 80 : 24);
-        ramp = c2 == 0.0 ? 0 : static_cast<int64_t>(fs / 1000.0); // 1 ms at unjoined cuts
-        if (c2 == 0.0) return;
+    void configure(double fs, double r, double z) {
+        c2 = coefficient(r, z);
+        // Limit the slope of the added term, even above full scale. At the lowest impedance
+        // the soft knee is still above twice full scale, and |2 c2 x| stays below 0.625.
+        knee = std::abs(c2) > 0.0625 ? 0.25 / std::abs(c2) : 4.0;
+        delay = r <= 1e-9 || fs >= 176400.0 ? 0 : (fs < 64000.0 ? 80 : 24);
+        ramp = r <= 1e-9 ? 0 : static_cast<int64_t>(fs / 1000.0); // 1 ms at unjoined cuts
+        if (r <= 1e-9) return;
         // inferred: 15 Hz Butterworth, only on the added signal. -0.005 dB at the measured 80 Hz difference tone.
         const LD t = std::tan(15.0L * PI_LD / static_cast<LD>(fs));
         const auto hp = make_bq2_from_u(0.0L, 0.0L, 1.0L, t * t, std::numbers::sqrt2_v<LD> * t, 1.0L);
@@ -164,7 +191,7 @@ struct OtlH2 {
         double u = s.u, v = s.v;
         // G (x + c2 G HP[x^2]) = G x + c2 HP[(G x)^2]. G may have changed for a neighbour.
         const double scale = c2 * post_gain * gain;
-        const double limit = 4.0 / post_gain; // inferred: above 2 Vrms, limit what an overload leaves in the servo
+        const double limit = knee / post_gain; // inferred: limit what an overload leaves in the servo
         const auto square = [limit](double in) {
             const double a = std::abs(in);
             if (a <= limit) return in * in;
@@ -218,17 +245,6 @@ struct OtlH2 {
 
 struct OtlHd820 {
     OtlH2 h2;
-    // Impedance of an HD 820 (serial 05491, left): voice coil resistance, its inductance with losses, and the resonances of
-    // diaphragm and chamber. A passive network fitted to K. Howard's curve, headphonetestlab.co.uk, January 2021. It follows
-    // that curve within 2.6 %, which is 0.06 dB in the divider at 120 ohm: 512 ohm at 68 Hz, 335 ohm at 3.4 kHz.
-    static constexpr LD COIL_R = 327.1L, COIL_L = 1.735e-3L, COIL_LOSS = 420.1L;
-    struct Resonance { LD r; LD fc; LD q; };
-    static constexpr std::array<Resonance, 3> RESONANCES = {{
-        { 36.2L, 67.77L, 2.707L },
-        { 149.8L, 85.73L, 0.2483L },
-        { 46.89L, 688.4L, 0.8377L },
-    }};
-
     struct ChamberBand { LD fc; LD gain_db; LD q; };
     static constexpr std::array<ChamberBand, 7> CHAMBER_BANDS = {{
         { 110.0L, -1.40L, 1.10L },
@@ -248,18 +264,20 @@ struct OtlHd820 {
     PerChannel<std::vector<BQLd>> sec;
     PerChannel<uint64_t> recoveries;
 
-    // The divider: four sections in double precision
-    static constexpr size_t STAGES = 4;
+    // One section per analogue root at most.
+    static constexpr size_t STAGES = 7;
+    size_t stage_count = 0;
+    int64_t decay = 0; // analogue frames for a very broad custom resonance to die away
     struct Stage { double b0, b1, b2, a1, a2; };
-    struct Memory { double u[STAGES]{}, v[STAGES]{}; };
+    template<size_t count> struct Memory { std::array<double, count> u{}, v{}; };
     std::array<Stage, STAGES> damp{};
-    PerChannel<Memory> damp_mem;
+    PerChannel<Memory<STAGES>> damp_mem;
     bool damp_on = false;
 
-    // Zeros of a polynomial of degree 7 that has two complex pairs and three real zeros, as the impedance and the divider
+    // HD 820 only: a polynomial of degree 7 that has two complex pairs and three real zeros, as the impedance and the divider
     // have for every output impedance. Three quadratics c + b*s + s^2 {c, b} and the frequency of the highest zero.
     struct Factors { std::array<std::array<LD, 2>, 3> quad; LD top; };
-    static Factors factor(const std::vector<LD>& p) {
+    static Factors hd820_factors(const std::vector<LD>& p) {
         using C = std::complex<LD>;
         std::array<C, 7> z;
         if (p.size() != z.size() + 1) throw std::logic_error("Unexpected impedance network");
@@ -288,20 +306,40 @@ struct OtlHd820 {
         return {{{{real[0] * real[1], real[0] + real[1]}, pair[0], pair[1]}}, real[2]};
     }
 
-    // Impedance as numerator and denominator in s / (2 pi 1 kHz), ascending
-    static std::array<std::vector<LD>, 2> impedance() {
-        const LD x = 2000.0L * PI_LD * COIL_L;
-        std::vector<LD> num{COIL_R, x * (1.0L + COIL_R / COIL_LOSS)}, den{1.0L, x / COIL_LOSS};
-        for (const auto& r : RESONANCES) {
-            const LD f = r.fc / 1000.0L;
-            const std::vector<LD> own{f, 1.0L / r.q, 1.0L / f};
-            num = poly_add_ld(poly_mul_ld(num, own), poly_mul_ld(den, {0.0L, r.r / r.q}));
-            den = poly_mul_ld(den, own);
+    using Part = std::array<std::vector<LD>, 2>;
+    // Keep this fit and its section order for the HD 820, down to the rounding of the last bit.
+    static std::vector<Part> hd820_parts(const OtlLoad::Poly& num, const OtlLoad::Poly& den, LD F) {
+        const Factors zero = hd820_factors(num), pole = hd820_factors(den);
+        std::vector<Part> part(4);
+        for (size_t i = 0; i < zero.quad.size(); ++i) {
+            const LD t = std::tan(PI_LD * 1000.0L * std::sqrt(pole.quad[i][0]) / F) / std::sqrt(pole.quad[i][0]);
+            part[i] = {{{zero.quad[i][0] * t * t, zero.quad[i][1] * t, 1.0L}, {pole.quad[i][0] * t * t, pole.quad[i][1] * t, 1.0L}}};
         }
-        return {num, den};
+        // The voice coil works in the treble, where the bilinear transform bends the curve at low rates. Its magnitude
+        // is made to fit at two frequencies up there instead.
+        const LD hi = std::min(20000.0L, 0.46L * F), lo = 0.5L * hi;
+        const auto tilt = [&](LD f) {
+            const LD a = f / (1000.0L * zero.top), b = f / (1000.0L * pole.top);
+            return (1.0L + a * a) / (1.0L + b * b);
+        };
+        const auto u2 = [F](LD f) { const LD u = std::tan(PI_LD * f / F); return u * u; };
+        const LD g_lo = tilt(lo), g_hi = tilt(hi);
+        const LD p2 = ((g_lo - 1.0L) / u2(lo) - (g_hi - 1.0L) / u2(hi)) / (g_hi - g_lo);
+        const LD z2 = (g_lo - 1.0L) / u2(lo) + g_lo * p2;
+        part[3] = {{{1.0L, std::sqrt(z2)}, {1.0L, std::sqrt(p2)}}};
+        return part;
     }
 
-    void configure(double fs_out, double r_out_in, double chamber_pct_in) {
+    static std::vector<Part> load_parts(const OtlLoad& load, const OtlLoad::Poly& num, const OtlLoad::Poly& den, LD r, LD F) {
+        if (load.name == "hd820") return hd820_parts(num, den, F);
+        const auto n = OtlLoad::digital(load.factor(num, 0), F);
+        const auto d = OtlLoad::digital(load.factor(den, r), F);
+        std::vector<Part> part;
+        for (size_t i = 0; i < n.size(); ++i) part.push_back({n[i], d[i]});
+        return part;
+    }
+
+    void configure(double fs_out, double r_out_in, double chamber_pct_in, const OtlLoad& load) {
         if (!(std::isfinite(r_out_in) && r_out_in >= 0.0 && r_out_in <= 120.0 &&
               std::isfinite(chamber_pct_in) && chamber_pct_in >= 0.0 && chamber_pct_in <= 100.0)) {
             throw std::invalid_argument("Invalid OTL/HD820 parameters (r_out in 0..120, chamber_pct in 0..100)");
@@ -314,11 +352,13 @@ struct OtlHd820 {
         sec[0].clear();
         sec[1].clear();
         recoveries[0] = recoveries[1] = 0;
-        h2.configure(fs_out, r_out_in);
-        damp_on = false;
+        stage_count = 0;
+        decay = 0;
+        damp_on = r_out_in > 1e-9;
         damp_mem[0] = damp_mem[1] = {};
 
-        if (r_out_in <= 1e-9 && chamber_pct_in <= 1e-9) return;
+        if (!damp_on) h2.configure(fs_out, 0, OtlH2::reference);
+        if (!damp_on && chamber_pct_in <= 1e-9) return;
         const LD r_out = (r_out_in <= 1e-9) ? 0.0L : static_cast<LD>(r_out_in);
         const LD ch_pct = (chamber_pct_in <= 1e-9) ? 0.0L : static_cast<LD>(chamber_pct_in);
 
@@ -326,27 +366,19 @@ struct OtlHd820 {
         const LD t1k = std::tan(1000.0L * PI_LD / F);
         std::vector<BQLd> built;
 
-        if (r_out_in > 1e-9) {
-            const auto [z_num, z_den] = impedance();
-            const Factors zero = factor(z_num), pole = factor(poly_add_ld(z_num, poly_mul_ld({r_out}, z_den)));
-            std::array<std::array<std::vector<LD>, 2>, STAGES> part;
-            for (size_t i = 0; i < zero.quad.size(); ++i) {
-                const LD t = std::tan(PI_LD * 1000.0L * std::sqrt(pole.quad[i][0]) / F) / std::sqrt(pole.quad[i][0]);
-                part[i] = {{{zero.quad[i][0] * t * t, zero.quad[i][1] * t, 1.0L}, {pole.quad[i][0] * t * t, pole.quad[i][1] * t, 1.0L}}};
+        if (damp_on) {
+            if (load.name == "custom" && load.bass.r > 0) {
+                // For widely separated real poles, the slow time constant approaches
+                // (peak + r) / ((R + r) Q 2 pi f). Keep 18 time constants (156 dB).
+                const LD ratio = 1.0L + load.bass.r / (load.ohms + r_out);
+                decay = static_cast<int64_t>(std::ceil(18.0L * F * ratio / (2 * PI_LD * load.bass.q * load.bass.fc)));
             }
-            // The voice coil works in the treble, where the bilinear transform bends the curve at low rates. Its magnitude
-            // is made to fit at two frequencies up there instead.
-            const LD hi = std::min(20000.0L, 0.46L * F), lo = 0.5L * hi;
-            const auto tilt = [&](LD f) {
-                const LD a = f / (1000.0L * zero.top), b = f / (1000.0L * pole.top);
-                return (1.0L + a * a) / (1.0L + b * b);
-            };
-            const auto u2 = [F](LD f) { const LD u = std::tan(PI_LD * f / F); return u * u; };
-            const LD g_lo = tilt(lo), g_hi = tilt(hi);
-            const LD p2 = ((g_lo - 1.0L) / u2(lo) - (g_hi - 1.0L) / u2(hi)) / (g_hi - g_lo);
-            const LD z2 = (g_lo - 1.0L) / u2(lo) + g_lo * p2;
-            part[3] = {{{1.0L, std::sqrt(z2)}, {1.0L, std::sqrt(p2)}}};
-
+            const auto [z_num, z_den] = load.impedance();
+            const double z = load.name == "hd820" ? OtlH2::reference
+                : static_cast<double>(poly_mag_u_ld(z_num, 1) / poly_mag_u_ld(z_den, 1));
+            h2.configure(fs_out, r_out_in, z);
+            const auto part = load_parts(load, z_num, poly_add_ld(z_num, poly_mul_ld({r_out}, z_den)), r_out, F);
+            stage_count = part.size(); // zero for a resistive load, which still drives the output stage
             LD mag1k = 1.0L;
             for (const auto& [n, d] : part) {
                 mag1k *= poly_mag_u_ld(n, t1k) / poly_mag_u_ld(d, t1k);
@@ -354,14 +386,13 @@ struct OtlHd820 {
                 D_poly = poly_mul_ld(D_poly, d);
             }
             const LD G = 1.0L / mag1k;
-            for (size_t i = 0; i < STAGES; ++i) {
+            for (size_t i = 0; i < stage_count; ++i) {
                 const auto& [n, d] = part[i];
-                const BQLd q = n.size() == 3 ? make_bq2_from_u(n[0], n[1], n[2], d[0], d[1], d[2])
+                const BQLd q = n.size() == 3 ? make_bq2_from_u(n[0], n[1], n[2], d[0], d[1], d[2], i + 1 == stage_count ? G : 1.0L)
                                              : make_bq1_from_u(n[0], n[1], d[0], d[1], G);
                 damp[i] = {static_cast<double>(q.b0), static_cast<double>(q.b1), static_cast<double>(q.b2),
                            static_cast<double>(q.a1), static_cast<double>(q.a2)};
             }
-            damp_on = true;
             total_gain *= G;
         }
 
@@ -391,6 +422,13 @@ struct OtlHd820 {
         }
 
         if (built.empty() && !damp_on) return;
+        // At high rates the seven chamber factors can put even a healthy denominator below
+        // the loudness evaluator's 1e-30 floor. Use unit DC denominator for the new networks.
+        if (damp_on && load.name != "hd820" && !built.empty()) {
+            const LD dc = D_poly.front();
+            for (auto& a : N_poly) a /= dc;
+            for (auto& a : D_poly) a /= dc;
+        }
         peak_db = rational_u_peak_db_ld(N_poly, D_poly, total_gain);
         for (int ch = 0; ch < 2; ++ch) {
             sec[ch].reserve(built.size() + 2); // the states of the two channels must not share a cache line
@@ -401,7 +439,15 @@ struct OtlHd820 {
 
     void process_channel(double* x, size_t n, int ch) noexcept {
         if (damp_on) {
-            run_damping(x, n, ch);
+            // Fixed-size inner loops keep the filter state in registers.
+            switch (stage_count) {
+                case 4: run_damping<4>(x, n, ch); break;
+                case 2: run_damping<2>(x, n, ch); break;
+                case 3: run_damping<3>(x, n, ch); break;
+                case 5: run_damping<5>(x, n, ch); break;
+                case 7: run_damping<7>(x, n, ch); break;
+                default: run_damping<0>(x, n, ch); break; // resistive
+            }
             // Damping has already checked the input. Keep the chamber in extended precision and flush tiny
             // states once per block. The 0 ohm path below retains its original per-sample rounding and checks.
             if (sec[ch].empty()) return;
@@ -429,13 +475,18 @@ struct OtlHd820 {
         }
     }
 
+    template<size_t count>
     void run_damping(double* x, size_t n, int ch) noexcept {
-        const std::array<Stage, STAGES> s = damp;
-        Memory m = damp_mem[ch];
+        std::array<Stage, count> s;
+        std::copy_n(damp.begin(), count, s.begin());
+        Memory<count> m;
+        auto& state = damp_mem[ch];
+        std::copy_n(state.u.begin(), count, m.u.begin());
+        std::copy_n(state.v.begin(), count, m.v.begin());
         for (size_t i = 0; i < n; ++i) {
             double v = x[i];
             if (!std::isfinite(v)) { m = {}; v = 0.0; ++recoveries[ch]; }
-            for (size_t k = 0; k < STAGES; ++k) {
+            for (size_t k = 0; k < count; ++k) {
                 const double y = std::fma(s[k].b0, v, m.u[k]);
                 m.u[k] = std::fma(s[k].b1, v, std::fma(-s[k].a1, y, m.v[k]));
                 m.v[k] = std::fma(s[k].b2, v, -s[k].a2 * y);
@@ -443,11 +494,12 @@ struct OtlHd820 {
             }
             x[i] = v;
         }
-        for (size_t k = 0; k < STAGES; ++k) { // a long silence must not end in denormal numbers
+        for (size_t k = 0; k < count; ++k) { // a long silence must not end in denormal numbers
             if (std::abs(m.u[k]) < 1e-30) m.u[k] = 0.0;
             if (std::abs(m.v[k]) < 1e-30) m.v[k] = 0.0;
         }
-        damp_mem[ch] = m;
+        std::copy_n(m.u.begin(), count, state.u.begin());
+        std::copy_n(m.v.begin(), count, state.v.begin());
     }
 
     inline uint64_t total_recoveries() const noexcept { return recoveries[0] + recoveries[1]; }

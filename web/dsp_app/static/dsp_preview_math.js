@@ -646,16 +646,46 @@ const HD820_CHAMBER_BANDS = [
   [6000, -0.80, 2.80],
 ];
 
-// HD 820 impedance as in OtlHd820: voice coil, then the resonances of diaphragm and chamber. Returns [re, im].
-function hd820Impedance(f) {
-  const x = 2 * Math.PI * f * 1.735e-3, g = 420.1 * x / (420.1 ** 2 + x * x);
-  let re = 327.1 + g * x, im = g * 420.1;
-  for (const [r, fc, q] of [[36.2, 67.77, 2.707], [149.8, 85.73, 0.2483], [46.89, 688.4, 0.8377]]) {
-    const d = q * (f / fc - fc / f), y = r / (1 + d * d);
-    re += y;
-    im -= y * d;
-  }
-  return [re, im];
+// OtlLoad in otl_load.hpp. Coil resistance, mH, loss resistance, then [ohms, Hz, Q] per resonance.
+const OTL_NETWORKS = {
+  hd820: [327.1, 1.735, 420.1, [36.2, 67.77, 2.707], [149.8, 85.73, 0.2483], [46.89, 688.4, 0.8377]],
+  hd800s: [315.28, 1.6851, 230.96, [289.87, 109.13, 0.37181]],
+  hd650: [307.72, 0.62048, 106.39, [129.16, 94.509, 0.53956]],
+  t1: [561.61, 0.26557, 328.34, [353.99, 92.535, 0.45412], [47.161, 5891.6, 1.3649]],
+  adx5000: [393.6, 0.64744, 36.377, [431.65, 97.911, 0.88925], [39.323, 3466.5, 4.9009]],
+  hd600: [300.13, 0.99835, 82.738, [182.17, 113.05, 0.73007]],
+  hd660s: [151.36, 0.82411, 173.03, [224.49, 108.73, 0.91598], [16.089, 321.12, 0.32173], [10.827, 4661.3, 0.91082]],
+  dt880_250: [230.78, 0.67263, 130.75, [55.509, 65.299, 0.2593], [6.7878, 5143.9, 1.9076]],
+  dt990_250: [233.35, 0.65128, 79.758, [133.81, 67.724, 0.66047]],
+  dt990_600: [598.03, 1.0177, 87.823, [231.63, 77.289, 0.68667]],
+};
+
+/* The impedance entered by hand as effect_resolver.py uses it: the peak is no lower than the rated impedance and at most ten times that. */
+function otlEntered(st) {
+  const ohms = Number(st?.load_ohms ?? 300);
+  return { ohms, peak: Math.min(Math.max(Number(st?.peak_ohms ?? 480), ohms), 10 * ohms, 2000), hz: Number(st?.peak_hz ?? 100) };
+}
+
+function otlDivider(st, F, rOut) {
+  const { ohms, peak, hz: peakHz } = otlEntered(st);
+  const network = st?.load === 'custom' ? [ohms, 0, 1, [peak - ohms, peakHz, 0.6]]
+    : OTL_NETWORKS[st?.load] ?? OTL_NETWORKS.hd820;
+  const [r0, mH, loss, ...resonances] = network;
+  return hz => {
+    let f = hz;
+    if (network !== OTL_NETWORKS.hd820) {
+      const u2 = Math.tan(Math.PI * hz / F) ** 2;
+      f = F / Math.PI * Math.sqrt(u2 * (1 + 0.149737 * u2) / (1 + u2 * (0.792513 + 0.0668578 * u2)));
+    }
+    const x = 2 * Math.PI * f * mH / 1000, g = loss * x / (loss * loss + x * x);
+    let re = r0 + g * x, im = g * loss;
+    if (f > 0) for (const [r, fc, q] of resonances) {
+      const d = q * (f / fc - fc / f), y = r / (1 + d * d);
+      re += y;
+      im -= y * d;
+    }
+    return Math.hypot(re, im) / Math.hypot(re + rOut, im);
+  };
 }
 
 function otlHd820PreviewParams(st, chPct, F) {
@@ -678,18 +708,15 @@ function otlHd820PreviewParams(st, chPct, F) {
     }
     gain /= eqMag1k;
   }
-  return { enabled: true, gain, sections, rOut };
+  const divider = rOut > 1e-9 ? otlDivider(st, F, rOut) : null;
+  if (divider) gain /= divider(1000);
+  return { enabled: true, gain, sections, divider };
 }
 
 // Fundamental only, as in the loudness estimate. The added H2 is at twice the sine frequency.
 function otlHd820MagDb(f, F, p) {
   if (!p.enabled) return 0;
-  const divider = x => {
-    const [re, im] = hd820Impedance(x);
-    return Math.hypot(re, im) / Math.hypot(re + p.rOut, im);
-  };
-  let v = 20 * Math.log10(p.gain);
-  if (p.rOut > 1e-9) v += 20 * Math.log10(divider(Math.max(f, 1)) / divider(1000));
+  let v = 20 * Math.log10(p.gain * (p.divider ? p.divider(f) : 1));
   for (const s of p.sections) v += magDbU(f, F, s.N, s.D);
   return v;
 }

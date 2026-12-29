@@ -66,6 +66,20 @@ inline bool parse_field_option(const std::string& opt, const std::function<std::
     return true;
 }
 
+inline brand_dsp::OtlLoad parse_otl_load(std::string_view name) {
+    for (const auto& load : brand_dsp::OTL_LOADS) if (load.name == name) return load;
+    if (!name.starts_with("custom:"))
+        throw std::invalid_argument("Unknown --otl-hd820 load: " + std::string(name));
+    name.remove_prefix(7);
+    const auto i = name.find(':'), j = name.rfind(':');
+    double ohms, peak, hz;
+    if (i == j || !loudness::parse_decimal_range(name.substr(0, i), 16, 1000, ohms) ||
+        !loudness::parse_decimal_range(name.substr(i + 1, j - i - 1), 16, 2000, peak) ||
+        !loudness::parse_decimal_range(name.substr(j + 1), 20, 300, hz))
+        throw std::invalid_argument("Invalid --otl-hd820 load (expected custom:ohms:peak_ohms:peak_hz in 16..1000, 16..2000, 20..300)");
+    return brand_dsp::OtlLoad::custom(ohms, peak, hz);
+}
+
 inline int parse_and_validate_cli(int argc, char** argv, UpsamplerConfig& cfg, bool& help_requested) {
     help_requested = false;
     bool cutoff_explicit = false;
@@ -284,14 +298,17 @@ inline int parse_and_validate_cli(int argc, char** argv, UpsamplerConfig& cfg, b
         }
         else if (a == "--otl-hd820") {
             std::string s = next();
-            if (s.empty() || s.back() == ',') throw std::invalid_argument("Invalid --otl-hd820 (expected r_out,chamber_pct): " + s);
             std::vector<std::string> toks;
             std::stringstream ss(s);
             std::string item;
             while (std::getline(ss, item, ',')) toks.push_back(item);
-            if (toks.size() != 2) throw std::invalid_argument("Invalid --otl-hd820 (expected 2 comma-separated values): " + s);
+            if ((toks.size() != 2 && toks.size() != 3) || s.back() == ',')
+                throw std::invalid_argument("Invalid --otl-hd820 (expected r_out,chamber_pct[,load]): " + s);
             cfg.otl_r_out       = parse_strict_double(toks[0], a);
             cfg.otl_chamber_pct = parse_strict_double(toks[1], a);
+            if (cfg.otl_r_out < 0 || cfg.otl_r_out > 120 || cfg.otl_chamber_pct < 0 || cfg.otl_chamber_pct > 100)
+                throw std::invalid_argument("Invalid --otl-hd820 (r_out in 0..120, chamber_pct in 0..100)");
+            cfg.otl_load = parse_otl_load(toks.size() == 3 ? toks[2] : "hd820");
             cfg.otl_hd820_on = true;
         }
         else if (a == "--r2r-dac") {

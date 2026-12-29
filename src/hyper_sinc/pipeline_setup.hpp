@@ -305,7 +305,7 @@ struct DspPipeline : Coloration, HeadphoneStages {
                              cfg.pultec_hf_atten_freq, cfg.pultec_hf_atten);
         }
         if (cfg.otl_hd820_on) {
-            otl_hd820.configure(static_cast<double>(F_ana), cfg.otl_r_out, cfg.otl_chamber_pct);
+            otl_hd820.configure(static_cast<double>(F_ana), cfg.otl_r_out, cfg.otl_chamber_pct, cfg.otl_load);
         }
         if (cfg.neve_1073_on) {
             neve_1073.configure(static_cast<double>(F_ana), cfg.neve_1073_drive, cfg.neve_1073_mix, 1.0);
@@ -510,18 +510,21 @@ struct DspPipeline : Coloration, HeadphoneStages {
     }
 
     // From this many analogue frames before a join on, both conversions have to sound the same: what the room remembers,
-    // and half a second for everything else to settle. A multiple of the frames per input frame.
+    // the headphone decay and at least half a second for the rest. A multiple of the frames per input frame.
     int64_t join_lead() const noexcept {
-        const int64_t need = room_memory() + F_ana / 2;
+        const int64_t need = room_memory() + std::max<int64_t>(F_ana / 2, otl_hd820.decay);
         return (need + r1 - 1) / r1 * r1;
     }
     int64_t room_memory() const noexcept { return brir.enabled ? static_cast<int64_t>(brir.ir_len) : 0; }
+    size_t filter_memory_in() const noexcept {
+        return std::max(static_cast<size_t>(cfg.in_rate), static_cast<size_t>((otl_hd820.decay + r1 - 1) / r1));
+    }
     // Input frames of the previous track that can still be heard after it: what the upsampler and the room remember, and
-    // a second for everything else to settle. Bass filters may ring for longer, and tape stays magnetised in silence, so
+    // the headphone decay and at least a second for the rest. Bass filters may ring longer, and tape stays magnetised, so
     // equalisers, imported corrections, tape and worn records get all there is.
     size_t run_up(uint64_t extra_out) const noexcept {
         if (use_min_peq || channel_peq.enabled || input_conv.enabled || linkwitz.enabled || tape.enabled || shellac.enabled || tt_addon.enabled) return SIZE_MAX;
-        return static_cast<size_t>(cfg.in_rate + (extra_out + L - 1) / L + up.delay_in_samples + static_cast<uint64_t>(room_memory()) / static_cast<uint64_t>(r1) + 1);
+        return static_cast<size_t>(filter_memory_in() + (extra_out + L - 1) / L + up.delay_in_samples + static_cast<uint64_t>(room_memory()) / static_cast<uint64_t>(r1) + 1);
     }
     // For how many frames up to a join the stages run without hiss as well: while it fades out, what the room remembers, and
     // a tenth of a second for the stages in front of that.

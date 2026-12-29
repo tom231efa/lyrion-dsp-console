@@ -34,7 +34,7 @@ EFFECT_DEFAULTS: dict[str, dict] = {
         "hf_atten_freq": 10000, "hf_atten": 0.0,
     },
     "neve_1073": {"drive": 0.45, "mix": 0.65},
-    "otl_hd820": {"r_out": 43.0},
+    "otl_hd820": {"r_out": 43.0, "load": "hd820", "load_ohms": 300.0, "peak_ohms": 480.0, "peak_hz": 100.0},
     "r2r_dac": {"model": "tda1541a", "mode": "nos", "mix": 1.0, "tolerance": 0.5, "output_stage": 0.5},
     "turntable_vinyl": {
         "model": "lp12_mc", "mix": 0.70, "groove": 0.35,
@@ -42,6 +42,16 @@ EFFECT_DEFAULTS: dict[str, dict] = {
     },
     "shellac_78": {"model": "orthophonic_1926", "needle": "medium", "level_db": 0.0, "noise": 1.0, "crackle": 1.0, "wow": 1.0},
 }
+
+def drop_unused_load(st: dict) -> None:
+    """The headphone on the OTL card: its own values count for "custom" only, and the HD 820 goes without saying.
+    Presets that never chose another one stay as releases up to 1.3.2 wrote them and can be read by those."""
+    if st.get("load") != "custom":
+        for key in ("load_ohms", "peak_ohms", "peak_hz"):
+            st.pop(key, None)
+    if st.get("load") == "hd820":
+        del st["load"]
+
 
 # Wet mix and ambience written by profile versions up to 12. The rooms of those versions were mixed on another scale.
 _BRIR_OLD_MIX = (0.70, 0.75)

@@ -179,7 +179,7 @@ inline int run_streaming(DspPipeline& p) {
     if (p.cfg.lead_in_as) {
         p.cfg.lead_in_gain_db = 0.0;
     } else {
-        before.load(p.cfg.lead_in_file, p.cfg.in_f32, p.cfg.in_rate, p.headroom_lin);
+        before.load(p.cfg.lead_in_file, p.cfg.in_f32, p.cfg.in_rate, p.headroom_lin, p.filter_memory_in());
         before.keep_last(p.run_up(edge_in));
     }
     p.joined_start = before.frame_count() > 0 || has_other;

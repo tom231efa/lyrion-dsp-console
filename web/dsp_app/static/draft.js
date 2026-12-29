@@ -1,13 +1,14 @@
 /* Unsaved edits: what the save bar says, a copy that outlives the page, and settings that were saved elsewhere. */
 
 let ELSEWHERE = false; // the server has other settings than those this page was loaded with
-let SENT = null; // the settings that are being saved
+let SENT = []; // saves without an answer yet: the `id`, which the server keeps with the settings, and the `rev` of the edits in it
+let SAVED_REV = -1; // the edits that the server has confirmed
 let OTHER_SEQ = 0; // the first answer of the live monitor that said so
 
 function setDirty(flag) {
   DIRTY = flag;
   if (flag) EDIT_REV += 1;
-  else { ELSEWHERE = false; OTHER_SEQ = 0; SENT = null; }
+  else { ELSEWHERE = false; OTHER_SEQ = 0; SENT = []; SAVED_REV = -1; }
   showSaveState();
   keepDraft();
 }
@@ -32,7 +33,8 @@ function showSaveState() {
 const DRAFT_KEY = 'hifi_dsp_draft_v1';
 let DRAFT_TIMER = null;
 
-const currentDraft = () => ({ digest: STATE.config_digest, config: STATE.config, preset: ACTIVE_PRESET, headroom: [...PRESET_HEADROOM_MODE], sent: SENT });
+const currentDraft = () => ({ digest: STATE.config_digest, config: STATE.config, preset: ACTIVE_PRESET, headroom: [...PRESET_HEADROOM_MODE], rev: EDIT_REV, sent: SENT });
+const hasEdits = () => DIRTY && EDIT_REV !== SAVED_REV;
 
 function storeDraft() {
   clearTimeout(DRAFT_TIMER);
@@ -42,29 +44,35 @@ function storeDraft() {
 
 function keepDraft() {
   clearTimeout(DRAFT_TIMER);
-  DRAFT_TIMER = DIRTY ? setTimeout(storeDraft, 300) : null;
-  try { if (!DIRTY) sessionStorage.removeItem(DRAFT_KEY); } catch (_) {}
+  DRAFT_TIMER = hasEdits() ? setTimeout(storeDraft, 300) : null;
+  try { if (!hasEdits()) sessionStorage.removeItem(DRAFT_KEY); } catch (_) {}
 }
 
 function readDraft() {
-  if (DIRTY && STATE?.config) return currentDraft();
+  if (DIRTY && STATE?.config) return hasEdits() ? currentDraft() : null;
   try { return JSON.parse(sessionStorage.getItem(DRAFT_KEY)); } catch (_) { return null; }
 }
 
-/* Whether the settings on the server are those of the draft. The server completes effects, so that they may hold more there. */
-function isSaved(now, was, more = false) {
-  if (Object(was) !== was) return now === was;
-  const keys = o => Object.keys(o).sort().join();
-  return Object(now) === now && (more || keys(now) === keys(was)) && Object.keys(was).every(k => isSaved(now[k], was[k], more || k === 'effects'));
+/* The save of this page that wrote the settings now on the server, if nobody has saved since. */
+const ownSave = (sent, { last_save: last, config_digest: digest }) => (last && last.digest === digest ? sent?.find?.(save => save.id === last.id) : undefined);
+
+/* The answer to a save can get lost. If that save came through, the page goes on from there. */
+async function settleSaves() {
+  const at = STATE, now = await (await fetch(API('api/state'))).json(), own = ownSave(SENT, now);
+  if (!own || STATE !== at) return;
+  STATE.config_digest = now.config_digest;
+  SAVED_REV = own.rev;
+  SENT = [];
+  keepDraft();
 }
 
-/* Puts the edits back into the settings just loaded, still unsaved. A page that was closed while it saved may find them there already. */
+/* Puts the edits back into the settings just loaded, still unsaved, unless those are not the ones that were edited. The page may
+   have been closed while it saved: then the settings are its own if nobody has saved since, and later edits build on them. */
 function restoreDraft(draft) {
-  const ids = config => Object.keys(config.presets).join();
-  const onServer = config => isSaved(STATE.config, config) && ids(STATE.config) === ids(config);
-  if (!draft?.config?.presets || onServer(draft.config)) return;
-  // The page may have been closed while it saved earlier edits; the later ones build on those.
-  if (draft.digest !== STATE.config_digest && !(draft.sent && onServer(draft.sent))) return toast(tr('The settings have changed in the meantime. Your unsaved changes could not be restored.'), true);
+  if (!draft?.config?.presets) return;
+  const own = ownSave(draft.sent, STATE);
+  if (own && own.rev === draft.rev) return;
+  if (!own && draft.digest !== STATE.config_digest) return toast(tr('The settings have changed in the meantime. Your unsaved changes could not be restored.'), true);
   STATE.config = draft.config;
   ACTIVE_PRESET = draft.preset;
   PRESET_HEADROOM_MODE.clear();
@@ -82,7 +90,7 @@ window.addEventListener('pagehide', () => {
   if (DRAFT_TIMER !== null) storeDraft();
 });
 // The copy is gone when the tab is closed.
-window.addEventListener('beforeunload', (ev) => { if (DIRTY) ev.preventDefault(); });
+window.addEventListener('beforeunload', (ev) => { if (hasEdits()) ev.preventDefault(); });
 
 /* Notices from an answer of the live monitor that the settings were saved by another page or program. One answer can be older
    than a save of this page, so it takes two. Without edits the page loads the new settings by itself. */
@@ -97,7 +105,7 @@ function followSettings({ config_revision, seq, restart_pending }) {
     ELSEWHERE = false;
     STATE.restart_pending = restart_pending;
   } else if (!OTHER_SEQ) OTHER_SEQ = seq;
-  else if (OTHER_SEQ !== seq) ELSEWHERE = true;
+  else if (OTHER_SEQ !== seq && !(DIRTY && SENT.length)) ELSEWHERE = true; // else it may be a save of this page, which the next one finds out
   if (ELSEWHERE && !DIRTY && !isRenderBlocked()) refreshState(false);
   else showSaveState();
 }

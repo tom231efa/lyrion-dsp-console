@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 
 from . import constants, storage
-from .effect_defaults import fill_effect_defaults
+from .effect_defaults import drop_unused_load, fill_effect_defaults
 from .field_effects import FIELD_RANGES, drop_inactive_params, is_noop_field
 
 
@@ -235,7 +235,11 @@ def _is_noop_effect(fid: str, st: dict) -> bool:
         return okd and okm and mix <= 1e-9
     if fid == "otl_hd820":
         okr, ro = _noop_num(st, "r_out", 43.0, 0.0, 120.0)
-        return okr and ro <= 1e-9
+        okl, _ = _noop_str_in(st, "load", "hd820", constants.VALID_OTL_LOADS)
+        oko, _ = _noop_num(st, "load_ohms", 300.0, 16.0, 1000.0)
+        okp, _ = _noop_num(st, "peak_ohms", 480.0, 16.0, 2000.0)
+        okh, _ = _noop_num(st, "peak_hz", 100.0, 20.0, 300.0)
+        return okr and okl and oko and okp and okh and ro <= 1e-9
     if fid == "turntable_vinyl":
         if not set(st.keys()).issubset({"enabled", "model", "mix", "groove", "crosstalk", "subsonic", "defects", "wow"}):
             return False
@@ -276,6 +280,12 @@ def _canonicalize_active_effect_for_sig(fid: str, st: dict) -> dict:
         out["voicing"] = {"lab-orange": "wta-warm-iir", "lab-red": "hugo2-warm-iir"}.get(out["voicing"], out["voicing"])
     elif fid in FIELD_RANGES:
         drop_inactive_params(fid, out)
+    elif fid == "otl_hd820":
+        drop_unused_load(out)
+        if out.get("load") == "custom" and all(isinstance(out[key], (int, float)) for key in ("load_ohms", "peak_ohms")):
+            out["peak_ohms"] = min(max(out["peak_ohms"], out["load_ohms"]), 10 * out["load_ohms"])  # as effect_resolver.py does
+            if out["peak_ohms"] == out["load_ohms"]:
+                out.pop("peak_hz")
     elif fid == "brir":
         room = out.get("room", "reference_room")
         if room == "custom":

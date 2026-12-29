@@ -3,6 +3,7 @@
 import math
 
 from . import constants
+from .effect_defaults import drop_unused_load
 from .field_effects import FIELD_RANGES, SPEAKER_FIELD_FX, clean_field_params, is_noop_field
 from .i18n import shipped, tr
 from .effective_rules import (  # noqa: F401
@@ -367,6 +368,10 @@ def validate_and_sanitize_config(
                 out_st["mix"] = _require_float(st.get("mix", 0.65), f"presets.{pid}.neve_1073.mix", 0.0, 1.0)
             elif eng == "builtin_otl_hd820":
                 out_st["r_out"] = _require_float(st.get("r_out", 43.0), f"presets.{pid}.otl_hd820.r_out", 0.0, 120.0)
+                out_st["load"] = _require_enum(st.get("load", "hd820"), constants.VALID_OTL_LOADS, f"presets.{pid}.otl_hd820.load")
+                out_st["load_ohms"] = _require_float(st.get("load_ohms", 300.0), f"presets.{pid}.otl_hd820.load_ohms", 16.0, 1000.0)
+                out_st["peak_ohms"] = _require_float(st.get("peak_ohms", 480.0), f"presets.{pid}.otl_hd820.peak_ohms", 16.0, 2000.0)
+                out_st["peak_hz"] = _require_float(st.get("peak_hz", 100.0), f"presets.{pid}.otl_hd820.peak_hz", 20.0, 300.0)
             elif eng == "builtin_r2r_dac":
                 out_st["model"] = _require_enum(st.get("model", "tda1541a"), constants.VALID_R2R_MODELS, f"presets.{pid}.r2r_dac.model")
                 out_st["mode"] = _require_enum(st.get("mode", "nos"), constants.VALID_R2R_MODES, f"presets.{pid}.r2r_dac.mode")
@@ -453,6 +458,8 @@ def validate_and_sanitize_config(
                         field=f"presets.{pid}.effects.{fid}", fields=", ".join(dropped_keys),
                     ))
 
+            if eng == "builtin_otl_hd820":
+                drop_unused_load(out_st)
             clean_eff[fid] = out_st
 
         if enforce_mutex:

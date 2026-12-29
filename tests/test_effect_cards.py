@@ -9,6 +9,7 @@ import shutil
 import unittest
 
 from tests.test_live_text import CATALOG, STATIC, live_api, page
+from dsp_app import constants as web_constants  # noqa: E402
 
 # The buttons of a card as the document would find them. Only the attributes in a selector count.
 BUTTONS = """html => {
@@ -79,6 +80,39 @@ class EffectCardTest(unittest.TestCase):
         self.assertRegex(row, rf'<span class="badge "[^>]*title="{why}"[^>]*>冲突</span>')
         self.assertIn(f'<div class="fx-why">{why}</div>', row)
         self.assertRegex((STATIC / "effects.css").read_text(), r"\.fx-card:not\(\.enabled\):not\(\.peek\) :is\(\.fx-why,[^{]*\{ display: none; \}")
+
+    def test_headphone_on_the_tube_amplifier_can_be_chosen_or_entered(self):
+        shown = page("""catalog => {
+            const item = catalog.find(e => e.id === 'otl_hd820');
+            return [{}, {load: 'hd650'}, {load: 'custom', load_ohms: 32, peak_ohms: 45, peak_hz: 90}, {load: 'custom'},
+                    {load: 'custom', load_ohms: 32, peak_ohms: 480}, {load: 'custom', load_ohms: 64, peak_ohms: 45}].map(st => {
+                const html = renderEffectBody(item, {enabled: true, ...st});
+                return [html.match(/<option value="(\\w+)" selected>/)[1], [...html.matchAll(/data-key="(\\w+_\\w+)" data-min="(\\d+)" data-max="(\\d+)"/g)].map(m => m.slice(1)),
+                        [...html.matchAll(/type="number"[^>]* value="(\\d+)"/g)].map(m => m[1]), OTL_LOADS.map(([id]) => id)];
+            });
+        }""", CATALOG)
+        fields = lambda ohms, peak: [["load_ohms", "16", "1000"], ["peak_ohms", ohms, peak], ["peak_hz", "20", "300"]]
+        loads = shown[0].pop()
+        self.assertEqual([row[:3] for row in shown], [["hd820", [], []], ["hd650", [], []], ["custom", fields("32", "320"), ["32", "45", "90"]], ["custom", fields("300", "2000"), ["300", "480", "100"]],
+                                                         ["custom", fields("32", "320"), ["32", "320", "100"]], ["custom", fields("64", "640"), ["64", "64", "100"]]])
+        self.assertEqual((loads[0], loads[-1], set(loads)), ("hd820", "custom", web_constants.VALID_OTL_LOADS))
+
+    def test_peak_follows_the_rated_impedance_until_one_is_entered(self):
+        got = page("""(_, runs) => {
+            for (const name of ['refreshState', 'fetchLufsStatus', 'startLiveMonitor', 'updateTabIndicator']) globalThis[name] = () => {};
+            globalThis.fetch = () => new Promise(() => {});
+            load('app_controller.js');
+            for (const name of ['isEditableState', 'syncAutoHeadroom', 'setDirty', 'renderPresetBar', 'renderPresetEditor', 'renderDevicesTab', 'toast']) globalThis[name] = () => name === 'isEditableState';
+            return runs.map(steps => {
+                const otl_hd820 = {enabled: true, load: 'custom'};
+                STATE = {config: {presets: {p: {headroom_db: -4.5, effects: {otl_hd820}}}}, effects_catalog: []}; ACTIVE_PRESET = 'p';
+                return steps.map(([key, val]) => { setEffectField('otl_hd820', key, val); return otlEntered(STATE.config.presets.p.effects.otl_hd820).peak; });
+            });
+        }""", None, [[["load_ohms", x] for x in (64, 32, 16, 1000, 300, 64)],
+                     [["load_ohms", 32], ["peak_ohms", 45], ["load_ohms", 40], ["load_ohms", 64], ["load_ohms", 32]],
+                     [["load_ohms", 32.5], ["peak_ohms", 32.5], ["load_ohms", 60], ["load_ohms", 16]],
+                     [["peak_ohms", 900], ["load_ohms", 32], ["load_ohms", 600]]])
+        self.assertEqual(got, [[102, 51, 26, 1600, 480, 102], [51, 45, 45, 64, 45], [52, 32.5, 60, 16], [900, 320, 900]])
 
     def test_usual_values_are_marked_and_follow_the_slider(self):
         marked = page("""catalog => {

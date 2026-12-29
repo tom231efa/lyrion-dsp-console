@@ -74,6 +74,21 @@ const R2R_MODELS = [
   { id: 'msb_select', short: 'MSB Premier', bits: 24, label: 'MSB Premier DAC',           meta: tr('24-bit, wide bandwidth, fine texture') },
 ];
 
+// Headphones whose impedance neve_otl.hpp knows from measurements
+const OTL_LOADS = [
+  ['hd820', 'Sennheiser HD 820 · 300 Ω'],
+  ['hd800s', 'Sennheiser HD 800 S · 300 Ω'],
+  ['hd650', 'Sennheiser HD 650 · 300 Ω'],
+  ['hd600', 'Sennheiser HD 600 · 300 Ω'],
+  ['hd660s', 'Sennheiser HD 660 S · 150 Ω'],
+  ['t1', 'beyerdynamic T1 (2nd gen) · 600 Ω'],
+  ['dt880_250', 'beyerdynamic DT 880 Pro · 250 Ω'],
+  ['dt990_250', 'beyerdynamic DT 990 Pro · 250 Ω'],
+  ['dt990_600', 'beyerdynamic DT 990 · 600 Ω'],
+  ['adx5000', 'Audio-Technica ATH-ADX5000 · 420 Ω'],
+  ['custom', tr('Custom impedance')],
+];
+
 // As in r2r_models.hpp. `stage`: output stage [f0, b, f1]; `os`: ticks per sample of the digital filter, up to `limit` Hz;
 // `filter`: cut-off, half length and beta of the design.
 const R2R_DAC_TABLE = {

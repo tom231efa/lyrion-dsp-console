@@ -101,7 +101,7 @@ struct WaitingAudio {
         }
     }
 
-    void load(const std::string& path, bool f32, int rate, double gain_lin) {
+    void load(const std::string& path, bool f32, int rate, double gain_lin, size_t history = 0) {
         frames.clear();
         pos = 0;
         if (path.empty()) return;
@@ -111,7 +111,8 @@ struct WaitingAudio {
             return;
         }
         constexpr size_t kBlock = 16384;
-        const size_t limit = 2 * kMaxSeconds * static_cast<size_t>(rate);
+        // Allow up to three seconds of room history ahead of a long custom headphone decay.
+        const size_t limit = 2 * std::max(kMaxSeconds * static_cast<size_t>(rate), history + 3 * static_cast<size_t>(rate));
         StereoInputReader reader;
         reader.configure(kBlock, f32);
         std::vector<double> l(kBlock), r(kBlock);

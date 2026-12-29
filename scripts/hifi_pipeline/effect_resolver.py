@@ -65,7 +65,7 @@ class ResolvedEffects:
     pass_h2_arg: str | None = None
     pultec_arg: tuple[int, float, float, int, float, float, int, float] | None = None
     neve_1073_arg: str | None = None
-    otl_hd820_arg: str | None = None  # output impedance, chamber correction of the headphone target
+    otl_hd820_arg: str | None = None  # output impedance, chamber correction of the headphone target, headphone if not the HD 820
     hd820_chamber_pct: float = 0.0
     r2r_arg: str | None = None
     r2r_mode: str = "nos"
@@ -154,7 +154,7 @@ def resolve_active_effects(
     active_fx: list[tuple[dict, dict]] = []
     room_fir_enabled = False
     ext_pre_enabled = False
-    otl_r_out = 0.0
+    otl_r_out, otl_load = 0.0, ""
 
     catalog_ids = {item.get("id", "") for item in catalog if isinstance(item, dict) and item.get("id")}
     for fx_id, raw_st in preset_fx.items():
@@ -344,6 +344,18 @@ def resolve_active_effects(
             r_out = strict_float(st, "r_out", 43.0, 0.0, 120.0, "otl_hd820")
             if r_out > 1e-9:
                 otl_r_out = r_out
+                load = strict_enum(st, "load", "hd820", constants.VALID_OTL_LOADS, "otl_hd820")
+                if load == "custom":
+                    ohms = strict_float(st, "load_ohms", 300.0, 16.0, 1000.0, "otl_hd820")
+                    peak = strict_float(st, "peak_ohms", 480.0, 16.0, 2000.0, "otl_hd820")
+                    peak_hz = strict_float(st, "peak_hz", 100.0, 20.0, 300.0, "otl_hd820")
+                    # Without a peak its frequency means nothing. No headphone comes near ten times its rated impedance, and
+                    # such a resonance would go on for many seconds.
+                    peak = min(max(peak, ohms), 10.0 * ohms)
+                    peak_hz = peak_hz if peak > ohms else 100.0
+                    otl_load = f",custom:{fmt_exact_float(ohms)}:{fmt_exact_float(peak)}:{fmt_exact_float(peak_hz)}"
+                elif load != "hd820":
+                    otl_load = f",{load}"
         elif eng == "builtin_r2r_dac":
             r_mdl = strict_enum(st, "model", "tda1541a", constants.VALID_R2R_MODELS, "r2r_dac")
             r_mode = strict_enum(st, "mode", "nos", constants.VALID_R2R_MODES, "r2r_dac")
@@ -457,7 +469,7 @@ def resolve_active_effects(
         )
     res.hd820_chamber_pct = take_chamber(res.field_fx)
     if otl_r_out or res.hd820_chamber_pct > 1e-9:
-        res.otl_hd820_arg = f"{fmt_exact_float(otl_r_out)},{fmt_exact_float(res.hd820_chamber_pct)}"
+        res.otl_hd820_arg = f"{fmt_exact_float(otl_r_out)},{fmt_exact_float(res.hd820_chamber_pct)}{otl_load}"
 
     if res.declip_enabled and ext_pre_enabled:
         raise ValueError("declip_restore cannot be combined with external S32 pre-stages (camilladsp/sox/cmd)")

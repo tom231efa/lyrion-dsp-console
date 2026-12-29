@@ -94,6 +94,9 @@ def parameter_cases() -> list[tuple[str, dict]]:
         cases += [("brir", {"enabled": True, key: v}) for v in values]
     cases += [("headphone_target", {"enabled": True, "model": m, "target": "chamber"}) for m in ("hd820", "hd800s")]
     cases += [("otl_hd820", {"enabled": True, **st}) for st in ({}, {"r_out": 0}, {"r_out": 120.5}, {"r_out": 43.0, "chamber_pct": 50.0})]
+    cases += [("otl_hd820", {"enabled": True, "load": v}) for v in (*pipe_constants.VALID_OTL_LOADS, "HD820", "dt990", "", 300, None)]
+    for key, (lo, hi) in {"load_ohms": (16, 1000), "peak_ohms": (16, 2000), "peak_hz": (20, 300)}.items():
+        cases += [("otl_hd820", {"enabled": True, "load": "custom", "r_out": r, key: v}) for r in (43.0, 0.0) for v in (lo, float(hi), lo - 0.01, hi + 0.01, "300", True, None)]
     return cases
 
 
@@ -195,6 +198,29 @@ class EffectSchema(unittest.TestCase):
             with self.subTest(preset=pid):
                 resolve(cfg["presets"][pid]["effects"])
                 self.assertFalse(judged["fatal"])
+
+
+    def test_headphone_on_the_tube_amplifier(self):
+        """What the engine is told and what is stored. A preset with the HD 820 reads as it did up to 1.3.2."""
+        self.assertEqual(web_constants.VALID_OTL_LOADS, set(pipe_constants.VALID_OTL_LOADS))
+        catalog, own = web_constants.DEFAULT_EFFECTS_CATALOG["effects"], {"load_ohms": 32.0, "peak_ohms": 45.5, "peak_hz": 85.0}
+        chamber = {"headphone_target": {**ON, "target": "chamber", "strength": 0.5}}
+        for st, more, told, kept in (
+                ({}, {}, "43.0,0.0", {}), ({"load": "hd820", **own}, chamber, "43.0,50.0", {}),
+                ({"load": "hd650", **own}, {}, "43.0,0.0,hd650", {"load": "hd650"}), ({"load": "t1"}, chamber, "43.0,50.0,t1", {"load": "t1"}),
+                ({"load": "custom", **own}, chamber, "43.0,50.0,custom:32.0:45.5:85.0", {"load": "custom", **own}),
+                ({"load": "custom"}, {}, "43.0,0.0,custom:300.0:480.0:100.0", {"load": "custom", "load_ohms": 300.0, "peak_ohms": 480.0, "peak_hz": 100.0}),
+                ({"load": "custom", "load_ohms": 32.0, "peak_ohms": 16.0, "peak_hz": 80.0}, {}, "43.0,0.0,custom:32.0:32.0:100.0", {"load": "custom", "load_ohms": 32.0, "peak_ohms": 16.0, "peak_hz": 80.0}),
+                ({"load": "custom", "load_ohms": 16.0, "peak_ohms": 2000.0, "peak_hz": 20.0}, {}, "43.0,0.0,custom:16.0:160.0:20.0", {"load": "custom", "load_ohms": 16.0, "peak_ohms": 2000.0, "peak_hz": 20.0}),
+                ({"load": "custom", "r_out": 0.0}, chamber, "0.0,50.0", {"load": "custom", "load_ohms": 300.0, "peak_ohms": 480.0, "peak_hz": 100.0})):
+            with self.subTest(st, more=more):
+                fx = {"otl_hd820": {**ON, "r_out": 43.0, **st}, **more}
+                cmd = effect_resolver.build_hyper_sinc_cmd(resolve(fx), "p", 44100, 44100, 1, 32, "wav", -4.5)
+                self.assertEqual(cmd[cmd.index("--otl-hd820") + 1], told)
+                cfg = {"default_preset": "p", "presets": {"p": {"name": "p", "headroom_db": -4.5, "effects": fx}}}
+                stored = validation.validate_and_sanitize_config(cfg, catalog, True)["presets"]["p"]["effects"]["otl_hd820"]
+                self.assertEqual(stored, {**ON, "r_out": st.get("r_out", 43.0), **kept})
+                self.assertEqual(resolve({**fx, "otl_hd820": stored}).otl_hd820_arg, told)
 
 
 class ProfileUpgrade(unittest.TestCase):

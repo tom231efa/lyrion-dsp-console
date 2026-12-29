@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.3
+
+- The OTL tube headphone amp no longer assumes the HD 820: choose one of ten measured headphones or enter an impedance. Presets that use it sound as before.
+
 ## 1.3.2
 
 - The console and the documentation now describe upsampling by what it does and what was measured.

@@ -64,6 +64,7 @@ VALID_PULTEC_HF_ATTEN_FREQS = {5000, 10000, 20000}
 VALID_TURNTABLE_MODELS = {"lp12_mc", "sl1200_mm", "garrard_spu", "emt_927"}
 VALID_R2R_MODELS = {"tda1541a", "pcm63k", "holo_may", "msb_select"}
 VALID_R2R_MODES = {"nos", "os"}
+VALID_OTL_LOADS = {"hd820", "hd800s", "hd650", "hd600", "hd660s", "t1", "dt880_250", "dt990_250", "dt990_600", "adx5000", "custom"}
 VALID_SHELLAC_MODELS = {"acoustic_1910", "orthophonic_1926", "radiogram_1938"}
 VALID_SHELLAC_NEEDLES = {"soft", "medium", "loud"}
 VALID_BRIR_ROOMS = {"studio_nearfield", "reference_room", "jazz_salon", "concert_hall", "custom"}
@@ -165,7 +166,7 @@ DEFAULT_EFFECTS_CATALOG = {
             "id": "otl_hd820",
             "name": "OTL tube headphone amp",
             "vendor": "0–120 Ω",
-            "official_desc": "Softens headphone bass; output impedance load is fixed to the HD 820.",
+            "official_desc": "Softens headphone bass; choose a measured model or enter a custom impedance.",
             "engine": "builtin_otl_hd820",
             "stage": "post",
             "config": {}

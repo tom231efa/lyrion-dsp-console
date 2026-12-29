@@ -223,9 +223,14 @@ sub _validateBuiltinEffectParams {
         return ($okd && $okm && $drive >= 0.0 && $drive <= 1.0 && $mix >= 0.0 && $mix <= 1.0) ? 1 : 0;
     }
     if ($k eq 'otl_hd820') {
-        return 0 unless _hasOnlyKeys($st, qw(enabled r_out));
-        my ($okr, $ro) = _strictNum($st, 'r_out', 43.0);
-        return ($okr && $ro >= 0.0 && $ro <= 120.0) ? 1 : 0;
+        return 0 unless _hasOnlyKeys($st, qw(enabled r_out load load_ohms peak_ohms peak_hz));
+        my ($okl, $load) = _strictStr($st, 'load', 'hd820');
+        return 0 unless $okl && $load =~ /\A(?:hd820|hd800s|hd650|hd600|hd660s|t1|dt880_250|dt990_250|dt990_600|adx5000|custom)\z/;
+        for my $r (['r_out', 43.0, 0.0, 120.0], ['load_ohms', 300.0, 16.0, 1000.0], ['peak_ohms', 480.0, 16.0, 2000.0], ['peak_hz', 100.0, 20.0, 300.0]) {
+            my ($ok, $v) = _strictNum($st, $r->[0], $r->[1]);
+            return 0 unless $ok && $v >= $r->[2] && $v <= $r->[3];
+        }
+        return 1;
     }
     if ($k eq 'r2r_dac') {
         return 0 unless _hasOnlyKeys($st, qw(enabled model mode mix tolerance output_stage));

@@ -333,7 +333,26 @@ function renderEffectBody(item, st) {
 
   if (eng === 'builtin_otl_hd820') {
     const rOut = Number(st.r_out ?? 43);
+    const load = st.load || 'hd820', own = otlEntered(st);
+    const number = (key, label, val, lo, hi) => `
+        <label class="field">
+          <span class="fld-label">${label}</span>
+          <input type="number" class="num" min="${lo}" max="${hi}" step="1" value="${esc(val)}" data-change="set-fx-float" data-fx="${esc(fid)}" data-key="${key}" data-min="${lo}" data-max="${hi}">
+        </label>`;
     return `
+      <div class="field-grid">
+        <label class="field">
+          <span class="fld-label">${tr('Headphone model')}</span>
+          <select data-change="set-fx-str" data-fx="${esc(fid)}" data-key="load">
+            ${OTL_LOADS.map(([v, text]) => `<option value="${v}" ${load === v ? 'selected' : ''}>${esc(text)}</option>`).join('')}
+          </select>
+        </label>
+        ${load === 'custom' ? `
+        ${number('load_ohms', tr('Rated impedance (Ω)'), own.ohms, 16, 1000)}
+        ${number('peak_ohms', tr('Bass peak impedance (Ω)'), own.peak, own.ohms, Math.min(2000, 10 * own.ohms))}
+        ${number('peak_hz', tr('Bass peak frequency (Hz)'), own.hz, 20, 300)}` : ''}
+      </div>
+      ${load === 'custom' ? `<p class="fx-cfg fx-note">${tr('For planar headphones, set the bass peak impedance to the rated impedance.')}</p>` : ''}
       <div class="mojo-grid">
         <div class="mojo-row">
           <div class="mojo-lbl">${tr('Output impedance')}${aside(term('OTL R_out'))}</div>

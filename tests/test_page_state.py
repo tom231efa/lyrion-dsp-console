@@ -25,7 +25,7 @@ OPEN = """
     globalThis.fetch = async (url, request) => {
         if (server.down) throw new Error('down');
         if (request) await wait(server.slow ?? 0);
-        return {ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(request ? server.save(JSON.parse(request.body).config) : server.state))};
+        return {ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(request ? server.save(JSON.parse(request.body).config, JSON.parse(request.body).save_id) : server.state))};
     };
     const on = {}; document.addEventListener = (name, f) => { (on[name] ??= []).push(f); };
     const wait = ms => new Promise(done => setTimeout(done, ms));
@@ -68,13 +68,6 @@ class PageStateTest(unittest.TestCase):
                     self.assertNotIn(lost, got[4])
                     got[4] = None
                 self.assertEqual(got, wanted)
-        # Closed while it saved: the server has it all, and has completed the effect.
-        done = "server => { server.state.config_digest = 'two'; server.state.config = %s; server.state.config.presets.p.effects.pass_h2.level_pct = 1; }"
-        saved = json.loads(stored["hifi_dsp_draft_v1"])["config"]
-        self.assertEqual(page(reopen, CONFIG, stored, done % json.dumps(saved))[:6], [edited, "p", "auto", False, [], False])
-        for part, key in (("device_bindings", B), ("presets", "x")):  # one entry more on the server, which the draft had removed
-            more = {**saved, part: {**saved[part], "02:00:00:00:00:0c" if part == "device_bindings" else key: saved[part][key if key == B else "p"]}}
-            self.assertEqual(page(reopen, CONFIG, stored, done % json.dumps(more))[4], [lost], part)
         self.assertEqual(page(reopen, CONFIG, {"hifi_dsp_draft_v1": "{ broken"}, "server => {}")[3:5], [False, []])
 
     def test_page_works_without_storage(self):
@@ -97,24 +90,98 @@ class PageStateTest(unittest.TestCase):
         }""", CONFIG, {})
         self.assertEqual(got, ["one", None, "已同步", ["three", {A: 96000}, "有未保存更改"]])
 
-    def test_edits_made_while_the_page_saved_outlive_it(self):
-        kept = page("async (config, stored) => {" + OPEN + """
+    def test_page_closed_while_it_saved(self):
+        """Only the number of the save tells whether the settings on the server are the page's own. What they hold does not: the server
+        completes effects and leaves out headphone values that are not in use, and somebody else may have chosen another headphone."""
+        close = "async (config, stored, later, pause) => {" + OPEN + """
             load('app_controller.js'); await wait(10);
-            server.slow = 5000; setAsDefaultPreset('q'); saveAll(); setDeviceMaxRate('02:00:00:00:00:0a', '96000'); await wait(330);
-            return kept;
-        }""", CONFIG, {})
+            server.slow = 5000; setEffectField('otl_hd820', 'load', 'hd820'); await wait(pause); saveAll();
+            if (later) setDeviceMaxRate('02:00:00:00:00:0a', '96000');
+            await wait(330); return kept;
+        }"""
         reopen = "async (config, stored, change) => {" + OPEN + """
-            (0, eval)('(' + change + ')')(server);
+            const otl = server.state.config.presets.p.effects.otl_hd820;
+            (0, eval)('(' + change + ')')(server, otl, draft().sent[0].id);
             load('app_controller.js'); await wait(10);
-            const seen = [STATE.config.default_preset, STATE.config.device_max_rates, STATE.config_digest, DIRTY, said.map(x => x[0])];
+            const seen = [STATE.config.presets.p.effects.otl_hd820.load ?? '', STATE.config.device_max_rates, STATE.config_digest, DIRTY, said.map(x => x[0])];
             await refreshState(false); return [...seen, DIRTY];
         }"""
-        both, lost = ["q", {A: 96000}], "设置在此期间已更改，未保存的更改无法恢复。"
-        for change, wanted in (("server => {}", [*both, "one", True, []]),  # the save never came through
-                               ("server => { server.state.config_digest = 'two'; server.state.config.default_preset = 'q'; }", [*both, "two", True, []]),
-                               ("server => { server.state.config_digest = 'two'; server.state.config.device_max_rates = {x: 48000}; }",
-                                ["p", {"x": 48000}, "two", False, [lost]])):
-            self.assertEqual(page(reopen, CONFIG, kept, change), [*wanted, False], change)
+        config = json.loads(json.dumps(CONFIG))
+        config["presets"]["p"]["effects"]["otl_hd820"] = {"enabled": True, "r_out": 43, "load": "custom", "load_ohms": 32, "peak_ohms": 60, "peak_hz": 80}
+        done = "(server, otl, id) => { for (const key of ['load', 'load_ohms', 'peak_ohms', 'peak_hz']) delete otl[key]; Object.assign(server.state, {config_digest: 'two', last_save: {id, digest: 'two'}}); "
+        lost = "设置在此期间已更改，未保存的更改无法恢复。"
+        for later, pause in ((False, 0), (True, 0), (False, 330)):  # the draft may have been written before the save began
+            kept, rate = page(close, config, {}, later, pause), {A: 96000} if later else {}
+            for change, wanted in (
+                    ("server => { server.state.last_save = {}; }", ["hd820", rate, "one", True, []]),  # the save never came through
+                    (done + "}", ["hd820", rate, "two", True, []] if later else ["", {}, "two", False, []]),
+                    # Saved again elsewhere: with a number of its own, without one, or by a program that knows of none.
+                    (done + "otl.load = 'hd650'; Object.assign(server.state, {config_digest: 'three', last_save: {id: 'x', digest: 'three'}}); }", ["hd650", {}, "three", False, [lost]]),
+                    (done + "otl.load = 'hd650'; Object.assign(server.state, {config_digest: 'three', last_save: {id: '', digest: 'three'}}); }", ["hd650", {}, "three", False, [lost]]),
+                    (done + "otl.load = 'hd650'; server.state.config_digest = 'three'; }", ["hd650", {}, "three", False, [lost]])):
+                with self.subTest(change, later=later, pause=pause):
+                    self.assertEqual(page(reopen, config, kept, change), [*wanted, False])
+
+    def test_answer_to_a_save_gets_lost(self):
+        """What came through is taken for saved, what was edited after it is not, and nobody else's settings are touched."""
+        lose = "async (config, stored, other, again) => {" + OPEN + """
+            load('app_controller.js'); await wait(10); ACTIVE_PRESET = 'p'; const seen = [], digests = ['two', 'three', 'four'];
+            const write = (config, id) => { const digest = digests.shift(); Object.assign(server.state, {config, config_digest: digest, last_save: {id, digest}}); return {ok: true, saved: true, config_digest: digest}; };
+            server.save = (config, id) => { write(config, id); throw new Error('lost'); };
+            setAsDefaultPreset('q'); await saveAll();
+            setDeviceMaxRate('02:00:00:00:00:0a', '96000'); await wait(330);
+            for (const seq of [1, 2]) followSettings({config_revision: 'two', seq});
+            seen.push(bar());
+            if (other) write({...server.state.config, default_preset: 'p'}, 'x');
+            if (again) {
+                let expected; const post = fetch;
+                globalThis.fetch = (url, request) => { if (request) expected = JSON.parse(request.body).expected_digest; return post(url, request); };
+                server.save = (config, id) => expected === server.state.config_digest ? write(config, id) : {ok: false, conflict_reason: 'digest_mismatch', message: 'conflict'};
+                await saveAll(); await wait(330);
+            }
+            return [...seen, server.state.config.default_preset, server.state.config.device_max_rates, bar(), kept, server.state];
+        }"""
+        reopen = "async (config, stored, state) => {" + OPEN + "server.state = state; load('app_controller.js'); await wait(10); return [STATE.config.default_preset, STATE.config.device_max_rates, DIRTY, said.map(x => x[0])]; }"
+        rate, lost = {A: 96000}, "设置在此期间已更改，未保存的更改无法恢复。"
+        for other, again, server, reopened in (
+                (False, True, ["q", rate, "已同步"], ["q", rate, False, []]),
+                (False, False, ["q", {}, "有未保存更改"], ["q", rate, True, []]),
+                (True, True, ["p", {}, "有未保存更改"], ["p", {}, False, [lost]]),
+                (True, False, ["p", {}, "有未保存更改"], ["p", {}, False, [lost]])):
+            with self.subTest(other=other, again=again):
+                first, *got, kept, state = page(lose, CONFIG, {}, other, again)
+                self.assertEqual((first, got[:2], got[2][:6]), ("有未保存更改", server[:2], server[2][:6]))
+                self.assertEqual(page(reopen, CONFIG, kept, state), reopened)
+        # The second save is refused before the page finds out about the first, and the page is closed.
+        kept = page("async (config, stored) => {" + OPEN + """
+            load('app_controller.js'); await wait(10); server.save = () => { throw new Error('lost'); };
+            setAsDefaultPreset('q'); await saveAll(); setDeviceMaxRate('02:00:00:00:00:0a', '96000'); await saveAll(); await wait(330); return kept;
+        }""", CONFIG, {})
+        sent = json.loads(kept["hifi_dsp_draft_v1"])["sent"]
+        state = {"config": {**CONFIG, "default_preset": "q"}, "config_digest": "two", "last_save": {"id": sent[0]["id"], "digest": "two"}, "players": [], "player_caps": {}, "effects_catalog": []}
+        self.assertEqual((len(sent), page(reopen, CONFIG, kept, state)), (2, ["q", rate, True, []]))
+
+    def test_draft_of_the_other_headphone_comes_back(self):
+        """Back to the HD 820, not saved, closed. Also a draft that a page of an earlier release left while it saved."""
+        config = json.loads(json.dumps(CONFIG))
+        config["presets"]["p"]["effects"]["otl_hd820"] = {"enabled": True, "r_out": 43, "load": "hd650"}
+        kept = page("async (config, stored) => {" + OPEN + "load('app_controller.js'); await wait(10); setEffectField('otl_hd820', 'load', 'hd820'); await wait(330); return kept; }", config, {})
+        reopen = "async (config, stored) => {" + OPEN + "load('app_controller.js'); await wait(10); return [STATE.config.presets.p.effects.otl_hd820.load, DIRTY, said]; }"
+        self.assertEqual(page(reopen, config, kept), ["hd820", True, []])
+        old = json.loads(kept["hifi_dsp_draft_v1"])
+        del old["rev"]
+        self.assertEqual(page(reopen, config, {"hifi_dsp_draft_v1": json.dumps({**old, "sent": old["config"]})}), ["hd820", True, []])
+        self.assertEqual(page(reopen, config, {"hifi_dsp_draft_v1": json.dumps({**old, "digest": "before", "sent": old["config"]})})[:2], ["hd650", False])
+
+    def test_page_closed_right_after_a_save_has_nothing_unsaved(self):
+        """The settings are saved, the page has not loaded them again yet."""
+        kept = page("async (config, stored) => {" + OPEN + """
+            load('app_controller.js'); await wait(10);
+            server.save = config => { fetch = () => new Promise(() => {}); return {ok: true, saved: true, config_digest: 'two', restart_pending: false}; };
+            setAsDefaultPreset('q'); await wait(330); const before = Boolean(draft()); saveAll(); await wait(330);
+            for (const f of heard.pagehide ?? []) f(); return [before, draft(), DIRTY];
+        }""", CONFIG, {})
+        self.assertEqual(kept, [True, None, True])
 
     def test_a_number_still_being_typed_outlives_the_page(self):
         got = page("async (config, stored) => {" + OPEN + """
@@ -194,9 +261,15 @@ class PageStateTest(unittest.TestCase):
                 st.level_pct = 1; slider.value = '1'; setDirty(dirty); const rev = EDIT_REV;
                 fire('pointerdown', {pointerType}); slider.value = '3'; fire('input'); fire(end); seen.push([st.level_pct, slider.value, DIRTY, EDIT_REV === rev]);
             }
-            fire('pointercancel'); seen.push(st.level_pct); return seen;
+            fire('pointercancel'); seen.push(st.level_pct);
+            // The settings are saved while the finger is down: the server has the value that is taken back.
+            st.level_pct = 1; slider.value = '1'; setDirty(false); server.slow = 50;
+            server.save = config => { server.state.config_digest = 'two'; server.state.config = config; return {ok: true, saved: true, config_digest: 'two'}; };
+            fire('pointerdown', {pointerType: 'touch'}); slider.value = '3'; fire('input'); const saving = saveAll(); await wait(10); fire('pointercancel');
+            setDeviceMaxRate('02:00:00:00:00:0a', '96000'); await saving; await wait(20);
+            seen.push([STATE.config.presets.p.effects.pass_h2.level_pct, STATE.config.device_max_rates, DIRTY, server.state.config.presets.p.effects.pass_h2.level_pct]); return seen;
         }""", CONFIG, {})
-        self.assertEqual(got, [[1, "1", False, True], [3, "3", True, False], [3, "3", True, False], [1, "1", True, False], 1])
+        self.assertEqual(got, [[1, "1", False, True], [3, "3", True, False], [3, "3", True, False], [1, "1", True, False], 1, [1, {A: 96000}, True, 3]])
 
     def test_errors_stay_long_enough_to_be_read(self):
         self.assertEqual(page("""() => { const times = []; globalThis.setTimeout = (f, ms) => times.push(ms); toast('a'); toast('b', true); return times; }"""), [3600, 10000])

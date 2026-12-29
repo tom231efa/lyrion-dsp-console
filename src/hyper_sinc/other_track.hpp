@@ -128,7 +128,7 @@ public:
         if (p.init(cfg) != 0) return failed("its settings do not work");
         p.post_gain_lin *= std::pow(10.0, gain_db / 20.0);
 
-        track.load(file, cfg.in_f32, cfg.in_rate, p.headroom_lin);
+        track.load(file, cfg.in_f32, cfg.in_rate, p.headroom_lin, p.filter_memory_in());
         track.keep_last(p.run_up(its_early));
         if (track.frame_count() == 0) return failed("nothing of it could be read");
         const uint64_t L = static_cast<uint64_t>(p.L);
@@ -144,7 +144,7 @@ public:
         p.dac.begin_anew(1, p.dac_matters_from = at - p.join_lead() + static_cast<int64_t>(p.total_delay_in) * p.r1, 0);
 
         begin = p.total_delay_out + static_cast<uint64_t>(track.frame_count()) * L - its_early;
-        const uint64_t rings = static_cast<uint64_t>(cfg.in_rate) + (p.input_conv.has_room_ir ? p.input_conv.room_ir_len : 0); // a second for narrow filters
+        const uint64_t rings = p.filter_memory_in() + (p.input_conv.has_room_ir ? p.input_conv.room_ir_len : 0);
         end = begin + (its_early + rings * L + p.brir_tail_out + unit - 1) / unit * unit;
         p.brir_fade_len = from / 4;
         if (p.priming_refill_out > 0) {

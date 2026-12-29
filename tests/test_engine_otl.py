@@ -10,6 +10,9 @@ from tests import test_engine
 from tests.test_engine import FULL, np
 
 
+PRESETS = ("hd820", "hd800s", "hd650", "hd600", "hd660s", "t1", "dt880_250", "dt990_250", "dt990_600", "adx5000")
+
+
 class OtlTest(test_engine.EngineTest):
     def telemetry(self):
         return json.loads((self.tmp / "telemetry.json").read_text())
@@ -139,26 +142,184 @@ class OtlTest(test_engine.EngineTest):
         previous = self.tmp / "other"
         previous.write_bytes(self.noise(0.6, rate, 0.7))
         chain = ("--taps", 26368, "--otl-hd820", "120,50", "--headroom", -3, "--loudness-match")
-        its = (*chain, "0,0,-18,-18,-10,track", "--in-rate", rate, "--ratio", 2, "--out-bits", 32)
-        ref = self.frames(*chain, "0,-6,-12,-18,-10,track", "--ratio", 2, data=previous.read_bytes() + bytes(8 * rate), rate=rate)
-        got = self.frames(*chain, "0,0,-18,-18,-10,track", "--ratio", 1, "--lead-in", previous, "--lead-in-gain", -6,
-                          "--lead-in-as", "\x1f".join(map(str, its)), data=bytes(8 * 48000), rate=96000)
-        start = (previous.stat().st_size // 8) * 2 - 96000 // 50
-        np.testing.assert_allclose(got / FULL, ref[start:start + len(got)] / FULL, rtol=0, atol=1e-7)
+        for old in (chain, ("--taps", 26368, "--otl-hd820", "120,0,hd660s", "--headroom", -3, "--loudness-match")):
+            its = (*old, "0,0,-18,-18,-10,track", "--in-rate", rate, "--ratio", 2, "--out-bits", 32)
+            ref = self.frames(*old, "0,-6,-12,-18,-10,track", "--ratio", 2, data=previous.read_bytes() + bytes(8 * rate), rate=rate)
+            got = self.frames(*chain, "0,0,-18,-18,-10,track", "--ratio", 1, "--lead-in", previous, "--lead-in-gain", -6,
+                              "--lead-in-as", "\x1f".join(map(str, its)), data=bytes(8 * 48000), rate=96000)
+            start = (previous.stat().st_size // 8) * 2 - 96000 // 50
+            np.testing.assert_allclose(got / FULL, ref[start:start + len(got)] / FULL, rtol=0, atol=1e-7)
+
+    def test_explicit_hd820_and_chamber_are_independent(self):
+        for rate in (8000, 44100, 96000, 192000):
+            data = self.noise(0.1, rate)
+            for r, chamber in ((0, 75), (25, 0), (43, 37.5), (120, 100)):
+                with self.subTest(rate=rate, r=r, chamber=chamber):
+                    def render(suffix):
+                        return self.engine("--ratio", 1, "--otl-hd820", f"{r},{chamber}{suffix}", rate=rate, data=data).stdout
+
+                    self.assertEqual(render(""), render(",hd820"))
+                    if not r:
+                        self.assertEqual(render(""), render(",hd660s"))
+
+    def test_invalid_loads(self):
+        for params in ("", "43", "43,,hd820", ",0,hd820", "-1,0,hd600", "121,0,hd600", "43,-1", "43,101"):
+            with self.subTest(params=params):
+                result = self.engine("--tail", "--otl-hd820", params, ok=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"--otl-hd820", result.stderr)
+        for load in ("", "hd800", "HD820", "t1,", "hd820,hd650", "custom", "custom:300:400",
+                     "custom:300:400:100:", "custom:300::100", "custom:300:400:100:0",
+                     "custom:15.99:400:100", "custom:1000.1:400:100", "custom:300:15:100", "custom:300:2001:100",
+                     "custom:300:400:19", "custom:300:400:301", "custom:300:nan:100", "custom:inf:400:100",
+                     "custom:300:400:100Hz", "custom:300:16:1e999"):
+            with self.subTest(load=load):
+                result = self.engine("--ratio", 1, "--otl-hd820", f"0,0,{load}", ok=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"--otl-hd820", result.stderr)
+
+    def test_load_grid_and_silence(self):
+        # Real double roots on both sides of the custom divider when peak+r = 2 Q (R+r).
+        for r in range(121):
+            z = 16 + (r * 89) % 985
+            hz = 20 + (r * 37) % 281
+            loads = (*PRESETS, f"custom:{z}:{1.2*z:.8f}:{hz}", f"custom:{z}:{1.2*z+0.2*r:.8f}:{hz}",
+                     f"custom:16:{16+(97*r)%1985}:{hz}", f"custom:{z}:2000:{hz}")
+            for load in loads:
+                with self.subTest(load=load, r=r):
+                    rate = (8000, 44100, 96000, 768000)[r % 4]
+                    y = self.frames("--ratio", 1, "--block", 64, "--threads", 1, "--otl-hd820", f"{r},{r % 101},{load}",
+                                    data=bytes(8 * 64), rate=rate)
+                    self.assertEqual(len(y), 64)
+                    self.assertFalse(y.any())
+
+    def fundamental(self, load, rate, at, r=120, chamber=0, seconds=1):
+        # Opposite impulses cancel the even harmonic, leaving just the divider and chamber.
+        x = np.zeros((rate * seconds, 2))
+        x[rate // 10] = [0.25, -0.25]
+        suffix = f",{load}" if load else ""
+        y = self.frames("--ratio", 1, "--headroom", 0, "--otl-hd820", f"{r},{chamber}{suffix}", rate=rate, data=self.pcm(x)) / FULL
+        h = np.fft.rfft(y[:, 0] - y[:, 1])[np.asarray(at) * seconds] / 0.5
+        return 20 * np.log10(abs(h)) + self.telemetry()["coloration_peak_db"]
+
+    def test_custom_impedance(self):
+        at = np.array([20, 40, 80, 100, 150, 300, 500, 1000, 2000, 5000, 10000, 15000, 20000])
+        for ohms, peak, hz in ((300, 480, 100), (16, 2000, 20), (16, 2000, 300), (32.5, 39, 80), (1000, 1000, 20), (32, 16, 300)):
+            z = ohms + max(0, peak - ohms) / (1 + 0.6j * (at / hz - hz / at))
+            db = 20 * np.log10(abs(z / (z + 120)))
+            for rate in (44100, 192000):
+                load = f"custom:{ohms}:{peak}:{hz}"
+                with self.subTest(load=load, rate=rate):
+                    got = self.fundamental(load, rate, at, seconds=3 if hz == 20 else 1)
+                    np.testing.assert_allclose(got, db - db[7], atol=0.024 if peak > ohms else 1e-6)
+                    self.assertAlmostEqual(got[7], 0, delta=0.0001)
+                    self.assertAlmostEqual(self.telemetry()["otl_hd820_peak_db"], db.max() - db[7], delta=0.001)
+
+    def test_crack_tube_and_load_sweeps(self):
+        # Bottlehead Crack AP, 5814 + 5998, 1 V. Infer the sign reversal at light load.
+        def terms(r, z):
+            g = 1 / 3000 + 1 / z
+            return g**2 / (1 + r*g), -(1 + r*g)
+
+        points = [terms(75, z) for z in (300, 600, 100000)]
+        a, b = np.linalg.lstsq(points, [0.6, 0.09, -0.19], rcond=None)[0]
+        np.testing.assert_allclose(np.dot(points, (a, b)), [0.6, 0.09, -0.19], atol=0.021)
+        # 6080s span 0.86 to 1.05 % at 300 ohms. Inferred 0.92 % and the HD 820 reference level.
+        c, d = np.linalg.solve([terms(120, z) for z in (300, 380.6)], [0.92, 100 * 10**(-45/20)])
+        for r in (25, 43, 60, 75, 100, 120):
+            self.frames("--ratio", 1, "--otl-hd820", f"{r},0", data=bytes(8 * 64))
+            ref = self.telemetry()["otl_hd820_h2_pct_fs"]
+            for z in (16, 32, 300, 380.6, 600, 1000):
+                with self.subTest(r=r, z=z):
+                    k = np.interp(r, (75, 120), (a/b, c/d))
+                    mix = np.clip(np.log(r/43) / np.log(75/43), 0, 1)
+                    ratio = np.dot(terms(r, z), (k, 1)) / np.dot(terms(r, 380.6), (k, 1))
+                    want = ref * np.sqrt(z/380.6) * (1 + mix * (ratio - 1))
+                    rate = 48000
+                    x = 0.6 * np.cos(2*np.pi*1000*np.arange(rate) / rate)
+                    chain = ("--ratio", 1, "--headroom", 0, "--otl-hd820", f"{r},0,custom:{z}:16:100")
+                    y = self.frames(*chain, data=self.pcm(np.column_stack([x, -x])), rate=rate)[rate//2:3*rate//4] / FULL
+                    h = np.fft.rfft(y[:, 0]) * 2 / len(y)
+                    # The sign is relative to the inverted reference. The 15 Hz servo rotates H2 slightly.
+                    got = -100 * (h[500] / h[250]**2).real
+                    self.assertAlmostEqual(got, want, delta=0.0007)
+                    self.assertAlmostEqual(self.telemetry()["otl_hd820_h2_pct_fs"], abs(want), delta=0.00005)
+
+    def test_drive_uses_the_impedance_at_1khz(self):
+        # At 43 ohms H2 per volt is fixed. With equal apparent power H2 squared follows |Z|.
+        at_1k = dict(zip(PRESETS, (380.6, 346.2, 312.4, 305.7, 166.4, 580.2, 234.4, 235.1, 601.9, 401.6), strict=True))
+        at_1k["custom:32:470:250"] = abs(32 + 438 / (1 + 0.6j * (4 - 0.25)))
+        for load, ohms in at_1k.items():
+            with self.subTest(load=load):
+                self.engine("--ratio", 1, "--otl-hd820", f"43,100,{load}", data=bytes(8 * 64))
+                h2 = self.telemetry()["otl_hd820_h2_pct_fs"]
+                self.assertAlmostEqual(380.6 * (h2 / (50 * 10**(-56.2/20)))**2, ohms, delta=0.2)
+
+    def test_null_keeps_the_delay_and_the_lowest_impedance_is_bounded(self):
+        rate = 48000
+        t = np.arange(rate) / rate
+        null = 1 / (1 / (np.sqrt(624100) - 120) - 1/3000)
+        for z in (null, 16):
+            for peak in (1, 3, 12):
+                x = peak * np.cos(2*np.pi*1000*t)
+                data = np.column_stack([x, -x]).astype("<f4").tobytes()
+                chain = ("--ratio", 1, "--headroom", 0, "--in-f32", "--otl-hd820", f"120,0,custom:{z}:16:20")
+                y = self.frames(*chain, data=data, rate=rate) / FULL
+                tel = self.telemetry()
+                self.assertEqual(tel["clipped_samples"], 0)
+                self.assertEqual(tel["otl_hd820_delay_frames"], 80)
+                self.assertAlmostEqual(tel["otl_hd820_h2_pct_fs"], 6.019447 if z == 16 else 0, delta=1e-6)
+                cycle = y[rate//2:rate//2+48, 0]
+                self.assertTrue((np.diff(cycle[:25]) < 0).all())
+                self.assertTrue((np.diff(cycle[24:]) > 0).all())
+                if peak == 1:
+                    h = np.fft.rfft(cycle)
+                    self.assertAlmostEqual(abs(h[2] / h[1]) * 100, tel["otl_hd820_h2_pct_fs"], delta=0.0001)
+
+    def test_slow_custom_pole_across_a_join(self):
+        rate = 44100
+        x = np.zeros((2 * rate, 2))
+        x[:rate // 3] = 0.25
+        prev = self.tmp / "previous"
+        prev.write_bytes(self.pcm(x))
+        tail = bytes(8 * rate)
+        chain = ("--ratio", 1, "--otl-hd820", "8,0,custom:16:2000:20")
+        whole = self.frames(*chain, data=prev.read_bytes() + tail)
+        joined = self.frames(*chain, "--lead-in", prev, data=tail)
+        np.testing.assert_allclose(joined / FULL, whole[-len(joined):] / FULL, rtol=0, atol=1e-7)
+
+    def test_loudness_follows_the_load_even_with_chamber_at_high_rates(self):
+        for load in ("hd660s", "custom:16:16:20", "custom:16:2000:20"):
+            for chamber in (0, 100):
+                gains = []
+                for rate in (192000, 384000, 768000):
+                    self.engine("--ratio", 1, "--loudness-match", "1,0,na,-18,na,off", "--otl-hd820",
+                                f"120,{chamber},{load}", rate=rate, data=bytes(8 * 64))
+                    tel = self.telemetry()
+                    gains.append(tel["loudness_dsp_gain_db"] - tel["coloration_peak_db"])
+                with self.subTest(load=load, chamber=chamber):
+                    self.assertLess(np.ptp(gains), 0.002)
+                    if chamber == 0:
+                        self.assertAlmostEqual(gains[0], {"hd660s": -0.47, "custom:16:16:20": 0,
+                                                          "custom:16:2000:20": -0.391}[load], delta=0.002)
 
     @unittest.skipUnless(shutil.which("node"), "needs Node")
     def test_panel_still_shows_the_fundamental(self):
         js = Path(__file__).resolve().parents[1] / "web/dsp_app/static/dsp_preview_math.js"
         script = """const fs = require('fs'), vm = require('vm'); vm.runInThisContext(fs.readFileSync(process.argv[1], 'utf8'));
-            const [rate, at] = JSON.parse(process.argv[2]);
-            const amp = otlHd820PreviewParams({enabled:true,r_out:43},50,rate);
-            console.log(JSON.stringify(at.map(f => otlHd820MagDb(f,rate,amp))));"""
-        at = [20, 68, 280, 1000, 3450, 6000, 15000, 20000]
+            const [rate, at, states] = JSON.parse(process.argv[2]);
+            console.log(JSON.stringify(states.map(st => {
+                const amp = otlHd820PreviewParams({enabled:true,r_out:120,...st},50,rate);
+                return at.map(f => otlHd820MagDb(f,rate,amp));
+            })));"""
+        at = [20, 68, 110, 280, 1000, 3450, 5000, 6000, 15000, 20000]
+        loads = {"": {}, **{name: {"load": name} for name in PRESETS}, "custom:300:480:100": {"load": "custom"}}
+        for z, peak, hz in ((16, 160, 300), (80, 16, 20)):
+            loads[f"custom:{z}:{peak}:{hz}"] = {"load": "custom", "load_ohms": z, "peak_ohms": peak, "peak_hz": hz}
         for rate in (44100, 192000):
-            p = subprocess.run(["node", "-e", script, js, json.dumps([rate, at])], capture_output=True, check=True)
-            curve = json.loads(p.stdout)
-            x = np.zeros((rate, 2))
-            x[rate // 4] = [0.25, -0.25]
-            y = self.frames("--ratio", 1, "--headroom", 0, "--otl-hd820", "43,50", rate=rate, data=self.pcm(x)) / FULL
-            h = np.fft.rfft(y[:, 0] - y[:, 1])[at] / 0.5
-            np.testing.assert_allclose(20 * np.log10(abs(h)) + self.telemetry()["coloration_peak_db"], curve, atol=0.05)
+            cmd = ["node", "-e", script, js, json.dumps([rate, at, list(loads.values())])]
+            curves = json.loads(subprocess.run(cmd, capture_output=True, check=True).stdout)
+            for load, curve in zip(loads, curves, strict=True):
+                with self.subTest(rate=rate, load=load):
+                    got = self.fundamental(load, rate, at, chamber=50)
+                    np.testing.assert_allclose(got, curve, atol=0.05 if load in ("", "hd820") else 0.0002)

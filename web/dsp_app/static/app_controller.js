@@ -97,6 +97,7 @@ function setEffectField(fx, key, val) {
   const prevHeadroom = preset.headroom_db;
   const notices = [];
 
+  const before = { ...eff[fx] };
   eff[fx][key] = val;
 
   if (key === 'enabled' && val === true) {
@@ -123,6 +124,10 @@ function setEffectField(fx, key, val) {
   } else if (fx === 'headphone_target' && key === 'model' && val !== 'hd820' && eff[fx].target === 'chamber') {
     eff[fx].target = 'auto';
     notices.push(tr('“Dip correction only” is not available for this model; switched to Auto'));
+  } else if (fx === 'otl_hd820' && key === 'load_ohms') {
+    // The peak follows while it has the usual height, or none as on a planar headphone. Any other was entered and stays.
+    const follows = [ohms => Math.round(1.6 * ohms), ohms => ohms].find(peak => peak(before.load_ohms ?? 300) === (before.peak_ohms ?? 480));
+    if (follows) eff[fx].peak_ohms = follows(val);
   }
 
   const newConflicts = detectPresetConflicts(preset).filter(msg => !beforeConflicts.has(msg));
@@ -380,18 +385,22 @@ async function saveAll(applyLms = true) {
   SAVE_IN_FLIGHT += 1;
   if (btn) btn.textContent = tr('Saving…');
   syncActionControlsLock();
-  const saveRev = EDIT_REV;
-  const saveEpoch = STATE_EPOCH;
-  const saveStateRef = STATE;
   try {
+    if (SENT.length) await settleSaves();
+    const saveRev = EDIT_REV;
+    const saveEpoch = STATE_EPOCH;
+    const saveStateRef = STATE;
     const payloadCfg = JSON.parse(JSON.stringify(STATE.config));
     const draftHrSnap = Array.from(PRESET_HEADROOM_MODE.entries(), ([k, v]) => [k, { ...v }]);
-    const saveBody = { apply_lms: applyLms, recovery: false };
+    const save = { id: Date.now().toString(36) + Math.random().toString(36).slice(2), rev: saveRev };
+    const saveBody = { apply_lms: applyLms, recovery: false, save_id: save.id };
     if (typeof STATE.config_digest === 'string' && STATE.config_digest) {
       saveBody.expected_digest = STATE.config_digest;
     }
-    SENT = payloadCfg;
+    SENT.push(save);
+    if (hasEdits()) storeDraft(); // the page may be closed before the answer
     const saved = await postConfig(saveBody, JSON.stringify(payloadCfg));
+    SENT = SENT.filter(s => s !== save); // the answer tells what became of it
     if (!saved) return;
     const { r, res } = saved;
     const sameContext = (STATE_EPOCH === saveEpoch && STATE === saveStateRef);
@@ -407,7 +416,8 @@ async function saveAll(applyLms = true) {
       }
       STATE.runtime_config = payloadCfg;
       STATE.restart_pending = res.restart_pending === true;
-      SENT = null;
+      SENT = [];
+      SAVED_REV = saveRev;
       keepDraft(); // edits made meanwhile belong to the new revision
       COMMITTED_HEADROOM_MODE.clear();
       for (const [pid, rec] of draftHrSnap) {
@@ -569,7 +579,7 @@ let TOUCHED = null;
 document.addEventListener('pointerdown', (ev) => {
   const rng = ev.target.closest && ev.target.closest('input[type="range"]');
   if (rng) {
-    if (ev.pointerType === 'touch') TOUCHED = { rng, value: rng.value, config: JSON.stringify(STATE?.config), dirty: DIRTY, rev: EDIT_REV };
+    if (ev.pointerType === 'touch') TOUCHED = { rng, value: rng.value, config: JSON.stringify([STATE?.config, STATE?.config_digest]), dirty: DIRTY, rev: EDIT_REV };
     const row = rng.closest('.mojo-row');
     if (row) row.classList.add('is-scrubbing');
   }
@@ -579,7 +589,7 @@ function undoScrolledSlider() {
   if (!was || was.rng.value === was.value) return;
   was.rng.value = was.value;
   was.rng.dispatchEvent(new Event('input', { bubbles: true }));
-  if (was.dirty || JSON.stringify(STATE.config) !== was.config) return;
+  if (was.dirty || SAVE_IN_FLIGHT || JSON.stringify([STATE.config, STATE.config_digest]) !== was.config) return;
   EDIT_REV = was.rev;
   setDirty(false);
 }

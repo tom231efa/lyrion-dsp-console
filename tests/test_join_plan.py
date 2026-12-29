@@ -359,6 +359,11 @@ class JoinPlanTest(unittest.TestCase):
                 self.assertNotIn("-af", j.lead_in_cmd)
                 self.assertNotIn("-ss", j.lead_out_cmd)
                 self.assertEqual(j.lead_out_cmd[j.lead_out_cmd.index("-af") + 1], "atrim=end_sample=44100,asetpts=N/SR/TB")
+        tube = {"enabled": True, "r_out": 43.0, "load": "custom"}  # a resonance that no headphone has goes on for seconds
+        for load, begin in (({}, 9.0), ({"load": "hd660s"}, 9.0), ({"r_out": 1.0, "load_ohms": 16.0, "peak_ohms": 2000.0, "peak_hz": 20.0}, 7.7391)):
+            with self.subTest(load=load), self.joins({"otl_hd820": {**tube, **load}}, tracks) as (join, *_):
+                cmd = join("/a").lead_in_cmd
+                self.assertAlmostEqual(float(cmd[cmd.index("-ss") + 1]), begin, delta=1e-3)
         with self.joins({}, tracks) as (join, *_):
             j = join("/me:2.5-61.25", "/me:200-200.4")
 
@@ -673,7 +678,7 @@ class JoinPlanTest(unittest.TestCase):
         "analog_tape": {"drive": 0.6, "sat": 0.5, "width": 0.3, "mix": 0.5, "asym": 0.0, "speed": 30},
         "tube_300b": {"drive": 0.5, "mix": 0.8}, "pass_h2": {"level_pct": 1.0, "polarity": "pos"},
         "pultec_eqp1a": {"lf_freq": 100, "lf_boost": 3.0, "lf_atten": 2.0, "hf_freq": 8000, "hf_boost": 4.0, "hf_bw": 2.0, "hf_atten_freq": 5000, "hf_atten": 3.0},
-        "neve_1073": {"drive": 0.7, "mix": 0.9}, "otl_hd820": {"r_out": 60.0},
+        "neve_1073": {"drive": 0.7, "mix": 0.9}, "otl_hd820": {"r_out": 60.0, "load": "t1", "load_ohms": 32.0, "peak_ohms": 60.0, "peak_hz": 80.0},
         "r2r_dac": {"model": "pcm63k", "mode": "os", "mix": 0.5, "tolerance": 0.2, "output_stage": 0.1},
         "shellac_78": {"model": "acoustic_1910", "needle": "loud", "level_db": 3.0, "noise": 0.5, "crackle": 0.5, "wow": 0.0},
         "turntable_vinyl": {"model": "emt_927", "mix": 0.4, "groove": 0.6, "crosstalk": 0.3, "subsonic": 1, "defects": 0.4, "wow": 0.5},
@@ -685,6 +690,7 @@ class JoinPlanTest(unittest.TestCase):
         ("rme_loudness", {"source": "manual"}), ("rme_loudness", {"source": "manual", "manual_vol_db": 0.0}), ("pultec_eqp1a", {"lf_boost": 5.0}),
         ("pultec_eqp1a", {"hf_atten": 5.0}), ("mojo2_uhd_dsp", {"g3k": 2}), ("quartet_eq", {"hf": "18k"}), ("quartet_eq", {"gains": [1.0] * 10}),
         ("turntable_vinyl", {"mix": 0.0}), ("wta_upsampler", {"mode": "pcm384"}), ("wta_upsampler", {"mode": "dsd256"}), ("tube_300b", {"mix": 0.0}),
+        ("otl_hd820", {"load": "custom"}), ("otl_hd820", {"load": "custom", "load_ohms": 100.0, "peak_ohms": 100.0}),
     ]
 
     def test_a_change_that_the_panel_does_not_apply_keeps_the_join(self):
@@ -712,7 +718,10 @@ class JoinPlanTest(unittest.TestCase):
                             self.assertEqual(now[1], sound)
             self.assertGreater(heard, 80)
             for fid, scene, more in (("headphone_target", {}, {"target": "harman"}), ("pultec_eqp1a", {"lf_boost": 4.0}, {"hf_freq": 8000, "hf_bw": 2.0, "hf_atten_freq": 5000}),
-                                     ("quartet_eq", {"lf": "10"}, {"strict": True}), ("brir", {}, {"angle_deg": 30.001})):
+                                     ("quartet_eq", {"lf": "10"}, {"strict": True}), ("brir", {}, {"angle_deg": 30.001}),
+                                     ("otl_hd820", {"load": "t1"}, {"load_ohms": 32.0, "peak_ohms": 60.0, "peak_hz": 80.0}),
+                                     ("otl_hd820", {"load": "custom", "load_ohms": 32.0, "peak_ohms": 32.0}, {"peak_ohms": 16.0, "peak_hz": 80.0}),  # planar
+                                     ("otl_hd820", {"load": "custom", "load_ohms": 16.0, "peak_ohms": 160.0}, {"peak_ohms": 2000.0})):
                 with self.subTest(fid, more=more):  # these do nothing there, so playback goes on
                     self.assertEqual(seen(fid, scene, "flc"), seen(fid, {**scene, **more}, "flc"))
 

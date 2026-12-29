@@ -165,7 +165,7 @@ _TEL_NUM_BOUNDS: dict[str, tuple[float, float]] = {
     "brir_norm_db": (-30.0, 30.0),
     "brir_ic_1khz": (-1.01, 1.01),
     "field_peak_db": (0.0, 60.0),
-    "otl_hd820_h2_pct_fs": (0.0, 0.3),
+    "otl_hd820_h2_pct_fs": (0.0, 6.5),  # 6.02 with a load of 16 ohm at 120 ohm
     "loudness_target_lufs": (-23.0, -14.0),
     "loudness_basis_lufs": (-70.0, 12.0),
     "loudness_basis_tp_dbtp": (-160.0, 12.0),

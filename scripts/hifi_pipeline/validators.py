@@ -321,8 +321,12 @@ def validate_builtin_params(eng_name: str, st_obj: dict, cat_item: dict) -> None
         strict_float(st_obj, "drive", 0.45, 0.0, 1.0, "neve_1073")
         strict_float(st_obj, "mix", 0.65, 0.0, 1.0, "neve_1073")
     elif eng_name == "builtin_otl_hd820":
-        check_allowed_keys(st_obj, {"enabled", "r_out"}, "otl_hd820")
+        check_allowed_keys(st_obj, {"enabled", "r_out", "load", "load_ohms", "peak_ohms", "peak_hz"}, "otl_hd820")
         strict_float(st_obj, "r_out", 43.0, 0.0, 120.0, "otl_hd820")
+        strict_enum(st_obj, "load", "hd820", constants.VALID_OTL_LOADS, "otl_hd820")
+        strict_float(st_obj, "load_ohms", 300.0, 16.0, 1000.0, "otl_hd820")
+        strict_float(st_obj, "peak_ohms", 480.0, 16.0, 2000.0, "otl_hd820")
+        strict_float(st_obj, "peak_hz", 100.0, 20.0, 300.0, "otl_hd820")
     elif eng_name == "builtin_r2r_dac":
         check_allowed_keys(
             st_obj,

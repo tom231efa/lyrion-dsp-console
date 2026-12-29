@@ -12,7 +12,7 @@ All product names belong to their respective owners and are cited only to identi
   - **WE 300B**: 0.06–9 W into 8 Ω across 0–100% drive
   - **Pass pure class A H2**: 1 V RMS
   - **Pultec EQP-1A & Neve 1073**: +18 dBu (EBU R68)
-  - **OTL tube headphone amp**: 0.5 V RMS (inferred)
+  - **OTL tube headphone amp**: 0.5 V RMS for the HD 820, scaled to the same apparent power at 1 kHz for other headphones (inferred)
   - **Reel-to-reel tape**: 514 nWb/m at −9 dBFS (EBU R68; +13.1 dB over 320 nWb/m at default recording level)
   - **Classic vinyl turntable**: 30 cm/s peak groove velocity at 1 kHz
   - **Shellac gramophone**: 10 / 10 / 11 cm/s peak groove velocity at 1 kHz (1910 / 1926 / 1938)
@@ -116,10 +116,27 @@ All product names belong to their respective owners and are cited only to identi
 
 ### OTL Tube Headphone Amp (`otl_hd820`)
 
-- **What it does**: Models the relaxed bass damping and second-order tube warmth of an output-transformerless (OTL) tube headphone amplifier driving a high-impedance dynamic headphone.
-- **Basis**:
-  - **Impedance divider**: Fixed to a measured Sennheiser HD 820 left-driver impedance curve (K. Howard, HeadphoneTestLab Jan 2021: 512 Ω peak at 68 Hz, 335 Ω at 3.4 kHz, matched within 2.6% / 0.06 dB at 120 Ω). This tonal contour does **not** change when you pick a different model in **Headphone target curve**.
-  - **Harmonics**: Second-order distortion rises with signal level. 25 Ω and 43 Ω are calibrated to Schiit Valhalla 3 Audio Precision measurements (May 2025, low-gain and high-gain modes); 120 Ω is inferred from Crack 6080-family amps (~−45 dBc at 1 kHz, ±3 dB). 0 dBFS is inferred as 0.5 V RMS, giving roughly 0.077% H2 at 43 Ω. Third harmonics, hum/noise, crosstalk, and hard clipping are not added.
+- **What it does**: Models the relaxed bass damping and second-order tube warmth of an output-transformerless (OTL) tube headphone amplifier driving the selected headphone.
+- **Headphone model**: With a high output impedance, the amplifier's frequency response follows the headphone's impedance curve, so bass is boosted most where that curve peaks. The listed models use measured impedance curves, with bass peaks at:
+
+  | Headphone | Bass peak | Source |
+  |---|---|---|
+  | Sennheiser HD 820 (default) | 512 Ω at 69 Hz | Headphone Test Lab |
+  | Sennheiser HD 800 S | 599 Ω at 129 Hz | Headphone Test Lab |
+  | Sennheiser HD 650 | 433 Ω at 91 Hz | Headphone Test Lab |
+  | Sennheiser HD 600 | 478 Ω at 104 Hz | Reference Audio Analyzer |
+  | Sennheiser HD 660 S | 384 Ω at 101 Hz | Reference Audio Analyzer |
+  | beyerdynamic T1 (2nd gen) | 907 Ω at 91 Hz | Headphone Test Lab |
+  | beyerdynamic DT 880 Pro, 250 Ω | 287 Ω at 55 Hz | Reference Audio Analyzer |
+  | beyerdynamic DT 990 Pro, 250 Ω | 367 Ω at 62 Hz | Reference Audio Analyzer |
+  | beyerdynamic DT 990, 600 Ω | 830 Ω at 75 Hz | Reference Audio Analyzer |
+  | Audio-Technica ATH-ADX5000 | 817 Ω at 92 Hz | Headphone Test Lab |
+
+  **Custom impedance** takes the rated impedance (16–1000 Ω), bass peak impedance (from the rated impedance to ten times that, at most 2000 Ω), and bass peak frequency (20–300 Hz), all of which can be read from a published impedance graph. The width of the peak is that of a typical dynamic headphone (Q = 0.6). Planar headphones have no peak: set the bass peak impedance to the rated impedance, and the frequency response stays flat. A measured model uses the full impedance curve and matches hardware more closely than three entered values. This selection is independent of **Headphone target curve**.
+- **Harmonics**: Second-order distortion rises with signal level and depends on the headphone.
+  - With the HD 820, 25 Ω and 43 Ω are calibrated to Schiit Valhalla 3 Audio Precision measurements (May 2025, low-gain and high-gain modes); 120 Ω is inferred from Crack 6080-family amps (~−45 dBc at 1 kHz, ±3 dB). 0 dBFS is inferred as 0.5 V RMS, giving roughly 0.077% H2 at 43 Ω.
+  - Every headphone is assumed to be played at the same apparent power at 1 kHz, so 0 dBFS corresponds to a higher voltage into a higher impedance and a lower voltage into a lower one (inferred). As output impedance rises from 43 Ω to 75 Ω, the effect of the load itself on distortion is gradually factored in; it follows a Crack measured into 300 Ω, 600 Ω, and 100 kΩ, where a lower impedance produces noticeably higher distortion. Only total distortion was measured there; the phase of the second harmonic is inferred.
+  - Third harmonics, hum/noise, crosstalk, hard clipping, and the output capacitor are not modeled.
 - **Settings**: **Output impedance** from 0 to 120 Ω (quick buttons: 25, 43, and 120 Ω). Setting 0 Ω disables the effect.
 - **Compatibility**: Headphone-only; cannot be combined with speaker effects. Can be used alongside **Headphone target curve**.
 

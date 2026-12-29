@@ -3,6 +3,7 @@
 #include "r2r_dac.hpp"
 #include "field_fir.hpp"
 #include "loudness_proof.hpp"
+#include "otl_load.hpp"
 #include <initializer_list>
 
 // ============================================================
@@ -57,6 +58,7 @@ struct UpsamplerConfig {
     double neve_1073_drive = 0.45, neve_1073_mix = 0.65;
     bool otl_hd820_on = false;
     double otl_r_out = 43.0, otl_chamber_pct = 50.0;
+    brand_dsp::OtlLoad otl_load = brand_dsp::OTL_LOADS[0];
     // Discrete Multi-Bit R-2R Ladder DAC (Philips TDA1541A / Burr-Brown PCM63K / Holo May / MSB Premier)
     r2r::Params dac_params{};
     bool dac_arg = false;

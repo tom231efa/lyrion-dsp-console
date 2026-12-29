@@ -67,6 +67,21 @@ class PanelTest(unittest.IsolatedAsyncioTestCase):
         state = await (await (await self.client()).get("/api/state")).json()
         self.assertEqual((status, list(state["config"]["presets"])), (200, ["c", "a", "b"]))
 
+    async def test_page_can_tell_its_own_save(self):
+        """The number of the last save comes with the settings, until any other save."""
+        client, seen = await self.client(), []
+        body = {"config": presets.DEFAULT_CONFIG, "recovery": True, "apply_lms": False, "live_reapply": False}
+        for own in ({"save_id": "mine"}, {}, {"save_id": "other"}):
+            digest = (await (await client.post("/api/save", json=body | own)).json())["config_digest"]
+            body.update(recovery=False, expected_digest=digest)
+            state = await (await client.get("/api/state")).json()
+            seen.append((state["last_save"], digest == state["config_digest"] == state["last_save"]["digest"]))
+        self.assertEqual([(last["id"], same) for last, same in seen], [("mine", True), ("", True), ("other", True)])
+        for bad in (7, None, "x" * 65):
+            self.assertEqual((await client.post("/api/save", json=body | {"save_id": bad})).status, 400)
+        self.assertEqual((await (await client.get("/api/state")).json())["last_save"]["id"], "other")
+        self.assertEqual((await (await (await self.client()).get("/api/state")).json())["last_save"], {})  # a new server knows of none
+
     async def test_old_backup_pasted_in_recovery_is_migrated(self):
         def preset(mix):
             brir = {"enabled": True, "room": "reference_room", "mix": mix, "ambience": 0.5}

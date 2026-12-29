@@ -84,6 +84,16 @@ def is_worn_record(fx: ResolvedEffects) -> bool:
     return (fx.turntable_arg or "").count(",") == 6  # defects or wobble are given as well
 
 
+def load_settles_sec(fx: ResolvedEffects) -> float:
+    """How long the bass resonance of a headphone entered by hand is heard behind a tube amplifier, down to -156 dB. Only
+    values that no real headphone has take more than a fraction of a second. The Q of 0.6 is that of otl_load.hpp."""
+    amp, own, load = (fx.otl_hd820_arg or "").partition(",custom:")
+    if not own:
+        return 0.0
+    r_out, (ohms, peak, peak_hz) = float(amp.split(",")[0]), map(float, load.split(":"))
+    return 18.0 * (max(peak, ohms) + r_out) / (2.0 * math.pi * 0.6 * peak_hz * (ohms + r_out))
+
+
 def ready_sec(fx: ResolvedEffects) -> float:
     """How long a conversion that takes over the end of a track may need until it can be heard, on two cores. It has more
     to do than one that starts afresh, most of all when a room and stages that are costly to run have to hear that end."""
@@ -172,7 +182,7 @@ def plan_join(
                 join.prev_route = prev_fx, prev_plan, loudness_method(prev_fx, prev_plan, rate, dst)
             its_fx, its_plan = join.prev_route[:2] if join.prev_route else (fx, plan)
             want = LEAD_IN_LONG_SEC if (its_fx.brir_arg or its_fx.conv_wav or its_fx.peq_file) else RECORD_SEC if worn_record else LEAD_IN_SEC
-            begin = max(float(prev.start or 0), ends - want)
+            begin = max(float(prev.start or 0), ends - max(want, load_settles_sec(its_fx)))
             if not is_dsd:
                 # A resampler has to begin where it has been at a sample of its own in the conversion of that track.
                 first = pcm_range(rate, 1 << 62, prev.start, "")[0]
