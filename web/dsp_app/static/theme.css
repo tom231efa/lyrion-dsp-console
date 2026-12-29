@@ -1,0 +1,121 @@
+/* Colour, type and motion tokens. Dark is the base; data-theme on <html> is set by the head script in index.html. */
+
+:root {
+  color-scheme: dark;
+
+  --ground: #17181a;
+  --surface: #1c1d20;
+  --surface-2: #232428;
+  --raised: #292a2e;
+  --highest: #35373c;
+  --border: #2b2c30;
+  --border-strong: #3a3c41;
+  --rule: #26272b;
+  --control: #696c74;
+
+  --text: #ececee;
+  --muted: #b6b8bd;
+  --faint: #989ba2;
+
+  --primary: #ececee;
+  --primary-hover: #ffffff;
+  --primary-ink: #17181a;
+
+  --accent: #dca54a;
+  --accent-fill: rgba(220, 165, 74, 0.09);
+  --accent-ink: #17181a;
+
+  --ok-ink: #6fc293;
+  --ok-fill: rgba(111, 194, 147, 0.14);
+  --on-ink: #e2b05c;
+  --on-fill: rgba(220, 165, 74, 0.16);
+  --warn-ink: #f2845c;
+  --warn-fill: rgba(242, 132, 92, 0.13);
+  --err-ink: #f08a90;
+
+  --grid: #26272b;
+  --grid-zero: #3f4147;
+  --shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23989ba2' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E");
+
+  --r-sub: 8px;
+  --r-ctrl: 6px;
+
+  --t: 120ms ease-out;
+
+  --font: ui-sans-serif, system-ui, "PingFang SC", "MiSans", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+
+  --top-h: 48px;
+  --bottom-h: 52px;
+  --gutter: 20px;
+  --page-w: 1720px;
+  /* Keeps the full-width bars aligned with the centred page on wide screens. */
+  --bar-pad: max(var(--gutter), calc((100% - var(--page-w)) / 2 + var(--gutter)));
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --ground: #f5f5f4;
+  --surface: #fbfbfa;
+  --surface-2: #ebebe9;
+  --raised: #e6e6e4;
+  --highest: #d9d9d6;
+  --border: #dfdfdc;
+  --border-strong: #cbcbc7;
+  --rule: #e4e4e1;
+  --control: #84868c;
+
+  --text: #1c1d1f;
+  --muted: #494b50;
+  --faint: #5f6167;
+
+  --primary: #1f2023;
+  --primary-hover: #000000;
+  --primary-ink: #fbfbfa;
+
+  --accent: #a8670a;
+  --accent-fill: rgba(168, 103, 10, 0.08);
+  --accent-ink: #ffffff;
+
+  --ok-ink: #176640;
+  --ok-fill: rgba(28, 117, 71, 0.12);
+  --on-ink: #7d4a05;
+  --on-fill: rgba(168, 103, 10, 0.14);
+  --warn-ink: #a5330a;
+  --warn-fill: rgba(181, 57, 11, 0.11);
+  --err-ink: #b02a38;
+
+  --grid: #e4e4e1;
+  --grid-zero: #bdbdb8;
+  --shadow: 0 8px 24px rgba(28, 29, 31, 0.16);
+  --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%235f6167' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E");
+}
+
+/* Inside the Lyrion dialog: darker surfaces to match its background. */
+:root[data-embed] {
+  --ground: #050506;
+  --surface: #0e0e10;
+  --surface-2: #141417;
+  --raised: #1d1d21;
+  --highest: #27272c;
+  --border: #1a1a1e;
+  --border-strong: #2c2c33;
+  --rule: #161619;
+  --control: #5d5d68;
+
+  --text: #f5f5f7;
+  --muted: #b4b4b8;
+  --faint: #94949a;
+
+  --primary: #f5f5f7;
+  --primary-ink: #050506;
+  --accent: #e0b054;
+  --accent-fill: rgba(224, 176, 84, 0.08);
+  --accent-ink: #050506;
+
+  --grid: #1a1a1e;
+  --grid-zero: #34343d;
+  --top-h: 42px;
+}

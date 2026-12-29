@@ -1,0 +1,353 @@
+# DSP Console Effects Reference
+
+[简体中文](effects.zh-CN.md)
+
+This document describes every built-in and external effect in the DSP Console, organized in the same six groups as the console interface: what each effect does, what measurements or designs it is based on, what each control sets, when to use or avoid it, and the numerical specifications and measurement conditions.
+
+All product names belong to their respective owners and are cited only to identify the reference equipment or published measurements behind each model. Acoustic dataset credits and licenses are listed in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+
+## Shared Conventions
+
+- **0 dBFS reference levels**: Analog models map digital full scale (0 dBFS) to a fixed physical level so harmonic distortion behaves realistically as music gets louder:
+  - **WE 300B**: 0.06–9 W into 8 Ω across 0–100% drive
+  - **Pass pure class A H2**: 1 V RMS
+  - **Pultec EQP-1A & Neve 1073**: +18 dBu (EBU R68)
+  - **OTL tube headphone amp**: 0.5 V RMS (inferred)
+  - **Reel-to-reel tape**: 514 nWb/m at −9 dBFS (EBU R68; +13.1 dB over 320 nWb/m at default recording level)
+  - **Classic vinyl turntable**: 30 cm/s peak groove velocity at 1 kHz
+  - **Shellac gramophone**: 10 / 10 / 11 cm/s peak groove velocity at 1 kHz (1910 / 1926 / 1938)
+  - **Discrete R-2R DAC**: converter digital full scale
+- **Hardware-accurate mix**: Where a **Mix** or **Emulation depth** control is provided, **100%** matches the modeled hardware. Lower values reduce coloration.
+- **Headphone vs. speaker exclusivity**: Headphone-only effects (Headphone crossfeed, OTL tube headphone amp, Headphone target curve, and active Binaural room) cannot be combined with speaker-only effects (Linkwitz sealed-box bass, Room correction, Crosstalk cancellation, Stereo soundstage, Speaker phase linearization).
+- **Per-track independence**: Random components (vinyl defects, shellac noise, tape hiss, tube/R-2R noise) are seeded independently from CPU entropy for each track.
+- **Headroom & limiting**: Turning on any effect (other than polarity inversion, de-emphasis, or loudness matching) sets preset digital headroom to −4.5 dB automatically unless manually overridden. When true-peak limiting is active, the limiter uses a 5 ms smooth look-ahead attack, 12 ms hold, and 50 ms release.
+
+---
+
+## 1. Upsampling and Filters
+
+### Clipping Repair (`declip_restore`)
+
+- **What it does**: Reconstructs flat-topped peaks in heavily compressed or clipped recordings to restore transient headroom and dynamic range.
+- **Basis**: Real-time FFmpeg `adeclip` pre-stage followed by an independent 8× true-peak protection pass.
+- **Scope & limits**: Applies only to stereo PCM tracks up to 96 kHz. Not applied to DSD sources, mono/multichannel PCM, or PCM above 96 kHz.
+- **Compatibility**: Cannot be enabled together with external pre-stages (CamillaDSP, SoX, or custom command effects) because clipping repair requires a 32-bit float pipe into the engine.
+
+### Long-Tap Upsampling (`wta_upsampler`)
+
+- **What it does**: Resamples lossless audio up to 768 kHz PCM or DSD512 before output, improving transient precision and moving digital filter roll-off and imaging away from the audible band. If a player has a lower maximum sample rate, the pipeline automatically outputs at the highest rate the player supports.
+- **Settings**:
+  - **Tap length**: 10 tiers from 26k (Mojo) to 16M (2²⁴), matching reference tap counts of Chord Mojo (26,368), Mojo 2 (40,960), Hugo 2 (49,152), TT 2 (98,304), DAVE (164,000), M Scaler (1,015,808), 1M (2²⁰), Quartet (4,194,304), 8M (2²³), and 16M (2²⁴). Higher tap counts increase CPU load and filter latency. Tap length is ignored when **Discrete R-2R DAC** is active or when a fixed-length filter style is chosen.
+  - **Output sample rate**: `PCM 176.4 / 192 kHz · 24-bit`, `PCM 352.8 / 384 kHz · 24-bit`, `PCM 705.6 / 768 kHz · WAV`, `DSD256`, or `DSD512`. Clock family (44.1 kHz vs. 48 kHz) is preserved automatically.
+  - **Filter style**:
+    - **Chord WTA (auto)**: Linear-phase windowed-sinc upsampling. Automatically selects **Q20** for 16× upsampling up to 1M taps (tighter transition) and **P20** otherwise.
+    - **Chord P20 / Q20 / Kaiser**: Explicit linear-phase window choices with full tap-length control. (P20 and Q20 show up to +1.66 dB / +1.09 dB passband ripple within the final 1–52 Hz just below Nyquist; for 44.1 kHz sources, frequencies below 21,998 Hz are unaffected.)
+    - **Esoteric Fluency** (fixed length): Based on the Katagishi/Toraichi (2009) m = 3 spline with a 1/16-frame phase correction table (12 points per phase; 6-sample input delay and tail), calibrated to Esoteric DV-50 measurements (figs. 2 and 4). Produces smooth highs with brief overshoot; bypassed at 1×. For 44.1 kHz sources after upsampling, attenuation is roughly −1.0 dB at 15 kHz, −1.7 dB at 18 kHz, and −2.2 dB at 20 kHz.
+    - **Meridian Apodizing** (fixed length): Minimum-phase apodizing filter (Craven, JAES 2004; calibrated to Meridian 808i.2 figs. 2, 3, and 11), length 448 × ratio + 1. Eliminates pre-ringing completely (moving ringing after the transient) and remains active even at 1×. Attenuation is roughly −0.2 dB at 20 kHz for 44.1/48 kHz sources and −1.0 dB at 38 kHz for 88.2/96 kHz sources.
+    - **Gaussian 150 dB / 180 dB** (fixed length): Linear-phase Gaussian-sinc filters offering neutral tone with 150 dB stopband rejection (`gauss150`) or cleaner background and crisp transients with 189 dB stopband rejection (`gauss180`).
+    - **NOS (no filter)** (fixed length): Zero-order hold upsampling that preserves original sample-and-hold texture with natural high-frequency sinc roll-off and an analog character.
+  - **Noise shaping**: `Auto`, `11th-order (192k)`, `15th-order (384k+)`, `Standard dither` (TPDF), or `Off`. Applies to 24-bit PCM output.
+  - **DSD modulator** (shown for DSD256 / DSD512): `CLANS-7` (7th-order) or `CLANS-5` (5th-order) via `sox-dsd`. Note that DSD512 modulation runs single-threaded and requires significant single-core speed; DoP players capped at 768 kHz reach at most DSD256.
+- **Compatibility**: When **Discrete R-2R DAC** is active, tap length and filter style do not apply (R-2R uses either NOS or its own OS digital filter).
+
+### WTA Filter Voicing (`chord_voicing`)
+
+- **What it does**: Shapes high-frequency and ultrasonic roll-off to match Chord Electronics DAC filter profiles.
+- **Basis**: Fitted within 0.1 dB up to 50 kHz to published full-unit measurements (including analog output stage):
+  - **DAVE · flat**: Neutral reference (bypass).
+  - **DAVE · HF Filter**: −0.19 dB at 10 kHz, −0.8 dB at 20 kHz, −3 dB at 40 kHz, −8 dB at 60 kHz (GoldenSound March 2022; Stereophile June 2017).
+  - **Warm filter**: Gentle warmth, −0.6 dB at 20 kHz.
+  - **Warm + DAVE HF**: Combined warmth and HF roll-off, −1.4 dB at 20 kHz.
+  - **Hugo 2 · Green** (also TT 2 / Qutest): −0.9 dB at 20 kHz, −4.7 dB at 45 kHz (Hi-Fi News Aug 2018; Qutest Stereophile Jan 2019).
+  - **Hugo 2 · Orange**: Minimum-phase IIR roll-off, −0.1 dB at 20 kHz, −1.4 dB at 45 kHz.
+  - **Hugo 2 · Red**: Minimum-phase IIR roll-off, −0.9 dB at 20 kHz, −4.8 dB at 45 kHz.
+  - **Mojo 1**: Original 2015 Mojo into 100 kΩ (Stereophile Jan 2016, fig. 3), flat to 15 kHz, −0.1 dB at 20 kHz, −3.2 dB at 45 kHz.
+- **Compatibility**: Requires **Long-tap upsampling** enabled with a Chord-compatible linear-phase filter (`wta`, `p20`, `q20`, `kaiser`, `gauss150`, `gauss180`). Cannot be used with `Fluency`, `Apodizing`, `NOS`, or an active **Discrete R-2R DAC**.
+
+### DSD+ Native Demodulation (`dsd_plus`)
+
+- **What it does**: Demodulates 1-bit DSD64, DSD128, DSD256, and DSD512 files (DSF and uncompressed DFF, 44.1 kHz and 48 kHz families) directly into high-rate PCM (352.8 / 384 kHz, or 176.4 / 192 kHz when the output is at that rate) with deep ultrasonic noise rejection before further DSP.
+- **Basis**: Two-stage 64-bit linear-phase Kaiser (β = 38) FIR decimator with ≥277 dB stopband attenuation and exact SACD 0 dB → −6.000 dBFS level scaling.
+- **Settings**:
+  - **30 kHz standard bandwidth (recommended)**: Flat to 30 kHz, ≥277 dB stopband from 50 kHz upward. Removes more ultrasonic sigma-delta noise.
+  - **50 kHz wide bandwidth**: Flat to 50 kHz, ≥277 dB stopband from 85 kHz upward. Retains more ultrasonic content.
+- **Scope**: Active on DSD tracks only; PCM tracks bypass this stage. Multichannel 5.1 DSD currently plays front left and front right channels.
+
+---
+
+## 2. Analog Coloration
+
+### WE 300B Single-Ended Triode (`tube_300b`)
+
+- **What it does**: Adds single-ended class A triode warmth, full midrange body, and relaxed bass.
+- **Basis**: Western Electric 300A/300B data sheet (36 operating points, fig. 3 and p. 851) combined with the Air Tight ATM-300R amplifier on its 8 Ω tap into an 8 Ω load (Stereophile Feb 2019, figs. 1–14), including output transformer magnetizing core behavior, frequency response, inter-channel crosstalk, and residual 60 Hz hum and noise floor.
+- **Settings**:
+  - **Drive (Full-scale power)**: Maps 0 dBFS from 0.06 W to 9 W rated output. Harmonic distortion rises naturally with signal level from roughly 0.15% to 3%.
+  - **Mix**: 0–100%; 100% matches the real amplifier.
+- **Compatibility**: Mutually exclusive with **Pass pure class A H2**.
+
+### Pass Pure Class A H2 (`pass_h2`)
+
+- **What it does**: Adds predominantly second-order harmonic warmth and density whose amount grows with signal level.
+- **Basis**: Nelson Pass H2 Harmonic Generator DIY V1 (2019), a single common-source J112 JFET stage with a 332 Ω drain resistor calibrated at 0 dBFS = 1 V RMS, fitted to published gain, distortion-versus-level, spectrum, scope, and bias curves.
+- **Settings**:
+  - **2nd harmonic level**: 0–5% full-scale H2.
+  - **Sound character**: **Negative phase** produces a relaxed, deeper soundstage; **Positive phase** brings vocals forward with fuller body.
+- **Compatibility**: Mutually exclusive with **WE 300B single-ended triode**.
+
+### Pultec EQP-1A Equalizer (`pultec_eqp1a`)
+
+- **What it does**: Models a classic studio tube program equalizer famous for allowing simultaneous low-frequency boost and attenuation (tightening the upper bass while lifting sub-bass) alongside smooth high-frequency boost.
+- **Basis**: Exact passive LC network and tube make-up amplifier circuit from the factory schematic, fitted to Audio Precision measurements of a Pulse Techniques EQP-1A (Sound On Sound Dec 2018, figs. 4–8) at 0 dBFS = +18 dBu (EBU R68). When processing below 176.4 kHz, the high-frequency section runs at 2× or 4× oversampling to preserve curve accuracy. No artificial noise floor is added.
+- **Settings**:
+  - **Low frequency (CPS)**: 20, 30, 60, or 100 Hz; independent **Low boost** (0–10) and **Low attenuation** (0–10).
+  - **High boost frequency (KCS)**: 3, 4, 5, 8, 10, 12, or 16 kHz; **High boost** (0–10) and **High bandwidth** (0–10, narrow to broad).
+  - **High attenuation freq.**: 5, 10, or 20 kHz; **High attenuation** (0–10).
+  - **Apply classic bass**: Sets 20 Hz boost 3.0 / attenuation 3.0 with gentle 12 kHz lift (2.0, bandwidth 5.0).
+- **Compatibility**: Mutually exclusive with **Quartet 10-band EQ** and **Mojo 2 4-band EQ**.
+
+### Neve 1073 Transformer (`neve_1073`)
+
+- **What it does**: Imparts British studio console weight, focused bass, and dense midrange without adding an artificial noise floor.
+- **Basis**: AMS Neve 1073N line stage at 0 dB gain (Sound On Sound 2013), LO1166-pattern output transformer core loss (20 Hz–1 kHz, −36 to +16 dBu, scaled to 0.0027% at 1 kHz / +4 dBu), and BA283 class A output amplifier (H2/H3 at +24 dBu), referenced to 0 dBFS = +18 dBu (EBU R68). Frequency response spans roughly 6 Hz–85 kHz (−3 dB at 85 kHz when processing at ≥176.4 kHz). Core distortion increases naturally at lower frequencies and lower signal levels.
+- **Settings**:
+  - **Drive**: 0–100%; **45%** matches measured hardware distortion, and higher values intensify transformer coloration.
+  - **Mix**: 0–100%; adjusts bandwidth corners and distortion depth without phase cancellation against a dry path.
+
+### OTL Tube Headphone Amp (`otl_hd820`)
+
+- **What it does**: Models the relaxed bass damping and second-order tube warmth of an output-transformerless (OTL) tube headphone amplifier driving a high-impedance dynamic headphone.
+- **Basis**:
+  - **Impedance divider**: Fixed to a measured Sennheiser HD 820 left-driver impedance curve (K. Howard, HeadphoneTestLab Jan 2021: 512 Ω peak at 68 Hz, 335 Ω at 3.4 kHz, matched within 2.6% / 0.06 dB at 120 Ω). This tonal contour does **not** change when you pick a different model in **Headphone target curve**.
+  - **Harmonics**: Second-order distortion rises with signal level. 25 Ω and 43 Ω are calibrated to Schiit Valhalla 3 Audio Precision measurements (May 2025, low-gain and high-gain modes); 120 Ω is inferred from Crack 6080-family amps (~−45 dBc at 1 kHz, ±3 dB). 0 dBFS is inferred as 0.5 V RMS, giving roughly 0.077% H2 at 43 Ω. Third harmonics, hum/noise, crosstalk, and hard clipping are not added.
+- **Settings**: **Output impedance** from 0 to 120 Ω (quick buttons: 25, 43, and 120 Ω). Setting 0 Ω disables the effect.
+- **Compatibility**: Headphone-only; cannot be combined with speaker effects. Can be used alongside **Headphone target curve**.
+
+### Reel-to-Reel Tape (`analog_tape`)
+
+- **What it does**: Reproduces quarter-inch two-track studio tape recording and playback, including head bass contour ("head bump"), smooth high-frequency self-erasure/saturation at high levels, subtle flutter, crosstalk, and tape hiss.
+- **Basis**: Sony APR-5000 transport (factory test sheet, Sept 1989: response, crosstalk, flutter) loaded with RTM SM911 studio tape at recommended bias (2022 data sheet: H3 at 320 and 514 nWb/m, 1% and 3% points at 1 kHz, 10/16 kHz saturation, A-weighted and CCIR 468 noise). Reference level sets 514 nWb/m (European broadcast program peak) at −9 dBFS (EBU R68), placing 0 dBFS at +13.1 dB above 320 nWb/m at default settings. Noise spectrum follows McKnight (JAES Jan 1959) and the APR-5000 unweighted noise floor.
+- **Settings**:
+  - **Drive** (0–1.00) & **Tape saturation** (0–1.00): `Drive = 0.50` and `Saturation = 0.80` correspond to the reference recording level.
+  - **Hysteresis width** (0–0.96): Models residual magnetic hysteresis from under-biasing; values above `0.17` introduce progressively more audible distortion.
+  - **Mix** (0–100%): 100% reproduces the full character of the recorder.
+  - **Even harmonics** (`asym`, −0.15 to +0.15): Adds static magnetic bias asymmetry.
+  - **Tape speed**:
+    - **15 ips** (NAB): 20 Hz −6 dB, 20 kHz −0.4 dB; tape noise floor around −74 dBFS(A) at reference level.
+    - **30 ips** (AES): 40 Hz −6 dB, 20 kHz −0.3 dB; tape noise floor around −77 dBFS(A) at reference level.
+    - **Off**: Removes head contour and tape noise while keeping magnetic saturation.
+- **Compatibility**: Mutually exclusive with **Classic vinyl turntable**, **Shellac gramophone**, and active **Discrete R-2R DAC**.
+
+---
+
+## 3. Classic Sources
+
+### Discrete R-2R DAC (`r2r_dac`)
+
+- **What it does**: Models the ladder linearity, bit-transition glitches, analog output filter, clock jitter, crosstalk, and noise floor of four classic 16- to 24-bit R-2R converters.
+- **Basis** (each model calibrated to published measurements):
+  - **Philips CD960 · TDA1541A** (16-bit): SAA7220 4× digital filter (1987 data sheet) + TDA1541A (Hi-Fi News lab report; 160 ps clock jitter). Rich midrange, gentle highs.
+  - **Theta Gen III · PCM63P-K** (20-bit): Burr-Brown PCM63P-K & DF1700 8× digital filter (data sheets) with Theta DS Pro Generation III output stage, power-supply hum, and noise (Stereophile Oct 1992). Fine low-level detail, clean definition.
+  - **Holo Audio May KTE** (24-bit): Holo Audio May Level 3 (Stereophile Aug 2020, Audio Precision SYS2722). Clean, neutral, quiet background.
+  - **MSB Premier DAC** (24-bit): MSB Premier (Hi-Fi News Aug 2019; used as reference because Select/Reference lack published lab sweeps). Wide bandwidth, fine texture.
+- **Settings**:
+  - **Operating mode**: **NOS** (non-oversampling, no digital filter) or **OS** (uses each DAC's built-in 4× or 8× oversampling filter up to its rate limit). In both modes, the upsampler card's tap length and filter style are bypassed.
+  - **Mix** (0–100%): 100% matches the measured converter.
+  - **Resistor tolerance** (0–100%): Scales ladder bit-weight mismatch (50% = measured specimen).
+  - **Analog output stage** (0–100%): Scales output stage bandwidth and nonlinearity (50% = measured specimen).
+- **Compatibility**: Cannot be active together with **Classic vinyl turntable**, **Reel-to-reel tape**, **Shellac gramophone**, or **WTA filter voicing**. **OS** mode cannot be combined with **NOS** in Long-tap upsampling; **NOS** mode cannot be active with **Mojo 2 4-band EQ**.
+
+### Classic Vinyl Turntable (`turntable_vinyl`)
+
+- **What it does**: Reproduces cartridge frequency response, tracing and generator distortion, lateral tracking error across the record radius, channel crosstalk, and optional surface noise, dust, groove pre-echo, and speed wow/flutter.
+- **Basis** (four measured deck/arm/cartridge combinations; 0 dBFS = 30 cm/s peak groove velocity at 1 kHz; assumed 20° commercial cutting angle):
+  - **Linn Sondek LP12 · MC**: Ekos SE tonearm (229 mm, 18 mm overhang, 24° offset) + Linn Kandid MC (Hi-Fi News Sept 2013); quiet-groove noise −70.1 dB DIN-B / −55.0 dB unweighted. Flat bass, bright highs.
+  - **Technics SL-1200G · MM**: Stock arm (230 mm, 15 mm, 22°) + Shure V15 Type V into 47 kΩ / 262 pF (B. Pisha, Audio Nov 1982); quiet-groove noise −75.9 / −65.2 dB (SL-1300G). Stable speed, flat response.
+  - **Garrard 301 · SPU 124**: Ortofon RS-309D 12-inch arm (329 mm, 15 mm, 19°) + SPU 124 8/18 µm elliptical stylus at 3 g (Hi-Fi News Aug 2021); quiet-groove noise −70.9 / −57.0 dB. Gentle highs.
+  - **EMT 927 · TSD 15**: EMT 997 arm (307 mm, 10 mm, 15.5° inferred from 57.5/107 mm nulls) + TSD 15 SPH (EMT data sheet; generator/separation from JSD 6, Hi-Fi News Aug 2019; quiet-groove noise borrowed from Garrard 301). Solid midrange, clear detail.
+- **Settings**:
+  - **Emulation depth** (0–100%): Scales coloration in dB; 100% matches hardware.
+  - **Groove position** (146 mm outer → 60 mm inner; quick presets Outer / Middle / Inner): Changes inner-groove tracing distortion, high-frequency scanning loss, off-center wow, and displays real-time lateral tracking angle error.
+  - **Channel crosstalk** (0–100%): Applies cartridge channel separation.
+  - **Subsonic filter**: Optional 20 Hz IEC rumble filter.
+  - **Record defects**: Quick presets (**Clean**, **Mint pressing**, **Classic record**, **Vintage record**) or independent **Surface defects** (vinyl hiss target in dBFS(A), dust clicks, and 1.8 s groove pre-echo) and **Wow and flutter** (weighted RMS %, including up to 0.2 mm off-center eccentricity).
+- **Compatibility**: Mutually exclusive with **Reel-to-reel tape**, **Shellac gramophone**, and active **Discrete R-2R DAC**.
+
+### Shellac Gramophone (`shellac_78`)
+
+- **What it does**: Recreates historical 78.26 rpm mono shellac record playback through period recording chains, needles, and acoustic or early electrical reproducers. Intended for historical listening rather than hi-fi transparency.
+- **Basis**: Fitted to close-microphone gramophone measurements by Vollmer & Bolles (2024, Zenodo 10493795, CC BY 4.0) alongside historical WE/RCA recording curves, BBC/JSMPE cutting limits, and gramophone noise datasets.
+- **Settings**:
+  - **Era and model**:
+    - **1910 external-horn gramophone**: Acoustic horn recording and external-horn playback; very narrow bandwidth, prominent upper midrange, horn resonances.
+    - **1926 cabinet gramophone**: Early Western Electric electrical recording and folded-horn cabinet playback (HMV 163); warm, balanced, forward vocals.
+    - **1938 radiogram**: Mature RCA electrical recording with crystal pickup, open-back cabinet, and 6F6 tube stage; fuller bass, rounded tone, mild tube warmth.
+  - **Needle**: **Soft**, **Medium**, or **Loud** steel needle. Soft needles produce gentler highs; loud needles yield brighter highs and stronger crackle. All three needles are loudness-normalized to roughly the same output level.
+  - **Cutting level** (−6 to +6 dB): Adjusts drive into the 10 / 10 / 11 cm/s groove cutter and reproducer nonlinearities (output gain compensates automatically so higher values add distortion rather than loudness).
+  - **Surface noise**, **Crackle and scratches**, **Speed variation** (0–200%): Setting all three to **100%** reproduces typical period playback.
+- **Compatibility**: Mutually exclusive with **Classic vinyl turntable**, **Reel-to-reel tape**, and active **Discrete R-2R DAC**.
+
+---
+
+## 4. EQ and Correction
+
+### Dynamic Equal-Loudness (`rme_loudness`)
+
+- **What it does**: Compensates for reduced ear sensitivity to bass and treble at quiet listening levels, tapering smoothly to flat as volume rises.
+- **Basis**: RME ADI-2 style low shelf (70 Hz, Q = 0.7) and high shelf (3.5 kHz, Q = 0.7) smoothed across a 17-bank convex filter interpolator to avoid zipper noise during live volume changes.
+- **Settings**:
+  - **Max. bass boost** / **Max. treble boost**: 0–10 dB.
+  - **Full compensation volume (Low Vol Ref)**: −90 to −20 dB. Full boost applies at and below this volume, tapering linearly over 20 dB to 0 dB (unchanged) at `ref + 20 dB`.
+  - **Volume tracking**: **Follow player volume** reads the player's live LMS volume curve automatically; **Manual** uses a fixed **Manual volume** (−120 to 0 dB) for players with fixed digital output volume.
+
+### Linkwitz Sealed-Box Bass (`linkwitz_transform`)
+
+- **What it does**: Extends the low-frequency response of a sealed loudspeaker or sealed subwoofer by electronically shifting its resonant frequency (`f0`) and Q factor (`Q0`) to a lower target cutoff (`fp`) and desired damping (`Qp`).
+- **Basis**: Exact pre-warped bilinear biquad implementation of Siegfried Linkwitz's transform.
+- **Settings**: **Original resonance f0** (10–500 Hz), **Original Q0** (0.2–5.0), **Target cutoff fp** (10–500 Hz), **Target Qp** (0.2–5.0).
+- **When to use / avoid**: **Sealed enclosures only.** Do not use on ported (bass-reflex) speakers, whose response rolls off at 24 dB/oct below tuning and risks excessive driver excursion. Watch the live low-frequency and peak gain readout; boosts above +18 dB demand substantial amplifier power and speaker excursion headroom.
+- **Compatibility**: Speaker-only; cannot be combined with headphone effects.
+
+### Quartet 10-Band EQ (`quartet_eq`)
+
+- **What it does**: Ten-band linear-phase graphic equalizer with selectable ultrasonic low-pass and subsonic high-pass filters.
+- **Basis**: Chord Quartet official band centers (20, 40, 80, 160, 320, 640 Hz, 2, 4, 8, 16 kHz) quantized to 0.5 dB steps (±18 dB), built as a linear-phase FIR (65,537 taps up to 96 kHz, scaled up at 192/384/768 kHz for low-frequency resolution), plus a 48th-order linear-phase ultrasonic low-pass and an 80-bit 2nd-order subsonic high-pass.
+- **Settings**:
+  - **10 band sliders**: −18 to +18 dB in 0.5 dB steps.
+  - **Ultrasonic filter**: `Off`, `Above 40 kHz` (active only on >80 kHz sources), or `Above 18 kHz`.
+  - **Subsonic filter**: `Off`, `Below 3 Hz`, `Below 10 Hz`, or `Below 15 Hz`.
+  - **Response style**: **Standard** or **No overshoot** (uses a stricter window to eliminate frequency-response overshoot; does not alter time-domain ringing).
+- **Compatibility**: Mutually exclusive with **Pultec EQP-1A equalizer** and **Mojo 2 4-band EQ**.
+
+### Mojo 2 4-Band EQ (`mojo2_uhd_dsp`)
+
+- **What it does**: Quick four-band tone shaping at 20 Hz (sub-bass), 125 Hz (mid-bass), 3 kHz (upper mids), and 20 kHz (high treble), ±9 dB in 1 dB steps.
+- **Basis & Curve styles**:
+  - **Measured curve** (default): Fitted to Hi-Fi News 2022 Lab Report graph 2 of the Mojo 2 (±4 and ±9 dB, within 0.1 dB): peaking bells near 20 Hz and 20 kHz, and Butterworth shelves near 125 Hz and 3 kHz.
+  - **Standard curve**: Classic 2nd-order low and high shelves.
+  - **Gentle bass**: Uses a gentler 1st-order low shelf at 125 Hz.
+- **Compatibility**: Mutually exclusive with **Pultec EQP-1A equalizer**, **Quartet 10-band EQ**, and active **Discrete R-2R DAC** in **NOS** mode.
+
+### Parametric EQ (`peq`)
+
+- **What it does**: Applies multiband parametric EQ rules loaded from `filters/peq.txt` (in the Lyrion `hifi-dsp` preferences folder) to correct headphone or room peaks and dips.
+- **Format**: Supports REW and Equalizer APO text formats (`Filter N:` or unnumbered `Filter:`, `ON`/`OFF`, types `PK`, `PEQ`, `LS`, `LSC`, `HS`, `HSC`, `LP`, `HP`, `NOTCH`, `Q` or `BW Oct`, and `Channel: L / R / all` for independent left/right equalization).
+- **Settings (Phase mode)**:
+  - **Minimum phase** (recommended default): 80-bit extended-precision transposed Direct Form II biquads. Natural transient behavior at all frequencies.
+  - **Linear phase**: Converts the combined magnitude response to a symmetric FIR (65,537 taps at ≤48 kHz, doubling with rate up to 1,048,577 taps). Preserves phase linearity, but narrow high-Q low-frequency boosts or cuts can introduce 10–50 ms of audible pre-ringing (bass arriving slightly early).
+- **Updating the file**: Changes to `peq.txt` take effect on the next track (or immediately after toggling the card off, saving, toggling back on, and saving).
+
+### Room Correction (`room_fir`)
+
+- **What it does**: Convolves stereo audio with a measured mono or stereo WAV room-correction impulse response generated by REW, Acourate, or rePhase.
+- **Setup**: Place the WAV file in `filters/` under the `hifi-dsp` preferences folder and set `config.wav` for `room_fir` in `configs/effects.json` to its full path. A changed file takes effect as with **Parametric EQ**.
+- **Compatibility**: Speaker-only; mutually exclusive with **CamillaDSP extension** and headphone effects.
+
+---
+
+## 5. Soundstage
+
+### Binaural Room (`brir`)
+
+- **What it does**: Simulates listening to stereo loudspeakers in an acoustic room over headphones using 2×2 binaural room impulse response (BRIR) convolution.
+- **Basis**:
+  - **Built-in rooms**: Direct sound uses measured HRTFs at 2° intervals with measured far-ear high-frequency phase correction. Surface decay curves follow 110-point WDR broadcasting house measurements (Stade, Bernschuetz & Ruehl 2012, Zenodo 3930833), while the **Reference listening room** adopts WDR CR7 geometry and listening height (keeping a tonally neutral bass without room-mode resonances).
+    - **Near-field mixing room**: 0.25 s reverb, close monitors (1.35 m), precise imaging, tight bass.
+    - **Hi-Fi reference listening room**: 0.25 s reverb, standard stereo layout (3.1 m), dense early reflections, neutral tonal balance.
+    - **Wooden jazz lounge**: 0.45 s reverb, warm ambience, natural vocals.
+    - **Symphony concert hall**: 1.2 s reverb, large volume (22 × 34 × 13 m), upholstered seating, deep soundstage.
+  - **Head models** (built-in rooms only): **Neumann KU 100** (SADIE II subject D1, Apache 2.0) and **FABIAN** (TU Berlin, CC BY 4.0). Head shape affects vertical and distance cues; if the image sounds too high or too close, try the other head model.
+  - **Custom room import**: Accepts WAV (2, 4, 7, or 14 channels; PCM or IEEE Float; 44.1–384 kHz; ≤2.5 s; ≤128 MiB) or AES69 SOFA (`SimpleFreeFieldHRIR` or `SingleRoomSRIR`; ≤64 MiB; extracted at 15–45° single-side azimuth via an isolated `libmysofa` worker and baked with fractional delays into a 4-channel WAV).
+- **Settings**: **Room mix** (default 100% for natural room balance), **Reflections and reverb** (default 100%), **Speaker azimuth** (15–45° single-side angle, built-in rooms only), **Head model**.
+- **Scope & limits**: Built-in rooms require a processing sample rate of at least 44.1 kHz (tracks played below 44.1 kHz without upsampling bypass the room). Active BRIR enables smooth true-peak limiting (−0.6 dBTP target) and hands off room decay tails seamlessly into the next gapless track. Without head tracking, centered vocals are externalized less completely than panned instruments.
+- **Compatibility**: Mutually exclusive with active **Headphone crossfeed** and speaker effects.
+
+### Headphone Target Curve (`headphone_target`)
+
+- **What it does**: Equalizes supported headphone models toward a neutral Harman or diffuse-field reference curve, automatically reserving headroom to avoid overload.
+- **Basis**:
+  - **Harman**: 10-band parametric presets from AutoEq based on oratory1990 measurements (MIT license) for Sennheiser **HD 820**, **HD 800 S**, and **IE 900**.
+  - **Diffuse field**: Fitted from the same oratory1990 measurements against AutoEq's GRAS KEMAR diffuse-field target (HD 820 top shelf limited to +3 dB; IE 900 tracks the broad trend above 7 kHz within +2.5 dB of 1 kHz).
+  - **Dip correction only** (HD 820 only): 7-band EQ correcting the HD 820's ~280–300 Hz glass-chamber dip while preserving the rest of the headphone's tonal balance.
+- **Settings**:
+  - **Headphone model**: Sennheiser HD 820, HD 800 S, or IE 900.
+  - **Target curve**: **Auto (recommended)** selects **Diffuse field** only when an imported custom BRIR room is active (since measured rooms already contribute room tilt) and **Harman** in all other cases (including with the neutral built-in BRIR rooms). You can also select **Harman**, **Diffuse field**, or (for HD 820) **Dip correction only** explicitly.
+  - **Correction level**: 0–100%.
+  - **Extra bass**: 0–6 dB low shelf at 105 Hz.
+- **Compatibility**: Headphone-only; works together with BRIR, crossfeed, and OTL tube headphone amp.
+
+### Headphone Crossfeed (`crossfeed`)
+
+- **What it does**: Feeds a filtered, delayed fraction of each channel into the opposite ear to reduce headphone listening fatigue and unnaturally hard-panned stereo separation.
+- **Basis & Settings (12 levels across 3 styles)**:
+  - **Chord X-PHD** (`Low` / `Mid` / `High`): Corresponds from mild to strong to the **red, green, and blue** LED settings on the Chord Hugo 2 (labeled 3, 6, and 9 dB in the Chord manual). Implemented with the BS2B equations at **650 Hz / 9.5 dB** (Low), **700 Hz / 6.0 dB** (Mid), and **700 Hz / 4.5 dB** (High) via bilinear transform. The dB value shown in each option is the single-channel interaural low-frequency level difference: a smaller dB figure pulls the stereo image closer to the center and adds slight bass fullness (roughly +1.0 to +1.9 dB).
+  - **Meier Corda** (`gentle 0.5×` / `standard 646 Hz` / `strong 1.25×`): Jan Meier Natural Crossfeed centered at 646.47 Hz with exact 0 dB mono response.
+  - **BS2B** (`Default 700 Hz / 4.5 dB`, `Chu Moy 700 Hz / 6.0 dB`, `Jan Meier 650 Hz / 9.5 dB`, plus three **flat center** variants): Boris Mikhaylov's Bauer stereophonic-to-binaural filter extended to 768 kHz; flat-center variants keep centered mono tone unchanged.
+- **Compatibility**: Headphone-only; cannot be active together with **Binaural room (BRIR)** or speaker effects.
+
+### Crosstalk Cancellation (`speaker_xtc`)
+
+- **What it does**: Cancels the acoustic cross-path from the left speaker to the right ear (and vice versa) so stereo imaging extends past the physical speaker edges with sharper focus.
+- **Basis**: Mid/side 2×2 FIR inverse using a 114-head averaged far-ear response table (93 HUTUBS subjects, FABIAN, and 20 SADIE II subjects, weighted equally per laboratory). Offers **Standard** (constant-regularized Kirkeby & Nelson inverse, flatter tone) and **RACE** (Glasgal & Miller). Automatically reduces gain to prevent overload.
+- **Settings**:
+  - **Style**: `Standard · flatter tone` or `RACE`.
+  - **Speaker span angle** (10–70°): The **total** angle between left and right speakers as seen from the listening seat (not single-side azimuth).
+  - **Cancellation level** (0–100%; default 60%).
+- **When to use / avoid**: Best suited to near-field desktop or narrow-angle speaker layouts with a centered listening position. Wider speaker angles make cancellation increasingly sensitive to sideways head movement; usable head movement varies by listener and placement. At 60% strength, hard-panned sounds incur some tonal coloration (~3.5 dB) and slight pre-ringing (−44.5 dB, 10 ms ahead at 125–400 Hz).
+- **Compatibility**: Speaker-only; mutually exclusive with **Stereo soundstage** and headphone effects.
+
+### Stereo Soundstage (`stereo_field`)
+
+- **What it does**: Broadens low-frequency stereo width to match the midrange and treble, and optionally corrects phantom-center tonal coloration on loudspeakers.
+- **Basis**: Blumlein/Gerzon bass shuffler below ~600 Hz plus phantom-center tonal compensation (Gunnarsson 2024). Automatically reduces overall gain to avoid clipping.
+- **Settings**:
+  - **Bass widening** (0–8 dB): Widens stereo separation below ~600 Hz.
+  - **Center correction** (0–100%): Applies a subtle tonal adjustment within ±3 dB designed for a standard **±30°** stereo speaker triangle. Primarily affects centered vocals, with minor changes to off-center images.
+- **Compatibility**: Speaker-only; mutually exclusive with **Crosstalk cancellation** and headphone effects.
+
+### Speaker Phase Linearization (`speaker_phase`)
+
+- **What it does**: Removes phase rotation caused by loudspeaker crossovers and enclosure roll-off so low- and mid-frequency transients arrive together without changing amplitude response.
+- **Basis**: Linear mid/side inverse all-pass FIR filters matching Linkwitz-Riley crossover phase (LR2, LR4, LR8) and sealed (2nd-order) or ported (4th-order Butterworth) high-pass enclosure phase.
+- **Settings**:
+  - **Crossover 1 / 2**: `Off`, `LR2 (12 dB/oct)`, `LR4 (24 dB/oct)`, or `LR8 (48 dB/oct)` at 40–12,000 Hz.
+  - **Enclosure**: `No correction`, `Sealed` (system resonance `Fc` 20–200 Hz and `Qtc` 0.3–2.0), or `Ported` (tuning frequency `Fb` 20–200 Hz).
+- **When to use / avoid**: Use confirmed manufacturer or measured specifications—only Linkwitz-Riley crossovers are supported, and wrong frequencies or orders can degrade transient response (if unsure, leave off). Ported enclosures are modeled as a 4th-order Butterworth alignment; other alignments are corrected only approximately. Phase alignment is most audible at lower crossover or enclosure frequencies; differences around 2–3 kHz are typically difficult to hear. When combining a sealed box with **Linkwitz sealed-box bass**, enter the transformed target `fp` and `Qp` (or set Enclosure to **No correction** if outside the allowed range).
+- **Compatibility**: Speaker-only; cannot be combined with headphone effects.
+
+---
+
+## 6. Loudness and Tools
+
+### Auto Loudness Matching (`loudness_match`)
+
+- **What it does**: Compensates automatically for volume shifts introduced by active DSP effects, optionally aligns tracks or albums to a target loudness, and limits peaks to prevent clipping.
+- **Basis**: ITU-R BS.1770-4 / EBU R128 K-weighted integrated loudness and true-peak measurement stored in a local SQLite cache (`lufs_cache.sqlite`), separated by decode method.
+- **Settings**:
+  - **Compensate for volume changes from effects**: Automatically offsets gain changes caused by active DSP stages.
+  - **Prevent clipping**: Caps upward loudness gain so tracks do not clip.
+  - **Track loudness alignment**: `Off`, `By track` (normalizes every track independently), or `By album` (applies one gain per album to preserve relative loudness between tracks).
+  - **Target loudness**: −23 to −14 LUFS (default −18 LUFS).
+  - **Scan new tracks / Rescan all**: Triggers background library loudness measurement immediately. In bundled-plugin mode, new music is also scanned automatically after each library scan of LMS and twice a day, whenever loudness alignment is enabled or the library has been scanned before. Results are kept while a music folder or network share is offline.
+
+### Redbook De-Emphasis (`deemphasis`)
+
+- **What it does**: Reverses the 50/15 µs high-frequency pre-emphasis applied to some early CDs (IEC 60908), restoring normal treble balance.
+- **Basis**: Minimum-phase mode uses a 3rd-order extended-precision IIR accurate within 0.0008 dB from 44.1 to 768 kHz; linear-phase mode folds the exact de-emphasis magnitude into a linear-phase FIR.
+- **Settings**: **Auto** (detects pre-emphasis metadata tags such as `PRE_EMPHASIS` / `EMPHASIS`) or **Forced**, each with **minimum phase** or **linear phase**.
+
+### Absolute Phase Inversion (`phase_invert`)
+
+- **What it does**: Flips the polarity of both left and right channels simultaneously by 180°.
+- **When to use**: Intended for recordings mastered with inverted absolute polarity, where correcting polarity can tighten bass impact and stabilize imaging. Has no effect on frequency response.
+
+### CamillaDSP Extension (`camilladsp`)
+
+- **What it does**: Runs an external CamillaDSP configuration (`/usr/local/bin/camilladsp`) as a pre-stage for multi-way crossovers, custom convolution, or complex routing.
+- **Setup**: Install CamillaDSP separately at `/usr/local/bin/camilladsp` and point `config.config_yml` of `camilladsp` in `configs/effects.json` to your YAML file.
+- **Limits & compatibility**: Mutually exclusive with **Room correction** and **Clipping repair**. Disables gapless track handover; when outputting DSD (DSF), the full track is rendered before playback starts.
+
+### SoX Extension Chain (`sox_chain`)
+
+- **What it does**: Inserts custom SoX effect arguments (`config.args` of `sox_chain` in `configs/effects.json`) as a pre-stage before the main DSP engine.
+- **Limits & compatibility**: Mutually exclusive with **Clipping repair**. Disables gapless track handover; when outputting DSD (DSF), the full track is rendered before playback starts.

@@ -1,0 +1,13 @@
+.env
+.env.local
+.env.*.local
+*.key
+*.pem
+*.p12
+*.pfx
+*.log
+*.pcap
+*.pcapng
+__pycache__/
+*.pyc
+*.pyo

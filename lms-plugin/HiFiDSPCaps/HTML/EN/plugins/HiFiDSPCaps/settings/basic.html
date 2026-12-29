@@ -1,0 +1,23 @@
+[% PROCESS settings/header.html nosubmit = 1 %]
+
+[% WRAPPER setting title="PLUGIN_HIFIDSPCAPS_STATUS" desc="" %]
+	[% engineState | html %]
+[% END %]
+
+[% IF console %]
+[% WRAPPER setting title="PLUGIN_HIFIDSPCAPS" desc="PLUGIN_HIFIDSPCAPS_CONSOLE_DESC" %]
+	<a href="[% console | html %]" target="_blank">[% "PLUGIN_HIFIDSPCAPS_OPEN" | string | html %]</a>
+[% END %]
+[% END %]
+
+[% IF folders.size %]
+[% WRAPPER setting title="PLUGIN_HIFIDSPCAPS_FOLDERS" desc="PLUGIN_HIFIDSPCAPS_FOLDERS_DESC" %]
+	[% FOREACH folder = folders %][% folder | html %]<br>[% END %]
+[% END %]
+[% END %]
+
+[% WRAPPER setting title="PLUGIN_HIFIDSPCAPS_SOURCE" desc="" %]
+	<a href="https://github.com/tom231efa/lyrion-dsp-console" target="_blank" rel="noopener">github.com/tom231efa/lyrion-dsp-console</a> &middot; GNU AGPL 3.0
+[% END %]
+
+[% PROCESS settings/footer.html %]

@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="__LANG__" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#17181a">
+<title>{{DSP Console}}</title>
+<link rel="icon" href="data:,">
+<script>
+/* Runs before first paint: system theme unless the user picked one; always dark inside the Lyrion dialog. */
+(function () {
+  var KEY = 'hifi_dsp_theme_v1';
+  var root = document.documentElement;
+  var mq = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: light)') : null;
+  var embed = new URLSearchParams(window.location.search).get('embed') === '1' || window.self !== window.top;
+  var picked = '';
+  try { picked = window.localStorage.getItem(KEY) || ''; } catch (_) {}
+
+  function systemTheme() { return mq && mq.matches ? 'light' : 'dark'; }
+  function apply() {
+    var theme = embed ? 'dark' : (picked === 'light' || picked === 'dark' ? picked : systemTheme());
+    root.setAttribute('data-theme', theme);
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', embed ? '#050506' : (theme === 'light' ? '#f5f5f4' : '#17181a'));
+    var btn = document.getElementById('theme-toggle');
+    if (btn) {
+      btn.textContent = theme === 'light' ? '{{Dark}}' : '{{Light}}';
+      btn.setAttribute('aria-label', theme === 'light' ? '{{Switch to dark theme}}' : '{{Switch to light theme}}');
+    }
+  }
+
+  if (embed) root.setAttribute('data-embed', '');
+  apply();
+  document.addEventListener('DOMContentLoaded', apply);
+  if (mq && mq.addEventListener) mq.addEventListener('change', apply);
+  document.addEventListener('click', function (ev) {
+    if (!ev.target.closest || !ev.target.closest('#theme-toggle')) return;
+    var next = root.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+    // Choosing the system's own theme means following the system again.
+    picked = next === systemTheme() ? '' : next;
+    try {
+      if (picked) window.localStorage.setItem(KEY, picked);
+      else window.localStorage.removeItem(KEY);
+    } catch (_) {}
+    apply();
+  });
+})();
+</script>
+<link rel="stylesheet" href="static/theme.css?v=__ASSET_VER__">
+<link rel="stylesheet" href="static/console.css?v=__ASSET_VER__">
+<link rel="stylesheet" href="static/monitor.css?v=__ASSET_VER__">
+<link rel="stylesheet" href="static/effects.css?v=__ASSET_VER__">
+</head>
+<body>
+
+<header class="topbar">
+  <h1 class="brand-title">{{DSP Console}}</h1>
+  <nav class="tabbar" id="main-tabbar" role="tablist" aria-label="{{Page navigation}}">
+    <button type="button" class="tab active" role="tab" aria-selected="true" data-action="switch-tab" data-tab="rack">{{Sound}}</button>
+    <button type="button" class="tab" role="tab" aria-selected="false" data-action="switch-tab" data-tab="devices">{{Players}}</button>
+    <span class="tab-indicator" id="tab-indicator" aria-hidden="true"></span>
+  </nav>
+  <div class="topbar-actions">
+    <button type="button" class="btn btn-sm btn-ghost" id="theme-toggle" aria-label="{{Switch theme}}">{{Light}}</button>
+    <a class="btn btn-sm btn-ghost" id="link-lms" href="/">{{Music library}}</a>
+  </div>
+</header>
+
+<main>
+  <div id="recovery-banner" class="recovery hidden"></div>
+
+  <section class="tab-pane active" id="pane-rack">
+    <aside class="rail" aria-label="{{Presets}}">
+      <div class="rail-head">
+        <h2 class="section-title">{{Presets}}</h2>
+        <span class="badge" id="preset-count-meta"></span>
+        <div class="rail-actions">
+          <button type="button" class="btn btn-sm btn-ghost" id="toggle-presets-btn" data-action="toggle-presets-expand">{{Expand all}}</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-action="create-preset">{{New}}</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-action="delete-preset">{{Delete}}</button>
+        </div>
+      </div>
+      <div class="preset-bar" id="preset-bar"></div>
+    </aside>
+
+    <aside class="side" aria-label="{{Live monitor}}">
+      <div id="live-monitor-mount"></div>
+      <div id="preset-players"></div>
+      <div id="preset-monitor"></div>
+      <div id="preset-settings"></div>
+    </aside>
+
+    <div class="rack" id="preset-editor"></div>
+  </section>
+
+  <section class="tab-pane" id="pane-devices">
+    <div class="devices">
+      <div class="section-head">
+        <h2 class="section-title">{{All players}}</h2>
+      </div>
+      <div id="devices-binding-list"></div>
+    </div>
+  </section>
+</main>
+
+<footer class="bottom-bar">
+  <div class="save-status" role="status">
+    <span class="dot is-ok" id="dirty-dot"></span>
+    <span id="dirty-text">{{Up to date}}</span>
+    <span class="badge hidden" id="save-note"></span>
+  </div>
+  <div class="bottom-actions">
+    <button type="button" class="btn btn-ghost" data-action="refresh">{{Reset}}</button>
+    <button type="button" class="btn" id="save-btn" data-action="save-all">{{Save and apply}}</button>
+  </div>
+</footer>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script src="static/i18n.js?v=__ASSET_VER__"></script>
+<script src="static/field_effects.js?v=__ASSET_VER__"></script>
+<script src="static/shellac.js?v=__ASSET_VER__"></script>
+<script src="static/models_rules.js?v=__ASSET_VER__"></script>
+<script src="static/draft.js?v=__ASSET_VER__"></script>
+<script src="static/players.js?v=__ASSET_VER__"></script>
+<script src="static/dsp_preview_math.js?v=__ASSET_VER__"></script>
+<script src="static/brir_preview.js?v=__ASSET_VER__"></script>
+<script src="static/curve_view.js?v=__ASSET_VER__"></script>
+<script src="static/spatial_controls.js?v=__ASSET_VER__"></script>
+<script src="static/effect_bodies.js?v=__ASSET_VER__"></script>
+<script src="static/rack_filter.js?v=__ASSET_VER__"></script>
+<script src="static/panel_views.js?v=__ASSET_VER__"></script>
+<script src="static/preset_order.js?v=__ASSET_VER__"></script>
+<script src="static/recovery.js?v=__ASSET_VER__"></script>
+<script src="static/live_monitor.js?v=__ASSET_VER__"></script>
+<script src="static/effect_actions.js?v=__ASSET_VER__"></script>
+<script src="static/app_controller.js?v=__ASSET_VER__"></script>
+</body>
+</html>

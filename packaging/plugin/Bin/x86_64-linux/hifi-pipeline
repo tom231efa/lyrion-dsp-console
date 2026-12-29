@@ -1,0 +1,3 @@
+#!/bin/sh
+# LMS starts this for each track. The plug-in has set the folders of the package.
+PATH="$HIFI_DSP_PATH:$PATH" exec "$HIFI_DSP_APP/python/bin/python3" -IS "$HIFI_DSP_SCRIPTS/hifi-pipeline.py" "$@"

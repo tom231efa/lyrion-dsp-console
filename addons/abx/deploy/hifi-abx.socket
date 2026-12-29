@@ -1,0 +1,9 @@
+[Unit]
+Description=Hi-Fi DSP blind listening test (optional add-on) socket
+
+[Socket]
+ListenStream=127.0.0.1:8091
+Backlog=32
+
+[Install]
+WantedBy=sockets.target

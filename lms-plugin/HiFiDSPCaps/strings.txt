@@ -1,0 +1,71 @@
+PLUGIN_HIFIDSPCAPS
+	EN	DSP Console
+	ZH_CN	DSP 控制台
+
+PLUGIN_HIFIDSPCAPS_DESC
+	EN	Upsampling, room and headphone correction, and models of classic equipment, chosen per player, with gapless playback. Requires Linux on an AMD or Intel processor with AVX2 and FMA.
+	ZH_CN	可为每台播放器分别设置升频、房间与耳机校正及经典器材模拟，曲目无缝衔接。需要 Linux 系统，以及支持 AVX2 与 FMA 的 AMD 或 Intel 处理器。
+
+PLUGIN_HIFIDSPCAPS_DSD_HOME
+	EN	DSD albums
+	ZH_CN	DSD 专辑
+
+PLUGIN_HIFIDSPCAPS_HIRES_HOME
+	EN	Hi-Res albums
+	ZH_CN	高解析专辑
+
+PLUGIN_HIFIDSPCAPS_CONSOLE_DESC
+	EN	Configure presets, effects, and loudness matching, and monitor live playback.
+	ZH_CN	配置各播放器的方案、效果器与响度匹配，并实时查看播放处理状态。
+
+PLUGIN_HIFIDSPCAPS_OPEN
+	EN	Open console
+	ZH_CN	打开控制台
+
+PLUGIN_HIFIDSPCAPS_STATUS
+	EN	Status
+	ZH_CN	状态
+
+PLUGIN_HIFIDSPCAPS_READY
+	EN	Ready
+	ZH_CN	就绪
+
+PLUGIN_HIFIDSPCAPS_STARTING
+	EN	The console is starting and will be ready shortly.
+	ZH_CN	控制台正在启动，请稍候。
+
+PLUGIN_HIFIDSPCAPS_STOPPED
+	EN	Music plays normally, but the console is not running. See hifi-dsp-panel.log in the log folder of the server.
+	ZH_CN	音乐播放正常，但控制台未运行；详情见服务器日志目录的 hifi-dsp-panel.log。
+
+PLUGIN_HIFIDSPCAPS_OUTSIDE
+	EN	The console is available on the local network only. For access from elsewhere, set a password in the server's security settings.
+	ZH_CN	控制台仅限本地网络访问。如需远程访问，请在服务器安全设置中启用密码。
+
+PLUGIN_HIFIDSPCAPS_NEEDS_X86
+	EN	Inactive: this plugin requires Linux on an AMD or Intel processor with AVX2 and FMA. In a virtual machine, set the processor type to "host".
+	ZH_CN	未启用：需要 Linux 系统，以及支持 AVX2 与 FMA 的 AMD 或 Intel 处理器。虚拟机请将处理器类型设为“host”。
+
+PLUGIN_HIFIDSPCAPS_TOO_SLOW
+	EN	Inactive: this computer is too slow. Processing must run at %s× playback speed or faster; it reaches %s× here. The speed is measured again at each server start.
+	ZH_CN	未启用：本机性能不足。处理速度须达到播放速度的 %s 倍以上，实测为 %s 倍。每次启动服务器时重新测试。
+
+PLUGIN_HIFIDSPCAPS_NO_FOLDER
+	EN	Inactive: the server cannot write to its settings folder or cache folder.
+	ZH_CN	未启用：服务器无法写入配置目录或缓存目录。
+
+PLUGIN_HIFIDSPCAPS_CANNOT_RUN
+	EN	Inactive: the playback engine cannot start on this system. Linux with glibc 2.28 or later is required, such as Debian 10 or Ubuntu 20.04.
+	ZH_CN	未启用：播放引擎无法在此系统上启动，需要 glibc 2.28 及以上版本的 Linux，例如 Debian 10 或 Ubuntu 20.04。
+
+PLUGIN_HIFIDSPCAPS_SOURCE
+	EN	Source code
+	ZH_CN	源代码
+
+PLUGIN_HIFIDSPCAPS_FOLDERS
+	EN	Folders
+	ZH_CN	目录
+
+PLUGIN_HIFIDSPCAPS_FOLDERS_DESC
+	EN	The first folder holds presets, imported rooms and filters; please include it in backups. The second holds data that can be created again.
+	ZH_CN	第一个目录存放方案、导入的房间与滤波文件，建议纳入备份；第二个目录存放可重新生成的数据。

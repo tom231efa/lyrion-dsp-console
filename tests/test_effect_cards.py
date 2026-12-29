@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""The cards of the effects and what happens on the page while they are used. Needs aiohttp and Node.
+
+    python3 -m unittest tests.test_effect_cards
+"""
+
+import re
+import shutil
+import unittest
+
+from tests.test_live_text import CATALOG, STATIC, live_api, page
+
+# The buttons of a card as the document would find them. Only the attributes in a selector count.
+BUTTONS = """html => {
+    const buttons = [...html.matchAll(/<button([^>]*tt-cond-btn[^>]*)>/g)].map(([, tag]) => {
+        const dataset = Object.fromEntries([...tag.matchAll(/data-([\\w-]+)="([^"]*)"/g)].map(([, k, v]) => [k, v]));
+        const state = {dataset, active: / active"/.test(tag)};
+        return {...state, classList: {toggle(_, on) { this.owner.active = on; }}};
+    });
+    buttons.forEach(b => { b.classList.owner = b; });
+    document.querySelectorAll = selector => buttons.filter(b => {
+        const wanted = [...selector.matchAll(/\\[data-([\\w-]+)="([^"]*)"\\]/g)];
+        return wanted.length && wanted.every(([, k, v]) => b.dataset[k] === v);
+    });
+    return () => buttons.filter(b => b.active).map(b => b.dataset.val ?? b.dataset.def);
+}"""
+
+
+@unittest.skipUnless(live_api and shutil.which("node"), "needs aiohttp and Node")
+class EffectCardTest(unittest.TestCase):
+    def test_what_was_clicked_stays_where_it_is(self):
+        """A card that opens above it moves the page instead, also where a click gives no focus; the side column is left alone."""
+        moved = page("""catalog => {
+            const control = top => ({tagName: 'INPUT', attributes: [{name: 'data-fx', value: 'x'}], getBoundingClientRect: () => ({top}), focus() {}});
+            const before = control(300), after = control(560), side = control(400), body = document.activeElement = document.body;
+            Object.assign(document.getElementById('preset-editor'), {contains: el => el === before, querySelector: () => after});
+            Object.assign(document.getElementById('pane-rack'), {contains: el => el === before || el === side, querySelector: () => after});
+            document.getElementById('active-svg').setAttribute = () => {};
+            globalThis.CSS = {escape: s => s};
+            STATE = {config: {presets: {p: {effects: {}}}}, effects_catalog: catalog}; ACTIVE_PRESET = 'p';
+            return [[before, null], [body, before], [side, null], [body, null]].map(([focused, clicked]) => {
+                const moved = [];
+                window.scrollBy = (x, y) => moved.push(y);
+                document.activeElement = focused; CLICKED_EL = clicked;
+                renderPresetEditor();
+                return moved;
+            });
+        }""", CATALOG)
+        self.assertEqual(moved, [[260], [260], [], []])
+
+    def test_an_effect_says_whether_it_is_set_up(self):
+        """The file of the parametric equaliser exists from the start, but holds nothing until the user writes into it."""
+        ids = ["peq", "room_fir", "sox_chain", "crossfeed"]
+        catalog = [{**e, "configured": e["id"] in ("peq", "crossfeed"), "config_hint": f"/{e['id']}"} for e in CATALOG]
+        rows, chains = page("""(catalog, ids) => {
+            const rows = [], chains = [];
+            for (const peq_text of ['# Filter 1: ON PK Fc 63 Hz Gain -4 dB Q 3', 'PK 1000 6 1\\nPK 2000 6 1']) for (const enabled of [false, true]) {
+                const p = {effects: Object.fromEntries(ids.map(id => [id, {enabled}]))};
+                STATE = {config: {presets: {p}}, effects_catalog: catalog, peq_text}; ACTIVE_PRESET = 'p';
+                rows.push(ids.map(id => renderFxRow({effects: {[id]: {enabled}}}, catalog.find(e => e.id === id))));
+                chains.push(computeActiveChain({effects: {peq: {enabled}}}).length);
+            }
+            return [rows, chains];
+        }""", catalog, ids)
+        badges = [[re.findall(r'<span class="badge (\w*)"[^>]*>([^<]*)', row) for row in state] for state in rows]
+        off, on = [[("", "未配置")]], [[("warn", "未配置")]]
+        self.assertEqual(badges, [off * 3 + [[]], on * 3 + [[]], [[("", "2")], *off * 2, []], [[("on", "2")], *on * 2, []]])
+        self.assertEqual(chains, [0, 0, 0, 1])
+        self.assertNotIn("已配置", "".join(rows[1]))
+        self.assertIn('title="滤波规则 2 条"', rows[3][0])
+
+    def test_a_conflict_takes_one_word_until_the_card_is_open(self):
+        row = page("""catalog => {
+            const p = {effects: {quartet_eq: {enabled: true}}};
+            STATE = {config: {presets: {p}}, effects_catalog: catalog}; ACTIVE_PRESET = 'p';
+            return renderFxRow(p, catalog.find(e => e.id === 'pultec_eqp1a'));
+        }""", CATALOG)
+        why = "「Pultec EQP-1A 均衡」与「Quartet 10 段均衡」不能同时启用"
+        self.assertRegex(row, rf'<span class="badge "[^>]*title="{why}"[^>]*>冲突</span>')
+        self.assertIn(f'<div class="fx-why">{why}</div>', row)
+        self.assertRegex((STATIC / "effects.css").read_text(), r"\.fx-card:not\(\.enabled\):not\(\.peek\) :is\(\.fx-why,[^{]*\{ display: none; \}")
+
+    def test_usual_values_are_marked_and_follow_the_slider(self):
+        marked = page("""catalog => {
+            const watch = %s, effects = {otl_hd820: {enabled: true}, turntable_vinyl: {enabled: true, groove: 0.5}}, out = [];
+            STATE = {config: {presets: {p: {headroom_db: -4.5, effects}}}, effects_catalog: catalog}; ACTIVE_PRESET = 'p';
+            globalThis.isEditableState = () => true;
+            for (const name of ['syncAutoHeadroom', 'renderCurveSvg', 'renderPresetEditor', 'updateSignalChainDom']) globalThis[name] = () => false;
+            for (const [fx, ...moves] of [['otl_hd820', ['r_out', 97], ['r_out', 25]], ['turntable_vinyl', ['defects', 0.3], ['groove', 0.51], ['groove', 1], ['defects', 0]]]) {
+                const active = watch(renderEffectBody(catalog.find(e => e.id === fx), effects[fx]));
+                out.push([active(), ...moves.map(([key, val]) => { onFxFloatSlide(fx, key, val, 'f2'); return active(); })]);
+            }
+            return out;
+        }""" % BUTTONS, CATALOG)
+        # The last one of the turntable is the button for a record without defects.
+        self.assertEqual(marked, [[["43"], [], ["25"]], [["0.5", "0"], ["0.5"], [], ["1"], ["1", "0"]]])
+
+    def test_an_import_shows_until_it_ends(self):
+        shown = page("""async () => {
+            const brir = {enabled: true, room: 'custom', wav_file: ''}, shown = [];
+            STATE = {config: {presets: {p: {effects: {brir}}}}, effects_catalog: []}; ACTIVE_PRESET = 'p';
+            globalThis.isEditableState = () => true;
+            globalThis.toast = () => {};
+            globalThis.renderPresetEditor = () => {
+                const html = renderBrirBody({id: 'brir'}, brir);
+                shown.push([html.includes('>导入中<'), /<input type="file"[^>]* disabled data-conflict-disabled="1"/.test(html)]);
+            };
+            globalThis.sendInParts = async () => { throw new Error('gone'); };
+            await uploadBrirWavFile('brir', {name: 'a.sofa'});
+            return shown;
+        }""")
+        self.assertEqual(shown, [[True, True], [False, False]])
+
+    def test_the_chart_keeps_the_room_and_asks_for_one_at_a_time(self):
+        asked, drawn = page("""async () => {
+            const st = {enabled: true, room: 'reference_room', head: 'ku100', angle_deg: 30, mix: 1}, asked = [], drawn = [];
+            let answer;
+            globalThis.fetch = (_, request) => { asked.push(JSON.parse(request.body).angle_deg); return new Promise(done => { answer = done; }); };
+            const draw = () => drawn.push(brirPrepareCurve(st, 44100).fn(1000));
+            globalThis.renderCurveSvg = draw;
+            const turn = angle => { st.angle_deg = angle; draw(); };
+            const arrive = async (db, ok = true) => {
+                answer({ok, json: async () => ({ok, preview: {hz: [20, 20000], power: [0, 1].map(() => [10 ** (db / 10), 0, 0, 0, 0]), energy: [1, 0, 0]}})});
+                await new Promise(done => setImmediate(done));
+            };
+            draw(); await arrive(3);
+            [31, 32, 33].forEach(turn); await arrive(4); await arrive(6);
+            turn(34); turn(35); await arrive(0, false); await arrive(0, false); // the engine gives nothing: no second try by itself
+            st.room = 'jazz_salon'; draw();
+            return [asked, drawn.map(db => Math.round(db))];
+        }""")
+        self.assertEqual(asked, [30, 31, 33, 34, 35, 35])
+        self.assertEqual(drawn, [0, 3, 3, 3, 3, 4, 6, 6, 6, 6, 0])  # another room says nothing about this one
+
+    def test_measuring_everything_again_is_asked_for_twice(self):
+        sent, locked = page("""async () => {
+            const sent = [], answers = [false, true], button = {dataset: {}};
+            globalThis.toast = globalThis.fetchLufsStatus = () => {};
+            globalThis.confirm = () => answers.shift();
+            globalThis.fetch = async (_, request) => { sent.push(JSON.parse(request.body).force); return {status: 202, json: async () => ({ok: true})}; };
+            for (const force of [true, true, false]) await triggerLufsScan('library', force);
+            document.querySelectorAll = () => [button];
+            const locked = [{active: true}, {state: 'done'}].map(st => { patchLufsStatusDom(st); return [button.disabled, button.dataset.conflictDisabled]; });
+            return [sent, locked];
+        }""")
+        self.assertEqual(sent, [True, False])
+        self.assertEqual(locked, [[True, "1"], [False, "0"]])
+
+    def test_players_stand_below_the_live_output(self):
+        frame = (STATIC / "index.html").read_text()
+        order = re.findall(r'<div id="((?:live|preset)-[\w-]+)"', frame)
+        self.assertEqual(order[:4], ["live-monitor-mount", "preset-players", "preset-monitor", "preset-settings"])
+        areas = re.findall(r"grid-template-areas: ([^;]+);", (STATIC / "console.css").read_text())
+        self.assertEqual(len(areas), 3)
+        for narrow in areas[1:]:
+            rows = [row.split() for row in re.findall(r'"([^"]+)"', narrow)]
+            at = next(k for k, row in enumerate(rows) if row[0] == "live")
+            self.assertEqual(rows[at + 1][0], "players")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<extension>
+  <name>PLUGIN_HIFIDSPCAPS</name>
+  <module>Plugins::HiFiDSPCaps::Plugin</module>
+  <version>1.3.0</version>
+  <description>PLUGIN_HIFIDSPCAPS_DESC</description>
+  <creator>tom231efa</creator>
+  <homepageURL>https://github.com/tom231efa/lyrion-dsp-console</homepageURL>
+  <icon>plugins/HiFiDSPCaps/html/images/icon_svg.png</icon>
+  <optionsURL>plugins/HiFiDSPCaps/settings/basic.html</optionsURL>
+  <defaultState>enabled</defaultState>
+  <targetApplication>
+    <id>Lyrion Music Server</id>
+    <minVersion>8.2</minVersion>
+    <maxVersion>*</maxVersion>
+  </targetApplication>
+</extension>
