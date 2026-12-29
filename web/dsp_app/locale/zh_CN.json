@@ -280,7 +280,7 @@
  "Custom WAV file specified in {field} does not exist or is unreadable: {file}": "{field} 指定的自定义 WAV 文件不存在或不可读：{file}",
  "Long-tap upsampling": "超长抽头升格",
  "Up to 768 kHz / DSD512": "最高 768 kHz / DSD512",
- "Sharpens transients and soundstage depth; higher taps increase CPU load.": "提升瞬态清晰度与声场立体感；抽头档位越高，处理器占用越高。",
+ "Upsamples to the chosen rate or the player's limit.": "将音频升频至所选采样率，最高不超过播放器上限。",
  "WTA filter voicing": "WTA 滤波调音",
  "Shapes treble with Chord filter voicings, from flat reference to warm roll-off.": "提供多档 Chord 滤波音色，涵盖平直参考与柔和偏暖的高频走向。",
  "DSD+ native demodulation": "DSD+ 原生解调",

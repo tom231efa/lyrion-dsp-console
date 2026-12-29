@@ -478,6 +478,11 @@ def _load_effects_catalog_with_snapshot() -> tuple[list[dict], dict | None, byte
         migrated = {"version": constants.DEFAULT_EFFECTS_CATALOG["version"], "effects": merged}
         return merged, migrated, raw_bytes, True
 
+    # The texts of built-in effects are those of this program, whatever the file holds. So a better text needs no new version of
+    # the catalogue, which an older DSP Console would refuse to read.
+    texts = {d["id"]: {key: d[key] for key in ("vendor", "official_desc")} for d in constants.DEFAULT_EFFECTS_CATALOG["effects"]}
+    for item in raw_effects:
+        item.update(texts.get(item["id"], {}))
     return raw_effects, None, raw_bytes, True
 
 

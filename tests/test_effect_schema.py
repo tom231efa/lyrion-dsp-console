@@ -302,6 +302,17 @@ class ProfileUpgrade(unittest.TestCase):
             self.assertEqual(merged, items)
             self.assertEqual(pending, expected)
 
+    def test_present_catalog_shows_the_texts_of_this_program_and_is_not_rewritten(self):
+        shipped = web_constants.DEFAULT_EFFECTS_CATALOG
+        old = json.loads(json.dumps(shipped))
+        own = {"id": "mine", "name": "Mine", "vendor": "Me", "official_desc": "My text", "engine": "cmd", "stage": "post", "config": {}}
+        old["effects"].append(own)
+        old["effects"][0].update(name="我的升频", official_desc="Sharpens transients and soundstage depth; higher taps increase CPU load.")
+        with mock.patch.object(storage, "_read_bytes_if_present", return_value=(json.dumps(old).encode(), True)):
+            items, pending = storage._load_effects_catalog()
+        self.assertIsNone(pending)
+        self.assertEqual(items, [{**shipped["effects"][0], "name": "我的升频"}, *shipped["effects"][1:], own])
+
     def test_v21_catalog_upgrades_text_and_translates_both_languages(self):
         from dsp_app import i18n
 

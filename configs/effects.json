@@ -5,7 +5,7 @@
       "id": "wta_upsampler",
       "name": "Long-tap upsampling",
       "vendor": "Up to 768 kHz / DSD512",
-      "official_desc": "Sharpens transients and soundstage depth; higher taps increase CPU load.",
+      "official_desc": "Upsamples to the chosen rate or the player's limit.",
       "engine": "builtin_upsampler",
       "stage": "upsample",
       "config": {}

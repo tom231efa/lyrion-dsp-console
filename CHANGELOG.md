@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.2
+
+- The console and the documentation now describe upsampling by what it does and what was measured.
+
 ## 1.3.1
 
 - The package holds the notices of all software in it, and every release comes with the source of the GPL and LGPL programs.
