@@ -31,11 +31,12 @@ jobs:
           packaging/package.py "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/"
           awk -v head="## ${GITHUB_REF_NAME#v}" '$0 == head { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
           test -s notes.md
-          sha256sum packaging/out/*.zip packaging/out/repo.xml
+          printf '\nThe source is that of the tag. `HiFiDSPCaps-%s-sources.tar` holds it together with the source of the GPL and LGPL programs in the package.\n' "${GITHUB_REF_NAME#v}" >> notes.md
+          sha256sum packaging/out/*.zip packaging/out/*.tar packaging/out/repo.xml
 
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "DSP Console ${GITHUB_REF_NAME#v}" --notes-file notes.md \
-            packaging/out/HiFiDSPCaps-*.zip packaging/out/repo.xml packaging/out/icon.png
+            packaging/out/HiFiDSPCaps-*.zip packaging/out/repo.xml packaging/out/icon.png packaging/out/HiFiDSPCaps-*-sources.tar

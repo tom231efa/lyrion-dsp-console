@@ -298,6 +298,9 @@ document.addEventListener('DOMContentLoaded', () => {
     if (key === 'a' || key === 'b' || key === 'x') act('play', { which: key });
   });
 
+  // Without nginx the page is at the root of a port of its own.
+  if (window.location.pathname === '/') $('console').port = $('console').dataset.port;
+
   document.addEventListener('visibilitychange', poll);
   poll();
 });

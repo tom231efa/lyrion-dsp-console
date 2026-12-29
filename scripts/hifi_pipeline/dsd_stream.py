@@ -109,7 +109,7 @@ def _write_stdout_interruptible(data: bytes | bytearray | memoryview, sigctl: Si
     """
     Write directly to raw unbuffered fd 1 inside interruptible() so:
       1. Full-pipe backpressure aborts immediately on SIGTERM, and
-      2. sys.stdout.buffer never holds dirty buffered bytes that could block Py_FinalizeEx (H5).
+      2. sys.stdout.buffer never holds dirty buffered bytes that could block Py_FinalizeEx.
     """
     mv = memoryview(data)
     total = len(mv)

@@ -55,7 +55,7 @@ def build_loudness_plan(
         return f"{dsp_bit},0,na,{u_str},na,{fx.loudness_track_mode}-miss", lufs_meta
 
     if plan.declip_active:
-        # P0-B: Raw S32 LUFS/True-Peak cache does not reflect reconstructed >0 dBFS crests;
+        # Raw S32 LUFS/True-Peak cache does not reflect reconstructed >0 dBFS crests;
         # bypass cache hit & miss-queue enqueue while preserving dsp_auto_gain & OutputProof.
         lufs_meta["loudness_cache"] = "miss"
         lufs_meta["loudness_miss_reason"] = "declip_unmeasured"

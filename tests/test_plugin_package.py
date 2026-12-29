@@ -12,11 +12,13 @@ import io
 import json
 import os
 from pathlib import Path
+import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
 from xml.etree import ElementTree
+import zipfile
 
 from tests.test_effect_schema import REPO, run_perl
 from tests.test_rule_table import PERL_PLUGIN
@@ -233,12 +235,24 @@ print encode_json([$links{plugins}, \%said]);
             spec.loader.exec_module(package)
         out = self.box / "out"
         out.mkdir()
+        (self.box / "cache/src").mkdir(parents=True)
+        (self.box / "cache/src/fftw.tar").write_bytes(b"fftw")
+        (self.box / "sources.tsv").write_text("# name\tversion\tlicence\tsha256\tfile\turl\tshipped\tby\n"
+                                              + "\t".join(["fftw", "3", "GPL-2.0-or-later", hashlib.sha256(b"fftw").hexdigest(), "fftw.tar", "u", "yes", "x"]) + "\n"
+                                              + "\t".join(["zlib", "1", "Zlib", "0", "zlib.tar", "u", "yes", "x"]) + "\n")
+        empty = io.BytesIO()
+        tarfile.open(fileobj=empty, mode="w").close()
         with (mock.patch.object(package, "HERE", self.box), mock.patch.object(package, "collect", lambda stage: (stage / "x").write_text("x")),
-              mock.patch("sys.argv", ["package.py", "https://example.org/a/"]), mock.patch("builtins.print")):
+              mock.patch("subprocess.run", return_value=mock.Mock(stdout=empty.getvalue())), mock.patch("sys.argv", ["package.py", "https://example.org/a/"]), mock.patch("builtins.print")):
             package.main()
         plugin = ElementTree.parse(out / "repo.xml").find("plugins/plugin")
         files = {tag: plugin.findtext(tag).removeprefix("https://example.org/a/") for tag in ("icon", "url")}
-        self.assertEqual({p.name for p in out.iterdir()}, {"repo.xml", *files.values()})
+        source = files["url"].removesuffix(".zip") + "-sources.tar"
+        self.assertEqual({p.name for p in out.iterdir()}, {"repo.xml", source, *files.values()})
+        with tarfile.open(out / source) as tar:
+            self.assertEqual(tar.getnames(), [source.removesuffix(".tar") + "/packaging/cache/src/fftw.tar"])
+        with zipfile.ZipFile(out / files["url"]) as z:
+            self.assertIn(f"https://example.org/a/{source}\n", z.read("app/licenses/dsp-console/NOTICE").decode())
         self.assertEqual(hashlib.sha1((out / files["url"]).read_bytes()).hexdigest(), plugin.findtext("sha"))
         self.assertEqual((out / files["icon"]).read_bytes()[:4], b"\x89PNG")
 
@@ -249,6 +263,23 @@ print encode_json([$links{plugins}, \%said]);
         for page in pages:
             with self.subTest(page=page.name):
                 self.assertTrue(page.read_bytes().isascii())
+
+    def test_notices_are_left_out_only_if_they_just_apply_the_gpl(self):
+        spec = importlib.util.spec_from_file_location("notices", REPO / "packaging/steps/notices.py")
+        notices = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(notices)
+        lgpl = ("This library is free software; you can redistribute it and/or modify it under\n * the terms of the GNU Lesser General Public License as "
+                "published by\n * the Free Software Foundation; either version 2.1 of the License, or (at\n * your option) any later version.\n *\n * This library is "
+                "distributed in the hope that it will be useful, but\n * WITHOUT ANY WARRANTY; without even the implied warranty of\n * MERCHANTABILITY or FITNESS "
+                "FOR A PARTICULAR PURPOSE. See the GNU Lesser\n * General Public License for more details.\n *\n * You should have received a copy of the GNU Lesser "
+                "General Public License\n * along with this library. If not, write to the Free Software Foundation,\n * Fifth Floor, 51 Franklin Street, Boston, MA "
+                "02111-1301, USA.\n */")
+        self.assertFalse(notices.is_notice(f"/* Copyright (c) 2008 A. Uthor\n *\n * {lgpl}"))
+        for more in ("This source code is freely redistributable and may be used for any purpose.", "based on BSD licensed work of B. Uthor", "Public domain.", "SPDX-License-Identifier: MIT"):
+            self.assertTrue(notices.is_notice(f"/* Copyright (c) 2008 A. Uthor\n * {more}\n *\n * {lgpl}"), more)
+        self.assertTrue(notices.is_notice("; Copyright (C) 2005 A. Uthor\n"))
+        self.assertFalse(notices.is_notice("/* the distribution of the error */"))
+        self.assertEqual(notices.COMMENT.findall("// one\n  // two\nint a; // no\n/* three */ x\n; four"), ["// one\n  // two\n", "/* three */", "; four"])
 
     def test_rules_of_the_package_are_read_from_its_settings(self):
         got = run_perl("rules", {"file": str(self.box / "settings/custom-convert.conf")}, r"""

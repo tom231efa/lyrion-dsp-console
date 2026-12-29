@@ -14,7 +14,7 @@
 <main>
   <header>
     <h1 id="title" tabindex="-1">{{Blind listening test}}</h1>
-    <a href="/dsp/">{{Return to console}}</a>
+    <a id="console" href="@CONSOLE@" data-port="@PORT@">{{Return to console}}</a>
   </header>
   <p id="notice" role="status" hidden></p>
 
@@ -75,5 +75,6 @@
     <button type="button" class="main" data-post="finish">{{New test}}</button>
   </section>
 </main>
+<footer><a href="https://github.com/tom231efa/lyrion-dsp-console" target="_blank" rel="noopener">{{Source code}}</a> · AGPL-3.0</footer>
 </body>
 </html>

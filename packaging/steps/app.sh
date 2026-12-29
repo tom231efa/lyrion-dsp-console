@@ -1,6 +1,7 @@
 # Compiles the engine and the DSD decoder, prepares Python, collects the licences, and replaces /out/app.
 set -euo pipefail
 P=/cache/deps
+file() { awk -F'\t' -v n="$1" '$1 == n { print "/cache/src/" $5 }' /packaging/sources.tsv; }
 A=/tmp/app
 mkdir -p $A/bin $A/lib /tmp/static
 ln -s "$(g++ -print-file-name=libgomp.a)" /tmp/static/  # found before the shared one
@@ -19,12 +20,14 @@ strip -o $A/bin/sox-dsd $P/bin/sox-dsd
 strip -o $A/lib/libmysofa.so.1 $P/lib/libmysofa.so.1
 
 echo "Python"
-tar xf "$(awk -F'\t' '$1 == "cpython" { print "/cache/src/" $5 }' /packaging/sources.tsv)" -C $A --no-same-owner
+tar xf "$(file cpython)" -C $A --no-same-owner
 $A/python/bin/python3 -I -B -m pip --disable-pip-version-check install --quiet --no-index --find-links /cache/wheels --require-hashes --no-deps \
     --no-compile --requirement /packaging/python-requirements.txt
-mkdir /tmp/pbs
-tar xf "$(awk -F'\t' '$1 == "python-build-standalone" { print "/cache/src/" $5 }' /packaging/sources.tsv)" -C /tmp/pbs --strip-components=1
-$A/python/bin/python3 -I -B /packaging/steps/licences.py /packaging/sources.tsv $P/licenses /tmp/pbs /packaging/python-requirements.txt /cache/wheels $A
+mkdir /tmp/pbs /tmp/cpython
+tar xf "$(file python-build-standalone)" -C /tmp/pbs --strip-components=1
+tar xf "$(file cpython-source)" -C /tmp/cpython --strip-components=1
+$A/python/bin/python3 -I -B /packaging/steps/licences.py /packaging/sources.tsv $P/licenses /tmp/pbs /tmp/cpython /packaging/python-requirements.txt /cache/wheels $A
+$A/python/bin/python3 -I -B /packaging/steps/notices.py /tmp/cpython Include Modules Objects Parser Python > $A/licenses/cpython/NOTICES
 
 # Without the terminal, Tk, Berkeley DB, pip, and what only serves to compile or test. No symbolic links: LMS may not unpack them.
 cd $A/python

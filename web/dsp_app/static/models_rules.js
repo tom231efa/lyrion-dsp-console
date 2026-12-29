@@ -710,7 +710,7 @@ function resolvePreviewVolumeInfo() {
 
   if (isPlayingPreset()) return inspectMac(PLAYING_SOURCE.mac);
 
-  // M5: When ?mac= is explicit, ONLY use that exact device (never substitute another device)
+  // When ?mac= is explicit, ONLY use that exact device (never substitute another device)
   if (qMac) {
     return inspectMac(qMac);
   }

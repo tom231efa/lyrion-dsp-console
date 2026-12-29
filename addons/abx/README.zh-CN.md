@@ -10,16 +10,26 @@
 
 ## 安装、更新和卸载
 
-在装有 DSP 控制台的服务器上以 root 运行（Lyrion Music Server 须处于运行状态），重复运行就是更新：
+请在装有 DSP 控制台的服务器上以 root 身份执行以下命令，执行期间 Lyrion Music Server 须保持运行。Lyrion Music Server 须直接安装在使用 systemd 的系统中，不支持容器部署，也不支持设有访问密码的服务器。再次运行安装脚本即可更新：
 
 ```
 ./install.sh
 /opt/hifi-abx/uninstall.sh
 ```
 
-安装脚本会先检查依赖（Python 3.12 以上、numpy、ffmpeg、flac），再备份 nginx 站点文件并加一行 `include`；`nginx -t` 不通过就自动还原。不想改 nginx 时用 `--no-nginx`，服务只在本机 8091 端口可用。
+安装脚本首先检查所需组件（Python 3.12 及以上版本、numpy、ffmpeg、flac）。
 
-打开方式：控制台地址后面加 `/abx/`。
+安装完成后，页面可在服务器本机通过 `http://127.0.0.1:8091/` 访问。如需从其他设备打开，Lyrion Music Server 之前须有 nginx。请将以下内容单独作为一行加入该站点的 `server` 块，然后重新加载 nginx：
+
+```
+include snippets/hifi-abx*.conf;
+```
+
+此后页面位于该站点地址下的 `/abx/`，例如 `https://music.example/abx/`。安装脚本不会更改任何站点，仅维护该行所引用的文件；卸载外挂后，该行不起任何作用。
+
+仅针对 Lyrion Music Server 的 location 设置的访问限制对 `/abx/` 不生效，针对整个 `server` 块设置的访问限制则同样有效。
+
+音乐从 Lyrion Music Server 扫描音频的文件夹读取。如果某个文件夹仅允许特定用户组读取，安装脚本会通过该用户组为外挂授予读取权限；新增此类文件夹后，请再次运行安装脚本。
 
 ## 使用条件
 

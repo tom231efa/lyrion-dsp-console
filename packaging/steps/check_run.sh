@@ -27,9 +27,20 @@ assert all(listed[k] == v for k, v in real.items()), (listed, real)
 print("Python", sys.version.split()[0], "with aiohttp", aiohttp.__version__, "numpy", numpy.__version__, "SQLite", sqlite3.sqlite_version, ssl.OPENSSL_VERSION,
       "libmysofa", ".".join(str(v.value) for v in version))
 P
-for file in g711.c prc.c raw.c fft4g.c; do
-    grep -qE "(^|, )$file[:,]" "$app/licenses/sox/NOTICES" || { echo "the notice in $file of SoX is missing"; exit 1; }
-done
+while read -r part files; do
+    for file in $files; do
+        grep -qE "(^|, )[^ ,]*\b$file[:,]" "$app/licenses/$part/NOTICES" || { echo "the notice in $file of $part is missing"; exit 1; }
+    done
+done <<'N'
+fftw cycle.h
+libsndfile g72x.c alac_decoder.c gsm_create.c
+soxr pffft.c
+libmysofa kdtree.c speex_resampler.c
+ffmpeg avsscanf.c oggparsevorbis.c x86inc.asm
+sox g711.c prc.c raw.c fft4g.c gsm_create.c synth.c
+cpython Hacl_Hash_SHA3.c mimalloc.h
+N
+for text in dsd2pcm sha2; do grep -q "Redistributions in binary form" "$app/licenses/ffmpeg/$text.txt"; done
 for program in ffmpeg ffprobe; do "$app/bin/$program" -version | head -1; done
 
 cd /tmp

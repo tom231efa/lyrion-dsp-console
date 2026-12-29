@@ -3,14 +3,14 @@
 set -euo pipefail
 
 SNIPPET=/etc/nginx/snippets/hifi-abx.conf
-BACKUPS=/var/backups/hifi-abx
+MARK='# Blind listening test add-on. Without the service only this path answers 502.'  # first line of the snippet, also in install.sh
 OWN=(/opt/hifi-abx /var/cache/hifi-abx /var/lib/hifi-abx /etc/systemd/system/hifi-abx.service.d)
 UNITS=(/etc/systemd/system/hifi-abx.service /etc/systemd/system/hifi-abx.socket /etc/tmpfiles.d/hifi-abx.conf)
 
 [ "$(id -u)" = 0 ] || { echo "uninstall: run as root" >&2; exit 1; }
 echo "This removes:"
-printf '  %s\n' "${OWN[@]}" "${UNITS[@]}" "$SNIPPET" "the include line in the nginx site" "the user hifi-abx"
-echo "Backups of the nginx site stay in $BACKUPS."
+printf '  %s\n' "${OWN[@]}" "${UNITS[@]}" "$SNIPPET" "the user hifi-abx"
+echo "The line 'include snippets/hifi-abx*.conf;' in a site of nginx stays; it has no effect any more."
 if [ "${1:-}" != --yes ]; then
     read -r -p "Continue? [y/N] " answer
     [ "$answer" = y ] || exit 1
@@ -23,22 +23,15 @@ if compgen -G '/var/lib/hifi-abx/restore-*.json' >/dev/null; then
     echo "note: a player could not be reached; remove the item named ABX from its queue by hand" >&2
 fi
 
-if [ -d /etc/nginx ]; then
-    while IFS= read -r site; do
-        install -d -m 0700 "$BACKUPS"
-        backup="$BACKUPS/$(basename "$site").$(date +%Y%m%d%H%M%S)"
-        cp -p "$site" "$backup"
-        line=$(grep -nF 'snippets/hifi-abx*.conf' "$site" | head -n1 | cut -d: -f1)
-        # The installer put a blank line after its own; take both out so the site is as it was.
-        if [ -z "$(sed -n "$((line + 1))p" "$site")" ]; then sed -i "${line},$((line + 1))d" "$site"; else sed -i "${line}d" "$site"; fi
-        if ! nginx -t 2>/dev/null; then
-            cp -p "$backup" "$site"
-            echo "uninstall: nginx rejected the edited $site; it was put back, please remove the include line by hand" >&2
-        fi
-    done < <(grep -RlF 'snippets/hifi-abx*.conf' /etc/nginx 2>/dev/null | xargs -r -d '\n' readlink -f | sort -u)
+rm -f -- "${UNITS[@]}"
+if [ -f "$SNIPPET" ] && [ "$(head -n 1 -- "$SNIPPET")" = "$MARK" ]; then
+    rm -f -- "$SNIPPET"
+    if command -v nginx >/dev/null; then
+        # A site that names the file itself, without the asterisk, needs it to be there.
+        nginx -t 2>/dev/null || { printf '%s\n' "$MARK" > "$SNIPPET"; echo "note: $SNIPPET stays with only a comment in it, as nginx may need the file"; }
+        systemctl reload nginx || true
+    fi
 fi
-rm -f -- "$SNIPPET" "${UNITS[@]}"
-if command -v nginx >/dev/null && nginx -t 2>/dev/null; then systemctl reload nginx || true; fi
 
 for dir in "${OWN[@]}"; do
     if [ -d "$dir" ] && [ ! -L "$dir" ]; then rm -r -- "$dir"; fi

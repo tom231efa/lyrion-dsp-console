@@ -334,7 +334,7 @@ function pipelineTaps(taps, fsIn, ratio) {
   return Math.min(Number(taps || 4194304), bySource, ratio > 1 ? 1048576 * ratio : Infinity);
 }
 
-// Exact discrete-time magnitude response for NOS ZOH, Fluency M3, Apodizing, and Gaussian-Sinc (M5)
+// Exact discrete-time magnitude response for NOS ZOH, Fluency M3, Apodizing, and Gaussian-Sinc
 // Matches hyper_sinc.cpp: at R == 1 only Apodizing actively filters; NOS/Fluency/Gaussian bypass at 1x!
 function interpMagDb(f, upSt, fsIn = 44100, ratio = 4) {
   if (!upSt || !upSt.enabled || f <= 0) return 0;

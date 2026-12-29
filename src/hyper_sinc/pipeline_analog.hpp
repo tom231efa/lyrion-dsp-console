@@ -278,7 +278,7 @@ inline void DspPipeline::run_final_protect(double* buf_fo, size_t n_fo_frames, u
         }
     }
     if (proof.enabled) {
-        // Spec §5.4: project the exact final emitted span [fo_skip_abs, fo_end_abs) back by W2 = proof.W
+        // Project the exact final emitted span [fo_skip_abs, fo_end_abs) back by W2 = proof.W
         // onto the OutputProof input stream and zero ALL out-of-window samples BEFORE 8x/96-tap detection!
         // At a join the neighbouring track is what the listener hears there, so it stays.
         if (!joined_start && fo_block_abs < in_keep_a) {

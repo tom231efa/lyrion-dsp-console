@@ -18,8 +18,8 @@ import numpy as np
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from hifi_abx import audio, catalog, config, pipeline_shim, render_job, server, session, stats, transport  # noqa: E402
-from hifi_abx.lms import LmsError  # noqa: E402
+from hifi_abx import audio, catalog, config, lms as lms_module, pipeline_shim, render_job, server, session, stats, transport  # noqa: E402
+from hifi_abx.lms import Lms, LmsError  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[3]
 MAC = "aa:bb:cc:00:00:01"
@@ -242,7 +242,6 @@ class TransportTest(Sandbox):
         self.assertEqual(self.lms.urls, self.queue)
 
     def test_unacknowledged_commands_do_not_count_as_success(self):
-        from hifi_abx.lms import Lms
         with mock.patch.object(http.client, "HTTPConnection") as connection:
             response = connection.return_value.getresponse.return_value
             response.status = 200
@@ -323,17 +322,56 @@ class CatalogTest(unittest.TestCase):
             self.assertEqual(catalog.plays_native_dsd(self.preset(mode, on), {"native_dsd": native}), refused)
 
     def test_only_library_files(self):
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(config, "MUSIC_ROOT", Path(tmp) / "lib"):
+        with tempfile.TemporaryDirectory() as tmp:
             lib = Path(tmp) / "lib"
+            folders = [f"{tmp}/not mounted", str(lib)]
             lib.mkdir()
             (lib / "月 #1.flac").write_bytes(b"x")
             (Path(tmp) / "secret").write_bytes(b"x")
             (lib / "link.flac").symlink_to(Path(tmp) / "secret")
-            path, start, end = catalog.local_file(f"file://{tmp}/lib/%E6%9C%88%20%231.flac#12.5-90")
+            path, start, end = catalog.local_file(f"file://{tmp}/lib/%E6%9C%88%20%231.flac#12.5-90", folders)
             self.assertEqual((path.name, start, end), ("月 #1.flac", 12.5, 90.0))
             for url in (f"file://{tmp}/lib/../secret", f"file://{tmp}/lib/link.flac", f"file://{tmp}/lib/no.flac", "http://x/a.flac"):
                 with self.assertRaises(catalog.NotReady):
-                    catalog.local_file(url)
+                    catalog.local_file(url, folders)
+
+
+class MusicFoldersTest(unittest.TestCase):
+    def setUp(self):
+        self.lms = Lms()
+        self.lms.call = mock.Mock(side_effect=lambda *cmd: {"_p2": ["/music", "/音乐 2"] if "mediadirs" in cmd else ""})
+
+    def test_those_that_lms_looks_for_music_in(self):
+        for answer, ignored, folders in (
+            (["/music", "", None, "/音乐 2"], "", ["/music", "/音乐 2"]), (["/music", "/pictures"], ["/pictures"], ["/music"]),
+            ([], [], []), (None, None, []), ("/a", [], []),
+        ):
+            lms = Lms()
+            lms.call = mock.Mock(side_effect=lambda _player, _pref, name, _ask: {"_p2": {"mediadirs": answer, "ignoreInAudioScan": ignored}[name]})
+            self.assertEqual(lms.music_folders(), folders)
+
+    def test_asked_once_in_a_while(self):
+        with mock.patch.object(lms_module.time, "monotonic", return_value=1000.0) as clock:
+            for asked in (1, 2):
+                for _ in range(20):
+                    self.assertEqual(self.lms.music_folders(), ["/music", "/音乐 2"])
+                self.assertEqual(self.lms.call.call_count, 2 * asked)
+                clock.return_value += config.LMS_KEEP_SEC
+
+    def test_set_by_hand(self):
+        with mock.patch.object(config, "MUSIC_ROOT", "/mnt/mine"):
+            self.assertEqual(self.lms.music_folders(), ["/mnt/mine"])
+        self.lms.call.assert_not_called()
+
+
+class ConsoleTest(unittest.TestCase):
+    def test_a_page_of_lms_when_it_is_a_plug_in(self):
+        code = "from hifi_abx import config; print(config.CONSOLE, config.CONSOLE_PORT)"
+        plain = {k: v for k, v in os.environ.items() if not k.startswith("HIFI_")}
+        for given, want in (({}, "/dsp/ 80"), ({"HIFI_DSP_SCRIPTS": "/x", "HIFI_ABX_LMS_PORT": "9001"}, "/plugins/HiFiDSPCaps/panel/ 9001")):
+            env = dict(plain, PYTHONPATH=str(Path(config.__file__).parents[1]), PYTHONDONTWRITEBYTECODE="1", **given)
+            done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)
+            self.assertEqual(done.stdout.strip(), want)
 
 
 class ShimTest(unittest.TestCase):

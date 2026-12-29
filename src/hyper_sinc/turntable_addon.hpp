@@ -5,7 +5,7 @@
 namespace brand_dsp {
 namespace tt_ext {
 
-// v6.4 Drift-free O(1) rectangular moving average for symmetric linear-phase groove wall bleed FIR
+// Drift-free O(1) rectangular moving average for symmetric linear-phase groove wall bleed FIR
 struct RunningAvg {
     std::vector<double> line{};
     size_t pos = 0;
@@ -42,7 +42,7 @@ struct RunningAvg {
     }
 };
 
-// v6.4 Exact 33-1/3 RPM (+-1.8000 s) adjacent groove wall Pre-Echo & Post-Echo (double ring, symmetric FIR)
+// Exact 33-1/3 RPM (+-1.8000 s) adjacent groove wall Pre-Echo & Post-Echo (double ring, symmetric FIR)
 struct alignas(64) GrooveEcho {
     bool enabled = false;
     int T = 0;
@@ -160,7 +160,7 @@ struct Warp {
     }
 };
 
-// v6.4 Warp-Modulated Tracking Force (VTF) & 8-12 Hz Tonearm Resonance Breathing (Section 5.3)
+// Warp-Modulated Tracking Force (VTF) & 8-12 Hz Tonearm Resonance Breathing
 struct alignas(64) WarpVtf {
     bool enabled = false;
     bool joined = false; // the record already turns under the end of the previous track

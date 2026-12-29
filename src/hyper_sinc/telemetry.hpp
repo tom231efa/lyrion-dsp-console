@@ -11,7 +11,7 @@
 
 inline bool write_wav_header(FILE* out, int sample_rate, int bits) {
     // Unknown-length streaming RIFF/WAVE marker (0xFFFFFFFF) required by Squeezelite pcm.c
-    // so continuous streams > 2 GiB (e.g. > 5m49s at 768kHz/32-bit) never terminate early (B1).
+    // so continuous streams > 2 GiB (e.g. > 5m49s at 768kHz/32-bit) never terminate early.
     // The JUNK chunk pads the header to 72 bytes, a whole number of 24- and 32-bit frames: Squeezelite 2.0 drops
     // the rest of the track when a frame straddles the end of its stream buffer after the server has disconnected.
     uint32_t data_bytes = 0xFFFFFFFFu;
@@ -122,7 +122,7 @@ struct ColorationTelemetry {
     double limiter_peak_reduction_db = 0.0;
     uint64_t limiter_active_frames = 0;
     uint64_t nonfinite_recoveries = 0;
-    // v6.4 strictly additive telemetry fields (spec Section 9.2)
+    // Strictly additive telemetry fields
     bool analog_two_stage = false;
     int analog_rate = 0;
     std::string analog_route_reason = "inactive";

@@ -1,4 +1,4 @@
-"""licences.py <sources.tsv> <licence texts of the libraries> <source of python-build-standalone> <python-requirements.txt> <wheels> <app>
+"""licences.py <sources.tsv> <licence texts of the libraries> <source of python-build-standalone> <source of CPython> <python-requirements.txt> <wheels> <app>
 Puts the licence texts of everything in the package into <app>/licenses, and a list of the parts into components.tsv."""
 import email
 import hashlib
@@ -8,7 +8,7 @@ import shutil
 import sys
 import zipfile
 
-sources, texts, pbs, requirements, wheels, app = map(Path, sys.argv[1:])
+sources, texts, pbs, cpython, requirements, wheels, app = map(Path, sys.argv[1:])
 out = app / "licenses"
 rows = []
 
@@ -20,8 +20,8 @@ def add(name, version, licence, url, sha256, part_of):
 
 
 users = {
-    "fftw": "bin/hyper-sinc", "libsndfile": "bin/hyper-sinc", "libsndfile-patches": "bin/hyper-sinc", "soxr": "bin/ffmpeg",
-    "lame": "bin/ffmpeg", "ffmpeg": "bin/ffmpeg, bin/ffprobe",
+    "fftw": "bin/hyper-sinc", "libsndfile": "bin/hyper-sinc", "libsndfile-patches": "bin/hyper-sinc", "soxr": "bin/ffmpeg, bin/ffprobe",
+    "lame": "bin/ffmpeg, bin/ffprobe", "ffmpeg": "bin/ffmpeg, bin/ffprobe",
     "sox": "bin/sox-dsd", "zlib": "lib/libmysofa.so.1", "libmysofa": "lib/libmysofa.so.1", "cpython": "python",
 }
 shutil.copytree(texts, out)
@@ -30,6 +30,7 @@ gcc = (out / "gcc-runtime/version").read_text().strip()
 python = app / "python/lib/python3.13"
 (out / "cpython").mkdir()
 shutil.copy(python / "LICENSE.txt", out / "cpython")
+shutil.copy(cpython / "Doc/license.rst", out / "cpython")
 for line in sources.read_text().splitlines():
     name, version, licence, sha256, _, url, shipped, *_ = line.split("\t")
     if shipped == "yes":

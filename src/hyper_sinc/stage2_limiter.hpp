@@ -6,8 +6,8 @@
 namespace brand_dsp {
 
 // ============================================================
-// v6.4 Stage 2 Linear-Phase Polyphase Kaiser FIR (F_ana 176.4/192k -> Fo 352.8..768k)
-// 0..80 kHz passband < 1e-10 dB, 96 kHz..Nyquist stopband > 220 dB (spec Section 6)
+// Stage 2 Linear-Phase Polyphase Kaiser FIR (F_ana 176.4/192k -> Fo 352.8..768k)
+// 0..80 kHz passband < 1e-10 dB, 96 kHz..Nyquist stopband > 220 dB
 // ============================================================
 struct Stage2Upsampler {
     static constexpr int M_PHASE = 193;
@@ -150,7 +150,7 @@ struct StereoPeakLimiter {
     int det_delay = 0; // 6 when true_peak_4x, 0 otherwise
     double ceil_lin = 1.0;
 
-    // 4-phase Kaiser-8 12-tap inter-sample peak detector (spec Section 8.2)
+    // 4-phase Kaiser-8 12-tap inter-sample peak detector
     std::array<std::array<double, 12>, 3> det_h{};
     double det_l1 = 1.0;                // max over phases of sum|det_h|
 

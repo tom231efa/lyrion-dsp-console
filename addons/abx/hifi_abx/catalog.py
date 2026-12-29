@@ -67,20 +67,19 @@ def bound_preset(profiles: dict, player: str) -> str:
     return str(profiles.get("default_preset") or "")
 
 
-def local_file(url: str) -> tuple[Path, float, float]:
+def local_file(url: str, folders: list[str]) -> tuple[Path, float, float]:
     """Resolve an LMS file URL to (path, cue start, cue end); cue end is 0 for a whole file."""
     if not url.startswith("file:///"):
         raise NotReady("The current track is not a local file.")
     raw, _, span = url[len("file://"):].partition("#")
     path = Path(unquote_to_bytes(raw).decode("utf-8", "surrogateescape"))
-    root = config.MUSIC_ROOT.resolve()
     try:
         real = path.resolve(strict=True)
         with open(real, "rb"):
             pass
     except OSError as exc:
         raise NotReady("The file of the current track cannot be read.") from exc
-    if root not in real.parents:
+    if not any(Path(folder).resolve() in real.parents for folder in folders):
         raise NotReady("The current track is not in the music library folder.")
     start, _, end = span.partition("-")
     return real, as_float(start), as_float(end)
@@ -126,7 +125,7 @@ def _inspect(lms: Lms, item: dict, caps: dict, limit: int, row: dict) -> dict:
         "position": as_float(st.get("time")),
     }
     kind = str(track.get("type") or "").lower()
-    path, cue_start, cue_end = local_file(str(track["url"]))
+    path, cue_start, cue_end = local_file(str(track["url"]), lms.music_folders())
     if kind not in LOSSLESS:
         raise NotReady("The format of the current track is not supported.")
     if cue_end > cue_start:

@@ -98,6 +98,7 @@ class TableTest(unittest.TestCase):
             self.assertIn(f'<html lang="{tag}"', page)
             self.assertIn(f"<title>{title}</title>", page)
             self.assertNotRegex(page, r"\{\{|\}\}|@[A-Z]+@")
+            self.assertIn(f'<a id="console" href="{config.CONSOLE}" data-port="{config.CONSOLE_PORT}">', page)
             data = page.split('type="application/json">')[1].split("</script>")[0]
             self.assertEqual(json.loads(data), TABLE if lang == "zh_CN" else {})
             self.assertEqual(bool(CHINESE.search(page)), lang == "zh_CN")
@@ -113,6 +114,11 @@ class TableTest(unittest.TestCase):
         self.assertEqual(set(found), wanted)
         self.assertIn("hifi_abx/locale/zh_CN.json", wanted)
         self.assertEqual(command[2].split(), ["README.md", "README.zh-CN.md", "uninstall.sh"])
+
+    def test_both_scripts_know_the_snippet_by_its_first_line(self):
+        first = (ADDON / "deploy/nginx.conf").read_text(encoding="utf-8").splitlines()[0]
+        for name in ("install.sh", "uninstall.sh"):
+            self.assertIn(f"\nMARK='{first}'", (ADDON / name).read_text(encoding="utf-8"), name)
 
 
 class PresetNameTest(unittest.TestCase):
@@ -159,7 +165,7 @@ class LanguageTest(unittest.TestCase):
                 for _ in range(20):
                     self.assertEqual(language.now(), "en")
                 self.assertEqual(lms.asked, 1)
-                clock.return_value += config.LANGUAGE_KEEP_SEC
+                clock.return_value += config.LMS_KEEP_SEC
                 language.now()
                 self.assertEqual(lms.asked, 2)
 

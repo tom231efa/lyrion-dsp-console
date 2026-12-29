@@ -89,7 +89,7 @@ sub _writeClientVolumeIfChanged {
 
     my $vpath = "$dir/vol_$cid_dash.txt";
     my $payload = "$vol $curve\n";
-    # L5: Skip redundant writes ONLY when on-disk content already matches $payload (auto-heals external edits!)
+    # Skip the write only when the file already holds $payload, so that edits from outside are put right.
     if (-f $vpath && open my $rfh, '<', $vpath) {
         my $cur = '';
         read($rfh, $cur, 64);

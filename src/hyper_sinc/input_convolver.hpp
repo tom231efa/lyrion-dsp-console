@@ -81,7 +81,7 @@ public:
                 sum += src[k] * sinc_norm(d * cutoff) * w * cutoff;
             }
             // Compensate sampling-density factor (src_fs / dst_fs) with full pre/post pad so
-            // even first-tap and last-tap boundary impulses preserve exact 0.000 dB gain (H1).
+            // even first-tap and last-tap boundary impulses preserve exact 0.000 dB gain.
             dst[i] = sum * inv_ratio;
         }
         return dst;

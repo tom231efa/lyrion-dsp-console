@@ -3,16 +3,20 @@
 
     packaging/build.sh && packaging/package.py https://example.org/download/
 
-The address is where the archive will be found. Writes out/HiFiDSPCaps-<version>.zip, out/repo.xml, and out/icon.png for the
-list of plug-ins; the version is that of install.xml. Only files known to Git get in. The same inputs give the same archive.
+The address is where the files will be found. Writes out/HiFiDSPCaps-<version>.zip, out/repo.xml, out/icon.png for the list of
+plug-ins, and out/HiFiDSPCaps-<version>-sources.tar with the last commit and the sources of the GPL and LGPL programs in the
+archive, which their licences ask for beside it. The version is that of install.xml. Only files known to Git get in. The same
+inputs give the same files.
 """
 
 import hashlib
+import io
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from xml.etree import ElementTree as xml
@@ -29,7 +33,15 @@ PARTS = (
     ("LICENSE", "app/licenses/dsp-console/LICENSE"), ("LICENSES", "app/licenses/data/LICENSES"), ("THIRD_PARTY_NOTICES.md", "app/licenses/data/THIRD_PARTY_NOTICES.md"),
 )
 # LMS shows an updated page only when its file has another date.
-WHEN = time.gmtime(int(subprocess.run(["git", "-C", REPO, "log", "-1", "--format=%ct"], capture_output=True, check=True).stdout))[:6]
+COMMITTED = int(subprocess.run(["git", "-C", REPO, "log", "-1", "--format=%ct"], capture_output=True, check=True).stdout)
+WHEN = time.gmtime(COMMITTED)[:6]
+NOTICE = """DSP Console {version}
+Copyright © 2026 {creator}
+
+This program is free software under the GNU Affero General Public License, version 3 (the file LICENSE beside this one).
+Its source, with that of the GPL and LGPL programs that come with it: {sources}
+The other folders here hold the licences of everything that comes with it; components.tsv lists the parts.
+"""
 
 
 def strings() -> dict[str, dict[str, str]]:
@@ -75,6 +87,23 @@ def pack(stage: Path, archive: Path) -> None:
             z.writestr(info, data, compresslevel=9)
 
 
+def sources(archive: Path) -> None:
+    """The last commit, as a folder in which packaging/build.sh finds the sources of the copyleft programs already downloaded."""
+    top = archive.stem
+    archive.write_bytes(subprocess.run(["git", "-C", REPO, "archive", "--format=tar", f"--prefix={top}/", "HEAD"], capture_output=True, check=True).stdout)
+    with tarfile.open(archive, "a") as tar:
+        for line in (HERE / "sources.tsv").read_text(encoding="utf-8").splitlines():
+            _, _, licence, sha256, file, _, shipped, *_ = line.split("\t")
+            if shipped != "yes" or "GPL" not in licence:
+                continue
+            data = (HERE / "cache/src" / file).read_bytes()
+            if hashlib.sha256(data).hexdigest() != sha256:
+                raise SystemExit(f"{file} in packaging/cache is not the one that sources.tsv names")
+            info = tarfile.TarInfo(f"{top}/packaging/cache/src/{file}")
+            info.size, info.mtime = len(data), COMMITTED
+            tar.addfile(info, io.BytesIO(data))
+
+
 def repository(version: str, link: str, creator: str, icon: str, url: str, sha: str) -> str:
     root = xml.Element("extensions")
     text = strings()
@@ -99,18 +128,24 @@ def main() -> None:
         raise SystemExit(__doc__)
     about = xml.parse(PLUGIN / "install.xml").getroot()
     version = about.findtext("version")
+    creator = about.findtext("creator")
+    at = sys.argv[1].rstrip("/") + "/"
     archive = HERE / f"out/{PLUGIN.name}-{version}.zip"
+    source = archive.with_name(archive.stem + "-sources.tar")
+    sources(source)
     with tempfile.TemporaryDirectory(dir=HERE / "out") as tmp:
         stage = Path(tmp)
         collect(stage)
+        (stage / "app/licenses/dsp-console").mkdir(parents=True, exist_ok=True)
+        (stage / "app/licenses/dsp-console/NOTICE").write_text(NOTICE.format(version=version, creator=creator, sources=at + source.name), encoding="utf-8")
         pack(stage, archive)
     sha = hashlib.sha1(archive.read_bytes()).hexdigest()  # what LMS checks
     icon = HERE / "out/icon.png"
     shutil.copy(PLUGIN / "HTML/EN" / about.findtext("icon"), icon)
-    at = sys.argv[1].rstrip("/") + "/"
     (HERE / "out/repo.xml").write_text(
-        repository(version, about.findtext("homepageURL") or "", about.findtext("creator"), at + icon.name, at + archive.name, sha), encoding="utf-8")
-    print(f"{archive} ({archive.stat().st_size / 1e6:.1f} MB)\n{HERE / 'out/repo.xml'}\n{icon}")
+        repository(version, about.findtext("homepageURL") or "", creator, at + icon.name, at + archive.name, sha), encoding="utf-8")
+    for path in (archive, HERE / "out/repo.xml", icon, source):
+        print(f"{path} ({path.stat().st_size / 1e6:.1f} MB)")
 
 
 if __name__ == "__main__":

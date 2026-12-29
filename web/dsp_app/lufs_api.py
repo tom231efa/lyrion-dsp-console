@@ -108,7 +108,7 @@ def _wanted(cfg: dict) -> bool:
 
 
 class NewMusic:
-    """Measures what was added to the library: soon after the start, after each scan of LMS, and twice a day. In /opt a timer of systemd does."""
+    """Measures what was added to the library: soon after the start, after each scan of LMS, and twice a day."""
 
     def __init__(self) -> None:
         self.due, self.seen = time.monotonic() + SCAN_FIRST_SEC, lms_state.library_scanned()

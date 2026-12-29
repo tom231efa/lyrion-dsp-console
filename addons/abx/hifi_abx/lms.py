@@ -2,6 +2,7 @@
 
 import http.client
 import json
+import time
 
 from . import config
 
@@ -13,6 +14,7 @@ class LmsError(Exception):
 class Lms:
     def __init__(self, host: str = config.LMS_HOST, port: int = config.LMS_PORT, timeout: float = 6.0) -> None:
         self.host, self.port, self.timeout = host, port, timeout
+        self._folders, self._folders_until = [], 0.0
 
     def call(self, player: str, *cmd) -> dict:
         body = json.dumps({"id": 1, "method": "slim.request", "params": [player, list(cmd)]}).encode()
@@ -55,6 +57,17 @@ class Lms:
     def language(self) -> str:
         """The language LMS is set to, such as "EN" or "ZH_CN"."""
         return str(self.call("", "pref", "language", "?").get("_p2") or "")
+
+    def music_folders(self) -> list[str]:
+        """The folders that LMS looks for music in. It is asked for them once in a while."""
+        if config.MUSIC_ROOT:
+            return [config.MUSIC_ROOT]
+        if time.monotonic() >= self._folders_until:
+            dirs, ignored = (self.call("", "pref", name, "?").get("_p2") for name in ("mediadirs", "ignoreInAudioScan"))
+            ignored = ignored if isinstance(ignored, list) else []
+            self._folders = [d for d in dirs if isinstance(d, str) and d.startswith("/") and d not in ignored] if isinstance(dirs, list) else []
+            self._folders_until = time.monotonic() + config.LMS_KEEP_SEC
+        return self._folders
 
     def queue(self, player: str) -> list[str]:
         """URLs in the play queue. LMS leaves out tracks missing from its library, so positions may be off."""

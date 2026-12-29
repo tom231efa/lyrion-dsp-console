@@ -1,26 +1,16 @@
 #!/bin/bash
 # Installs the blind listening test add-on next to an existing Hi-Fi DSP server. Safe to run again to update.
-# It adds files of its own and one include line to the nginx site; nothing of the DSP console is changed.
+# It adds files of its own; the DSP console and the sites of nginx are not changed.
 #
-# usage: ./install.sh [--site /etc/nginx/sites-enabled/FILE] [--no-nginx]
+# usage: ./install.sh
 set -euo pipefail
 
 APP=/opt/hifi-abx
 UNITS=/etc/systemd/system
 SNIPPET=/etc/nginx/snippets/hifi-abx.conf
-INCLUDE='    include snippets/hifi-abx*.conf;'
-BACKUPS=/var/backups/hifi-abx
-MUSIC=/music
-SITE=""
-NGINX=1
-
-while [ $# -gt 0 ]; do
-    case "$1" in
-        --site) SITE="${2:?--site needs a file}"; shift 2 ;;
-        --no-nginx) NGINX=0; shift ;;
-        *) echo "unknown option: $1" >&2; exit 2 ;;
-    esac
-done
+INCLUDE='include snippets/hifi-abx*.conf;'
+MARK='# Blind listening test add-on. Without the service only this path answers 502.'  # first line of the snippet, also in uninstall.sh
+[ $# = 0 ] || { echo "usage: $0" >&2; exit 2; }
 
 PACKAGE="$UNITS/hifi-abx.service.d/package.conf"
 RUN_FOLDER=/etc/tmpfiles.d/hifi-abx.conf
@@ -39,7 +29,12 @@ for pid in $(pgrep -f '/app/web/dsp_panel\.py' || true); do
 done
 run=${dsp[HIFI_DSP_RUN]:-}
 unset 'dsp[HIFI_DSP_RUN]'
-if [ -n "$run" ]; then dsp[HIFI_ABX_PLAYER_CAPS]="$run/player_caps.json"; fi
+port=9000
+if [ -n "$run" ]; then
+    port=$(python3 -I -c 'import json, sys; print(int(json.load(open(sys.argv[1]))["http_port"]))' "$run/server.json" 2>/dev/null || echo 9000)
+    dsp[HIFI_ABX_LMS_PORT]=$port
+    dsp[HIFI_ABX_PLAYER_CAPS]="$run/player_caps.json"
+fi
 for name in "${!dsp[@]}"; do
     case "${dsp[$name]}" in *[\"\\]*|*[[:cntrl:]]*) die "cannot use this folder, as its name has a quote or a backslash: ${dsp[$name]}" ;; esac
     export "$name=${dsp[$name]}"
@@ -49,18 +44,14 @@ done
 [ "$(id -u)" = 0 ] || die "run as root"
 for tool in systemctl pgrep python3 ffmpeg flac curl useradd; do command -v "$tool" >/dev/null || die "missing command: $tool"; done
 python3 -c 'import sys, numpy; sys.exit(sys.version_info < (3, 12))' || die "needs Python 3.12 or later with numpy"
-(cd "$here" && python3 -B -c 'import sys; from hifi_abx import config; sys.exit(config.pipeline_entry() is None)') || die "DSP Console was not found; if it is installed as an LMS plug-in, LMS has to be running"
+(cd "$here" && python3 -B -c 'import sys; from hifi_abx import config; sys.exit(config.pipeline_entry() is None)') || die "DSP Console was not found; if it is installed as an LMS plug-in, LMS has to be running, and not in a container"
+folders=$(cd "$here" && python3 -B -c 'from hifi_abx.lms import Lms; print(*Lms().music_folders(), sep="\n")' 2>/dev/null) || die "Lyrion Music Server does not answer on port $port; it has to be running, without a password"
 if ! systemctl is-active --quiet hifi-abx.socket && [ -n "$(ss -ltnH 'sport = :8091')" ]; then die "port 8091 is taken"; fi
-if [ "$NGINX" = 1 ]; then
-    command -v nginx >/dev/null || die "nginx not found; use --no-nginx to skip it"
-    if [ -z "$SITE" ]; then
-        mapfile -t found < <(grep -lE '^[[:space:]]*location[[:space:]]+/dsp/' /etc/nginx/sites-enabled/* 2>/dev/null || true)
-        [ "${#found[@]}" = 1 ] || die "cannot tell which nginx site serves /dsp/; pass it with --site"
-        SITE="${found[0]}"
-    fi
-    SITE=$(readlink -f "$SITE")
-    grep -qE '^[[:space:]]*location[[:space:]]+/dsp/' "$SITE" || die "$SITE has no 'location /dsp/'"
+nginx=0
+if command -v nginx >/dev/null; then
+    nginx=1
     nginx -t 2>/dev/null || die "the current nginx configuration does not pass 'nginx -t'; fix that first"
+    ! [ -e "$SNIPPET" ] || [ "$(head -n 1 -- "$SNIPPET")" = "$MARK" ] || die "$SNIPPET is not from this add-on"
 fi
 
 # ---- program ----
@@ -72,10 +63,24 @@ done
 chmod 0755 "$APP/uninstall.sh"
 install -m 0644 "$here/deploy/hifi-abx.service" "$here/deploy/hifi-abx.socket" "$UNITS/"
 
-# The library may be readable by one group only; the unit then joins it, with everything still mounted read-only.
-if [ -d "$MUSIC" ] && [ "$(( 0$(stat -c %a "$MUSIC") & 5 ))" != 5 ]; then
+# Music that only a group may read: the unit joins that group, with everything still mounted read-only.
+[ -n "$folders" ] || echo "note: Lyrion Music Server has no music folder yet; run this again once it has one"
+groups=$(while IFS= read -r dir; do
+    dir=$(realpath -m -- "${dir:-/}")
+    need=5
+    while [ -d "$dir" ]; do
+        mode=$(( 0$(stat -c %a "$dir") ))
+        if [ $(( mode & need )) != "$need" ] && [ $(( mode >> 3 & need )) = "$need" ]; then stat -c %g "$dir"; fi
+        [ "$dir" != / ] || break
+        dir=$(dirname "$dir")
+        need=1
+    done
+done <<< "$folders" | sed '/^0$/d' | sort -u | paste -sd ' ')  # never the group of root
+if [ -n "$groups" ]; then
     install -d "$UNITS/hifi-abx.service.d"
-    printf '[Service]\nSupplementaryGroups=%s\n' "$(stat -c %G "$MUSIC")" > "$UNITS/hifi-abx.service.d/music.conf"
+    printf '[Service]\nSupplementaryGroups=%s\n' "$groups" > "$UNITS/hifi-abx.service.d/music.conf"
+else
+    rm -f -- "$UNITS/hifi-abx.service.d/music.conf"
 fi
 
 if [ -n "$run" ]; then
@@ -95,23 +100,17 @@ systemctl restart hifi-abx.socket
 curl -fsS --max-time 20 http://127.0.0.1:8091/api/state >/dev/null || die "the service does not answer; see: journalctl -u hifi-abx"
 
 # ---- web address ----
-if [ "$NGINX" = 1 ]; then
-    install -d -m 0700 "$BACKUPS"
-    backup="$BACKUPS/$(basename "$SITE").$(date +%Y%m%d%H%M%S)"
-    cp -p "$SITE" "$backup"
-    had_snippet=0; [ -f "$SNIPPET" ] && { had_snippet=1; cp -p "$SNIPPET" "$backup.snippet"; }
-    install -D -m 0644 "$here/deploy/nginx.conf" "$SNIPPET"
-    if ! grep -qF 'snippets/hifi-abx*.conf' "$SITE"; then
-        line=$(grep -nE '^[[:space:]]*location[[:space:]]+/dsp/' "$SITE" | head -n1 | cut -d: -f1)
-        sed -i "${line}i\\
-$INCLUDE\\
-" "$SITE"
-    fi
-    if ! nginx -t 2>/dev/null; then
-        cp -p "$backup" "$SITE"
-        if [ "$had_snippet" = 1 ]; then cp -p "$backup.snippet" "$SNIPPET"; else rm -f "$SNIPPET"; fi
-        die "nginx rejected the new address and was put back as it was; the service itself runs on 127.0.0.1:8091"
-    fi
-    systemctl reload nginx
+echo "done: the page is at http://127.0.0.1:8091/ on this machine"
+[ "$nginx" = 1 ] || exit 0
+before=$(cat "$SNIPPET" 2>/dev/null || true)
+install -D -m 0644 "$here/deploy/nginx.conf" "$SNIPPET"
+if ! nginx -t 2>/dev/null; then
+    if [ -n "$before" ]; then printf '%s\n' "$before" > "$SNIPPET"; else rm -f -- "$SNIPPET"; fi
+    die "nginx rejects $here/deploy/nginx.conf, so nothing was changed there"
 fi
-echo "done: open /abx/ on the DSP console's address"
+systemctl reload nginx
+if nginx -T 2>/dev/null | grep -E '^[^#]*include[[:space:]]+snippets/hifi-abx' >/dev/null; then
+    echo "and at /abx/ of the nginx site that has the line '$INCLUDE'"
+else
+    echo "To have it at /abx/ of an nginx site, put the line '$INCLUDE' into its server block and reload nginx."
+fi

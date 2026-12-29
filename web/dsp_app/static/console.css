@@ -215,6 +215,9 @@ main {
 .devices .btn { margin-right: -10px; }
 .device-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-weight: 500; }
 .device-meta { margin-top: 2px; font-size: 12px; color: var(--faint); overflow-wrap: anywhere; }
+.about { margin: 28px 0 0; font-size: 12px; color: var(--faint); }
+.about a { color: inherit; }
+.about a:hover { color: var(--text); }
 .empty-box { padding: 24px 0; border-top: 1px solid var(--border); color: var(--muted); font-size: 13px; }
 
 /* ---------- Recovery ---------- */

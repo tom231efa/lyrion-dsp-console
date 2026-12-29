@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.1
+
+- The package holds the notices of all software in it, and every release comes with the source of the GPL and LGPL programs.
+- The console links to its source code.
+- The optional blind listening test can be installed on any server that runs Lyrion Music Server directly, and finds the music folders by itself.
+
 ## 1.3.0
 
 First public release.

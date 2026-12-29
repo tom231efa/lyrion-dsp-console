@@ -24,7 +24,7 @@ def loads_strict_unique_json(text: str):
 
 
 def load_effects_catalog() -> list[dict]:
-    """Load effects.json and transparently merge any missing built-in effects (e.g. legacy v4 catalog, M6)."""
+    """Load effects.json and transparently merge any missing built-in effects (such as those a catalogue of version 4 lacks)."""
     if not os.path.exists(constants.EFFECTS_PATH):
         return constants.FALLBACK_EFFECTS
     try:
@@ -124,7 +124,6 @@ def load_profiles_data() -> dict:
 
 
 def resolve_preset_for_client(client_id: str, explicit_preset: str, data: dict) -> tuple[str, dict]:
-    alias = {"wiim": "pcm_192k", "wiim_192k": "pcm_192k", "thinclient": "pcm_768k", "dac_768k": "pcm_768k"}
     presets = data.get("presets") or data.get("profiles") or {}
     if client_id and isinstance(presets, dict):
         target_norm = norm_client_id(client_id)
@@ -142,18 +141,12 @@ def resolve_preset_for_client(client_id: str, explicit_preset: str, data: dict) 
             if len(matched_pids) == 1:
                 pid = matched_pids[0]
                 return pid, normalize_preset(presets[pid])
-    if explicit_preset and isinstance(presets, dict):
-        if explicit_preset in presets:
-            return explicit_preset, normalize_preset(presets[explicit_preset])
-        mapped = alias.get(explicit_preset, explicit_preset)
-        if mapped in presets:
-            return mapped, normalize_preset(presets[mapped])
+    if explicit_preset and isinstance(presets, dict) and explicit_preset in presets:
+        return explicit_preset, normalize_preset(presets[explicit_preset])
     def_id = data.get("default_preset", "")
     if isinstance(presets, dict) and def_id in presets:
         return def_id, normalize_preset(presets[def_id])
-    fb_id = alias.get(explicit_preset, explicit_preset) if explicit_preset else "pcm_192k"
-    if fb_id not in constants.FALLBACK_PRESETS:
-        fb_id = "pcm_192k"
+    fb_id = explicit_preset if explicit_preset in constants.FALLBACK_PRESETS else "pcm_192k"
     return fb_id, normalize_preset(constants.FALLBACK_PRESETS[fb_id])
 
 

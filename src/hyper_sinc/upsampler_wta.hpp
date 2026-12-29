@@ -298,7 +298,7 @@ public:
         const size_t total_doubles = spectra.doubles();
         const size_t expected_file_bytes = sizeof(CacheHeader) + total_doubles * sizeof(double);
 
-        // Zero-copy mmap cache hit with strict 128-bit payload + header integrity verification (H4)
+        // Zero-copy mmap cache hit with strict 128-bit payload + header integrity verification
         std::string cpath = cache_path(cfg, win_id, fir_voicing_id);
         if (!cfg.cache_dir.empty()) {
             int fd = ::open(cpath.c_str(), O_RDONLY);

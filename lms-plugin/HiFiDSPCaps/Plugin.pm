@@ -602,7 +602,7 @@ sub _exportCaps {
         @members = ($id) unless @members;
 
         my @fmts = $client->formats();
-        # L5: Single snapshot per client feeds both vol_*.txt (written only on change) and player_caps.json
+        # Single snapshot per client feeds both vol_*.txt (written only on change) and player_caps.json
         my $vol = _extractClientVolume($client);
         my $curve = _volumeCurveForModel($client->model());
         _writeClientVolumeIfChanged($dir, $id, $vol, $curve);

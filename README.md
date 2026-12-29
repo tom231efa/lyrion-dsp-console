@@ -85,10 +85,10 @@ SHA-256 in `packaging/`.
 ```sh
 packaging/build.sh                                   # the programs and the Python runtime, into packaging/out/app
 packaging/check.sh                                   # what they ask of a system, and a run in a bare Debian 10
-packaging/package.py https://example.org/download/   # the archive, repo.xml and icon.png, into packaging/out
+packaging/package.py https://example.org/download/   # the archive, repo.xml, icon.png and the sources, into packaging/out
 ```
 
-These three files belong at the address given; that of `repo.xml` is the one to enter in Lyrion.
+These four files belong at the address given; that of `repo.xml` is the one to enter in Lyrion.
 
 The tests run with `python3 -m unittest discover -s tests`. They need aiohttp, numpy, FFmpeg, `flac`, Node.js and Perl, plus the built programs in `HYPER_SINC`,
 `DSD_PLUS` and `SOX_DSD`; without them, tests are skipped or fail.
@@ -100,5 +100,7 @@ Copyright © 2026 tom231efa. DSP Console is free software under the [GNU Affero 
 The tables made from acoustic measurements keep their own licences and are listed with their sources in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). So do the programs and libraries that come with the package, among them FFTW, SoX, FFmpeg and
 Python: `packaging/sources.tsv` names the version, licence and source of each, and their texts are in `app/licenses` of the package.
+Every [release](https://github.com/tom231efa/lyrion-dsp-console/releases) has the source of the GPL and LGPL programs beside the package, in the file
+that ends in `-sources.tar`. After unpacking it, `packaging/build.sh` builds them from there.
 
 Product names belong to their owners and only say which equipment a model was made after. This project has no connection to any of them.

@@ -1,6 +1,6 @@
 # Static libraries for the engine, FFmpeg, SoX and libmysofa, from the sources in the cache into /cache/deps.
 set -euo pipefail
-key=$(cat /packaging/sources.tsv /packaging/steps/{deps.sh,sox_notices.py} <(echo "$IMAGE") | sha256sum)
+key=$(cat /packaging/sources.tsv /packaging/steps/{deps.sh,notices.py} /packaging/notices/*/* <(echo "$IMAGE") | sha256sum)
 [ "$(cat /cache/deps/key 2>/dev/null)" = "$key" ] && { echo "libraries and FFmpeg: from the cache"; exit; }
 rm -rf /cache/deps
 P=/tmp/prefix
@@ -74,22 +74,25 @@ cmake_lib() { # <directory> <options...>   for the baseline x86-64: these librar
      LDFLAGS="-L$PWD/static -pie -Wl,-z,relro,-z,now,-z,x86-64-v3"
  for folder in libgsm lpc10; do quiet make -j "$JOBS" -C "$folder"; done
  quiet make -j "$JOBS" -C src sox
- cp src/sox $P/bin/sox-dsd
- python3.13 -I -B /packaging/steps/sox_notices.py src > NOTICES)
+ cp src/sox $P/bin/sox-dsd)
 
 mkdir -p $P/licenses/gcc-runtime
 cp /usr/share/licenses/gcc/COPYING3 /usr/share/licenses/gcc/COPYING.RUNTIME $P/licenses/gcc-runtime/
 rpm -q --qf '%{VERSION}-%{RELEASE}\n' gcc-toolset-14-gcc > $P/licenses/gcc-runtime/version
 texts() { mkdir -p "$P/licenses/$1"; (cd "/tmp/$1"; cp "${@:2}" "$P/licenses/$1/"); }
 texts fftw COPYING COPYRIGHT
-texts libsndfile COPYING AUTHORS
+texts libsndfile COPYING AUTHORS src/GSM610/COPYRIGHT
 texts libsndfile-patches copyright
 texts soxr LICENCE COPYING.LGPL AUTHORS
 texts lame COPYING LICENSE
-texts sox LICENSE.GPL LICENSE.LGPL AUTHORS NOTICES
+texts sox LICENSE.GPL LICENSE.LGPL AUTHORS ../libsndfile/src/GSM610/COPYRIGHT  # which its copy of libgsm refers to, but lacks
 texts zlib LICENSE
 texts libmysofa LICENSE
 texts ffmpeg LICENSE.md COPYING.LGPLv2.1 CREDITS
+for name in fftw libsndfile soxr lame sox libmysofa ffmpeg; do
+    python3.13 -I -B /packaging/steps/notices.py "/tmp/$name" > "$P/licenses/$name/NOTICES"
+done
+cp /packaging/notices/ffmpeg/* $P/licenses/ffmpeg/  # FFmpeg names these works and their licence, but does not bring its text
 
 rm -rf $P/share $P/bin/nasm $P/bin/ndisasm
 cp -r $P /cache/deps

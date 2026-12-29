@@ -1,6 +1,6 @@
 # Third-party notices
 
-The DSP engine embeds tables derived from the works below. Each keeps its own licence; the full texts are in `LICENSES/`.
+The DSP engine embeds tables and figures derived from the works below. Each keeps its own licence; the full texts are in `LICENSES/`.
 
 ## SADIE II database, subject D1 (Neumann KU 100)
 
@@ -51,6 +51,22 @@ The DSP engine embeds tables derived from the works below. Each keeps its own li
 - Changes: the magnitudes of the close microphone recordings of seven machines with an external horn (median) and of an HMV
   model 163 were smoothed and fitted with a few minimum-phase filter sections. The lowest octaves and the split between
   sound box and horn are this project's own. No impulse responses or recordings are included.
+
+## Impulse responses of the WDR broadcast studios
+
+- Files: `src/hyper_sinc/room_model.hpp`
+- Source: Philipp Stade, Benjamin Bernschütz, Maximilian Rühl, "A Spatial Audio Impulse Response Compilation Captured at the
+  WDR Broadcast Studios" (2012), <https://doi.org/10.5281/zenodo.3930833>
+- Licence: Creative Commons Attribution 4.0 International (`LICENSES/CC-BY-4.0.txt`)
+- Changes: the reverberation times of the four built-in rooms were fitted per octave, the absorption of the air was taken out,
+  and the results were normalised to the middle octaves. No impulse responses are included.
+
+## Statistics of record noise
+
+- Files: `src/hyper_sinc/shellac_groove.hpp`
+- Source: Eloi Moliner, Vesa Välimäki, Gramophone Record Noise Dataset, published with "A Two-Stage U-Net for High-Fidelity
+  Denoising of Historical Recordings", ICASSP 2022
+- Only the rate, level and duration of clicks were measured on 90 excerpts. No recordings are included.
 
 ## AutoEq parametric presets (Sennheiser HD 820, HD 800 S, IE 900)
 

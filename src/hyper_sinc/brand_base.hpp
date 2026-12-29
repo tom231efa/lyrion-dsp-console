@@ -214,7 +214,7 @@ inline double biquad_pole_radius(const BQ& f) noexcept {
     return static_cast<double>(0.5L * std::max(std::abs(-f.a1 + sd), std::abs(-f.a1 - sd)));
 }
 
-// Extended-precision (80-bit long double) biquad helper for rigorous rounding-safe L1 upper bounds (H5)
+// Extended-precision (80-bit long double) biquad helper for rigorous rounding-safe L1 upper bounds
 struct BQLd {
     long double b0 = 1.0L, b1 = 0.0L, b2 = 0.0L;
     long double a1 = 0.0L, a2 = 0.0L;

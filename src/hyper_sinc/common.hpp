@@ -101,7 +101,7 @@ static inline double wta_transient_window(double u, bool use_p20) noexcept {
 }
 
 // ============================================================
-// Problem 2: Provably Stable KKT-Optimal Zero-NFM FIR Noise Shapers
+// Provably Stable KKT-Optimal Zero-NFM FIR Noise Shapers
 // Topology:
 //   u[n] = x[n] * 2^23 + sum_{i=0}^{K-1} c[i] * e[n-1-i]
 //   q[n] = round(u[n] + d_tpdf[n])

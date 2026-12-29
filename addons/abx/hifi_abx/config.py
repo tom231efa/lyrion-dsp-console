@@ -14,7 +14,8 @@ PROFILES_FILE = DSP_ROOT / "configs" / "profiles.json"
 EFFECTS_FILE = DSP_ROOT / "configs" / "effects.json"
 PLAYER_CAPS_FILE = _path("HIFI_ABX_PLAYER_CAPS", "/mnt/hifi-dsp/player_caps.json")
 LUFS_DB_FILE = _path("HIFI_DSP_CACHE", "/var/cache/hyper-sinc") / "lufs_cache.sqlite"
-MUSIC_ROOT = _path("HIFI_ABX_MUSIC", "/music")
+# Set, it stands in for the music folders of LMS.
+MUSIC_ROOT = os.environ.get("HIFI_ABX_MUSIC") or ""
 LMS_PIPELINE = Path("/usr/share/squeezeboxserver/Bin/x86_64-linux/hifi-pipeline")
 if os.environ.get("HIFI_DSP_SCRIPTS"):
     LMS_PIPELINE = Path(os.environ["HIFI_DSP_SCRIPTS"]) / "hifi-pipeline.py"
@@ -40,6 +41,9 @@ LMS_PORT = int(os.environ.get("HIFI_ABX_LMS_PORT") or 9000)
 LISTEN_HOST = "127.0.0.1"
 LISTEN_PORT = int(os.environ.get("HIFI_ABX_PORT") or 8091)
 
+# Where the console is, and on which port when this page is opened without nginx. A plug-in has it among the pages of LMS.
+CONSOLE, CONSOLE_PORT = ("/plugins/HiFiDSPCaps/panel/", LMS_PORT) if os.environ.get("HIFI_DSP_SCRIPTS") else ("/dsp/", 80)
+
 # Under 30 seconds: from there on Last.fm would count a looping clip as a play.
 CLIP_SECONDS = (10, 15, 20, 25)
 TRIAL_COUNTS = (10, 16, 20)
@@ -55,5 +59,5 @@ RENDER_TIMEOUT_SEC = 300.0
 # A session nobody touches for this long is closed, and an unused service then exits; its socket wakes it again.
 SESSION_IDLE_SEC = float(os.environ.get("HIFI_ABX_SESSION_IDLE") or 600)
 SERVICE_IDLE_SEC = float(os.environ.get("HIFI_ABX_SERVICE_IDLE") or 900)
-# How long the language of LMS is taken as known, so that polling does not ask for it every time.
-LANGUAGE_KEEP_SEC = 30.0
+# How long the language and the music folders of LMS are taken as known, so that polling does not ask for them every time.
+LMS_KEEP_SEC = 30.0

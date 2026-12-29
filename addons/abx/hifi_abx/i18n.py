@@ -66,6 +66,7 @@ def page(source: str, lang: str) -> str:
     out = _SLOT.sub(lambda m: html.escape(texts.get(m[1], m[1])), source)
     # Inside a script element only "<" could end the data early.
     out = out.replace("@TEXTS@", json.dumps(texts, ensure_ascii=False).replace("<", "\\u003c"))
+    out = out.replace("@CONSOLE@", config.CONSOLE).replace("@PORT@", str(config.CONSOLE_PORT))
     return out.replace("@LANG@", HTML_LANG.get(lang, "en"))
 
 
@@ -85,5 +86,5 @@ class Language:
                     self._last = "zh_CN" if self.lms.language() == "ZH_CN" else "en"
                 except LmsError:
                     pass
-                self._until = time.monotonic() + config.LANGUAGE_KEEP_SEC
+                self._until = time.monotonic() + config.LMS_KEEP_SEC
             return self._last

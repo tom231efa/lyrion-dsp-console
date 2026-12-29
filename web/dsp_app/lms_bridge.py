@@ -154,7 +154,7 @@ def generate_lms_custom_convert(cfg: dict) -> tuple[str, bool]:
     content, changed = planned_lms_custom_convert(cfg)
     if changed:
         # Strict WAL marker BEFORE writing custom-convert.conf: if marker write fails,
-        # abort before modifying custom-convert.conf so restart state is never lost on crash (M2).
+        # abort before modifying custom-convert.conf so restart state is never lost on crash.
         storage.set_lms_restart_pending(True, strict=True)
         storage.atomic_write_bytes(constants.LMS_CUSTOM_CONVERT, content.encode("utf-8"), mode=0o644)
     return content, changed

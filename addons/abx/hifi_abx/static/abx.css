@@ -17,16 +17,18 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body {
-  margin: 0; background: var(--ground); color: var(--text);
+  display: flex; flex-direction: column; min-height: 100dvh; margin: 0; background: var(--ground); color: var(--text);
   font: 14px/1.6 ui-sans-serif, system-ui, "PingFang SC", "MiSans", "Noto Sans SC", "Microsoft YaHei", sans-serif;
 }
-main { max-width: 520px; margin: 0 auto; padding: 28px 20px 48px; }
+main { width: 100%; max-width: 520px; margin: 0 auto; padding: 28px 20px 48px; }
 header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
 h1 { font-size: 15px; font-weight: 600; margin: 0; }
 h2 { font-size: 20px; font-weight: 600; margin: 0; font-variant-numeric: tabular-nums; }
 a { color: var(--faint); text-decoration: none; font-size: 13px; }
 a:hover { color: var(--text); }
 p { margin: 0; text-wrap: pretty; }
+footer { margin-top: auto; padding: 0 20px 20px; color: var(--faint); font-size: 12px; text-align: center; }
+footer a { color: inherit; font-size: inherit; }
 .lead { color: var(--muted); }
 .hint { color: var(--faint); font-size: 13px; }
 .stop { color: var(--warn); }

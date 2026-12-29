@@ -1,7 +1,8 @@
 package Plugins::HiFiDSPCaps::Host;
 
 # Where the programs and files of this installation are. The published package brings its programs along in app/ and
-# keeps its files in the folders of LMS. Without app/, the programs and files are those of an installation in /opt.
+# keeps its files in the folders of LMS. Without app/, the programs and files are those of an
+# installation in /opt, which is meant for development.
 
 use strict;
 use warnings;

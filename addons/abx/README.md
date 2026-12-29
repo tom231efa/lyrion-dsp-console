@@ -14,18 +14,30 @@ within half a minute, a reload at once.
 
 ## Installation, update and removal
 
-Run as root on the server that has the DSP console, while Lyrion Music Server is running. Running the installer again updates the add-on:
+Run as root on the server that has the DSP console, while Lyrion Music Server is running. The server has to run directly on a system with
+systemd, not in a container, and must not ask for a password. Running the installer again updates the add-on:
 
 ```
 ./install.sh
 /opt/hifi-abx/uninstall.sh
 ```
 
-The installer first checks what it needs (Python 3.12 or later, numpy, ffmpeg, flac). It then backs up the nginx site and adds one
-`include` line to it; if `nginx -t` rejects the result, the site is put back as it was. With `--no-nginx` it leaves nginx alone, and the
-service is available on port 8091 of the server only.
+The installer first checks what it needs (Python 3.12 or later, numpy, ffmpeg, flac).
 
-To open the page, add `/abx/` to the address of the console.
+The page is then available at `http://127.0.0.1:8091/` on the server itself. To open it from other devices, nginx has to stand in front of
+Lyrion Music Server. Put this line into the `server` block of that site, on a line of its own, and reload nginx:
+
+```
+include snippets/hifi-abx*.conf;
+```
+
+The page is now at `/abx/` on the address of the site, for example `https://music.example/abx/`. The installer never changes a site; it only
+keeps the file that this line refers to. After the add-on has been removed, the line has no effect.
+
+Access restrictions that are set only for the location of Lyrion Music Server do not cover `/abx/`. Those of the whole `server` block do.
+
+Music is read from the folders that Lyrion Music Server scans for audio. If only a group may read a folder, the installer grants the add-on
+read access through that group; run it again after such a folder has been added.
 
 ## Requirements
 

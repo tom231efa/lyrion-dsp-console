@@ -22,6 +22,7 @@
  "The output sample rates differ, so the result is for reference only.": "两套方案的输出采样率不同，结果仅供参考。",
  "End test": "结束测试",
  "New test": "重新测试",
+ "Source code": "源代码",
 
  "The test service is not responding. Please try again later.": "盲听服务无响应，请稍后重试。",
  "{name} ({reason})": "{name}（{reason}）",

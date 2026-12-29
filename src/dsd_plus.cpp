@@ -506,7 +506,7 @@ I digits(string_view s) {
 }
 
 // Supports plain seconds ("83.45") and LMS MM:SS.fff / HH:MM:SS.fff ("1:23.45");
-// overflow-safe using checked saturation before any multiplication/addition (M1).
+// overflow-safe using checked saturation before any multiplication/addition.
 I parse_time_frames(string_view s, I rate, I limit) {
     vector<string_view> parts;
     while (true) {

@@ -68,7 +68,7 @@ def compute_track_gain(
     prevent_clipping: bool,
     track_mode: str,
 ) -> tuple[float, bool, str, bool]:
-    """Compute exact target track/album gain per Spec §6.3.
+    """Compute exact target track/album gain.
     Returns (track_gain_db, clip_capped, mode_tag, measurement_valid).
     """
     if track_mode not in ("track", "album"):

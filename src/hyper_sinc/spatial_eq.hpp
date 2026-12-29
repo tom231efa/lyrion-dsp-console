@@ -109,7 +109,7 @@ struct RmeLoudness {
     long last_mtime_nsec = 0;
     off_t last_size = -1;
 
-    // Single race-free atomic target weight published by watcher thread and read by audio thread (M3)
+    // Single race-free atomic target weight published by watcher thread and read by audio thread
     std::atomic<double> atomic_target_w{0.0};
     std::mutex watch_mtx;
     std::condition_variable watch_cv;
@@ -239,7 +239,7 @@ struct RmeLoudness {
         const double cur_w = atomic_target_w.load(std::memory_order_relaxed);
         w = cur_w;
 
-        // H3: If manual (no live volume file) and fixed weight w == 0, bypass completely with 0 dB reserve!
+        // If manual (no live volume file) and fixed weight w == 0, bypass completely with 0 dB reserve!
         if ((bass_max_db <= 1e-9 && treble_max_db <= 1e-9) ||
             (volume_file.empty() && cur_w <= 1e-12)) {
             enabled = false;

@@ -71,10 +71,10 @@
 ```sh
 packaging/build.sh                                   # 构建可执行程序与 Python 运行时，输出至 packaging/out/app
 packaging/check.sh                                   # 检查对系统的依赖要求，并在纯净 Debian 10 中试运行
-packaging/package.py https://example.org/download/   # 生成压缩包、repo.xml 与 icon.png，输出至 packaging/out
+packaging/package.py https://example.org/download/   # 生成压缩包、repo.xml、icon.png 与源码归档，输出至 packaging/out
 ```
 
-这三个文件须一并放到所给的地址下；在 Lyrion 中填写的是其中 `repo.xml` 的地址。
+这四个文件须一并放到所给的地址下；在 Lyrion 中填写的是其中 `repo.xml` 的地址。
 
 测试通过 `python3 -m unittest discover -s tests` 运行，需要 aiohttp、numpy、FFmpeg、`flac`、Node.js、Perl，以及由 `HYPER_SINC`、`DSD_PLUS` 与 `SOX_DSD` 指定的可执行程序；若缺少这些依赖，测试会被跳过或失败。
 
@@ -82,6 +82,6 @@ packaging/package.py https://example.org/download/   # 生成压缩包、repo.xm
 
 版权所有 © 2026 tom231efa。DSP 控制台是自由软件，依 [GNU Affero 通用公共许可证第 3 版](LICENSE)发布。
 
-由声学测量数据整理而成的数据表沿用各自的许可证，其来源均列于 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。随包附带的程序与库（包括 FFTW、SoX、FFmpeg 与 Python）同样沿用各自的许可证：版本、许可证与源码地址见 `packaging/sources.tsv`，许可证全文位于插件包的 `app/licenses` 目录中。
+由声学测量数据整理而成的数据表沿用各自的许可证，其来源均列于 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。随包附带的程序与库（包括 FFTW、SoX、FFmpeg 与 Python）同样沿用各自的许可证：版本、许可证与源码地址见 `packaging/sources.tsv`，许可证全文位于插件包的 `app/licenses` 目录中。每个[发布版本](https://github.com/tom231efa/lyrion-dsp-console/releases)均附带以 `-sources.tar` 结尾的文件，其中包含随包 GPL 与 LGPL 程序的源码；解压后运行 `packaging/build.sh` 即可由此构建。
 
 文中提及的产品名称均归各自所有者所有，仅用于说明对应模拟所参照的器材。本项目与上述任何一方均无关联。

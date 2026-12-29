@@ -3,8 +3,8 @@ PLUGIN_HIFIDSPCAPS
 	ZH_CN	DSP 控制台
 
 PLUGIN_HIFIDSPCAPS_DESC
-	EN	Upsampling, room and headphone correction, and models of classic equipment, chosen per player, with gapless playback. Requires Linux on an AMD or Intel processor with AVX2 and FMA.
-	ZH_CN	可为每台播放器分别设置升频、房间与耳机校正及经典器材模拟，曲目无缝衔接。需要 Linux 系统，以及支持 AVX2 与 FMA 的 AMD 或 Intel 处理器。
+	EN	Upsampling, room and headphone correction, and models of classic equipment, chosen per player, with gapless playback. Requires Linux on an AMD or Intel processor that supports x86-64-v3 (AVX2, FMA).
+	ZH_CN	可为每台播放器分别设置升频、房间与耳机校正及经典器材模拟，曲目无缝衔接。需要 Linux 系统，以及支持 x86-64-v3 指令集（AVX2、FMA 等）的 AMD 或 Intel 处理器。
 
 PLUGIN_HIFIDSPCAPS_DSD_HOME
 	EN	DSD albums
@@ -43,8 +43,8 @@ PLUGIN_HIFIDSPCAPS_OUTSIDE
 	ZH_CN	控制台仅限本地网络访问。如需远程访问，请在服务器安全设置中启用密码。
 
 PLUGIN_HIFIDSPCAPS_NEEDS_X86
-	EN	Inactive: this plugin requires Linux on an AMD or Intel processor with AVX2 and FMA. In a virtual machine, set the processor type to "host".
-	ZH_CN	未启用：需要 Linux 系统，以及支持 AVX2 与 FMA 的 AMD 或 Intel 处理器。虚拟机请将处理器类型设为“host”。
+	EN	Inactive: this plugin requires Linux on an AMD or Intel processor that supports x86-64-v3 (AVX2, FMA). In a virtual machine, set the processor type to "host".
+	ZH_CN	未启用：需要 Linux 系统，以及支持 x86-64-v3 指令集（AVX2、FMA 等）的 AMD 或 Intel 处理器。虚拟机请将处理器类型设为“host”。
 
 PLUGIN_HIFIDSPCAPS_TOO_SLOW
 	EN	Inactive: this computer is too slow. Processing must run at %s× playback speed or faster; it reaches %s× here. The speed is measured again at each server start.

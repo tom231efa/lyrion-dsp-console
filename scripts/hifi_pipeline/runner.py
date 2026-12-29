@@ -184,7 +184,7 @@ def main(entry_script: str | None = None) -> int:
             src_channels = _probe_src_channels(file_path)
         plan = settings.plan(fx, raw_rate, detected_fmt, is_dst_compressed, src_channels, in_fmt)
 
-        # P1-A: Pure-headroom FLAC (abs(headroom_db) > 1e-6) must NOT bypass hyper-sinc
+        # Pure-headroom FLAC (abs(headroom_db) > 1e-6) must NOT bypass hyper-sinc
         plain_flac = not plan.is_dsd_input and not plan.has_effective_pcm_fx and not plan.has_headroom and out_fmt == "flc"
         prev = parse_neighbour(args.prev_track)
         if plain_flac and not prev:
