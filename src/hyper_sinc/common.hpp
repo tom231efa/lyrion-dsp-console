@@ -30,6 +30,7 @@
 #include <optional>
 #include <random>
 #include <regex>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -71,6 +72,30 @@ inline double bessel_i0(double x) {
         if (term <= sum * 1e-17) break;
     }
     return sum;
+}
+
+// bessel_i0() of each, to the last bit, for less time: the terms behind its last one are too small to change a sum.
+inline void bessel_i0_of(const double* x, double* sum, size_t n) {
+    constexpr size_t kLanes = 8;
+    for (size_t at = 0; at < n; at += kLanes) {
+        double half_x2[kLanes]{}, term[kLanes], total[kLanes];
+        for (size_t j = 0; j < std::min(kLanes, n - at); ++j) { const double half_x = 0.5 * x[at + j]; half_x2[j] = half_x * half_x; }
+        std::fill_n(term, kLanes, 1.0);
+        std::fill_n(total, kLanes, 1.0);
+        bool more = true;
+        for (int k = 1; k < 200 && more; ++k) {
+            const double kk = static_cast<double>(k) * static_cast<double>(k);
+            int left = 0;
+            #pragma omp simd reduction(+:left)
+            for (size_t j = 0; j < kLanes; ++j) {
+                term[j] *= half_x2[j] / kk;
+                total[j] += term[j];
+                left += term[j] > total[j] * 1e-17;
+            }
+            more = left > 0;
+        }
+        std::copy_n(total, std::min(kLanes, n - at), sum + at);
+    }
 }
 
 static inline double sinc_norm(double x) {

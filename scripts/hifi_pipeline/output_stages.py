@@ -5,9 +5,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 import math
 import os
-import shutil
 import subprocess
-import tempfile
 
 from . import constants
 from .constants import defer_signals
@@ -24,6 +22,7 @@ DSF_EDGE_FRAMES = 8192  # what sox-dsd hears of each neighbouring track; its res
 @dataclass
 class OutputPlan:
     stage_cmd: list[str] | None = None
+    stage_env: dict[str, str] | None = None  # on top of the environment of the others
     patch_dsf_bits: int | Callable[[int], int] | None = None  # or what they are for a number of decoded frames
     seekable_dsf_tmp: str | None = None
     final_dsd_rate: int = 0
@@ -69,6 +68,9 @@ def decoded_frames(plan: RoutePlan, fmt: str, raw_rate: int, samples: int, start
 
 def _place_for(size: float) -> str | None:
     """Directory for a file of about `size` bytes: the usual one, unless only the system's own has enough space left."""
+    import shutil  # slow to load, and only this kind of output needs it
+    import tempfile
+
     place, most = None, -1
     for candidate in (constants.TELEMETRY_DIR, tempfile.gettempdir()):
         try:
@@ -167,9 +169,7 @@ def build_output_stage(
         dsd_rate = dsd_rate_for(fx, plan, player_max_rate)
         if not dsd_rate:
             res.error_code = "dsd_rate_cap_exceeded"
-            res.error_msg = (
-                f"hifi-pipeline: player max_rate={player_max_rate} cannot transport DSF (min DSD64 exceeds 32x cap)\n"
-            )
+            res.error_msg = f"player max_rate={player_max_rate} cannot transport DSF (min DSD64 exceeds 32x cap)"
             return res
 
         res.final_dsd_rate = dsd_rate
@@ -197,6 +197,8 @@ def build_output_stage(
         if not dsf_target:
             ends = float(end_sec) if end_sec else total_src_samples / raw_rate if total_src_samples > 0 else probe_duration(file_path)
             size = (ends - float(start_sec or 0)) * dsd_rate / 4 + (64 << 20) if ends > 0 else math.inf
+            import tempfile
+
             with defer_signals():
                 tf = tempfile.NamedTemporaryFile(prefix="hifi_dsf_", suffix=".dsf", dir=_place_for(size), delete=False)
                 res.seekable_dsf_tmp = tf.name
@@ -204,8 +206,12 @@ def build_output_stage(
                 temp_files.append(res.seekable_dsf_tmp)
             dsf_target = res.seekable_dsf_tmp
 
+        # A thread for each channel; more would only wait and slow it down. Smaller buffers are not worth handing over. The
+        # threads wait for each other so often that sleeping at once (OMP_WAIT_POLICY=PASSIVE in Host.pm) costs a tenth of the
+        # speed. Some microseconds of spinning are enough; the milliseconds of the default stall it on a busy server.
+        res.stage_env = {"OMP_NUM_THREADS": "2", "GOMP_SPINCOUNT": "300"}
         res.stage_cmd = [
-            constants.SOX_DSD, "-q",
+            constants.SOX_DSD, "-q", "--multi-threaded", "--input-buffer", "8192", "--buffer", "32768",
             "-t", "raw", "-r", str(out_rate), "-e", "signed-integer", "-b", str(out_bits), "-c", "2", "-L", "-",
             "-t", "dsf", "-b", "1", dsf_target,
             "rate", "-v", "-s", str(dsd_rate), "sdm", "-f", eff_mod,

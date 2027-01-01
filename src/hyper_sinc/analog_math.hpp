@@ -111,8 +111,9 @@ struct HalfBand2x {
         odd_history.fill(0.0);
     }
 
-    // Only independent frames share SIMD lanes.
+    // Only independent frames share SIMD lanes. Taking four taps (eight coefficients) at a time saves most of the traffic with memory.
     static constexpr size_t tile = 256;
+    static_assert(HALF % 4 == 0);
     void up_tile(const double* x, size_t n, double* even, double* odd) noexcept {
         double src[HALF + tile];
         double* in = src + HALF;
@@ -121,12 +122,19 @@ struct HalfBand2x {
             in[i] = 2.0 * x[i];
             even[i] = odd[i] = 0.0;
         }
-        for (int k = 0; k < HALF; ++k) {
-            const double* v = in - k;
+        for (int k = 0; k < HALF; k += 4) {
+            std::array<double, 8> c;
+            std::copy_n(h.begin() + 2 * k, 8, c.begin());
             #pragma omp simd
             for (size_t i = 0; i < n; ++i) {
-                even[i] = std::fma(h[2 * k], v[i], even[i]);
-                odd[i] = std::fma(h[2 * k + 1], v[i], odd[i]);
+                double e = even[i], o = odd[i];
+                for (int t = 0; t < 4; ++t) {
+                    const double v = (in - k - t)[i];
+                    e = std::fma(c[2 * t], v, e);
+                    o = std::fma(c[2 * t + 1], v, o);
+                }
+                even[i] = e;
+                odd[i] = o;
             }
         }
         for (size_t i = 0; i < n; ++i) even[i] = std::fma(h[2 * HALF], src[i], even[i]);
@@ -137,11 +145,14 @@ struct HalfBand2x {
         std::copy_n(even_history.data(), HALF, even - HALF);
         std::copy_n(odd_history.data(), HALF, odd - HALF);
         for (size_t i = 0; i < n; ++i) x[i] = 0.0;
-        for (int k = 0; k < HALF; ++k) {
-            const double *a = even - k, *b = odd - k - 1;
+        for (int k = 0; k < HALF; k += 4) {
+            std::array<double, 8> c;
+            std::copy_n(h.begin() + 2 * k, 8, c.begin());
             #pragma omp simd
             for (size_t i = 0; i < n; ++i) {
-                x[i] = std::fma(h[2 * k + 1], b[i], std::fma(h[2 * k], a[i], x[i]));
+                double y = x[i];
+                for (int t = 0; t < 4; ++t) y = std::fma(c[2 * t + 1], (odd - k - t - 1)[i], std::fma(c[2 * t], (even - k - t)[i], y));
+                x[i] = y;
             }
         }
         for (size_t i = 0; i < n; ++i) x[i] = std::fma(h[2 * HALF], (even - HALF)[i], x[i]);
@@ -286,13 +297,8 @@ inline BQLd make_dc_blocker_5hz_ld(double fs) {
 }
 
 inline LD tick_bq_safe_ld(BQLd& bq, LD x, uint64_t& nonfinite_recoveries) noexcept {
-    if (!std::isfinite(x)) {
-        bq.reset();
-        ++nonfinite_recoveries;
-        return 0.0L;
-    }
     const LD y = bq.tick(x);
-    if (!std::isfinite(y) || !std::isfinite(bq.u) || !std::isfinite(bq.v)) {
+    if (!std::isfinite(bq.u) || !std::isfinite(bq.v)) { // whatever is not finite in x or y ends up in v
         bq.reset();
         ++nonfinite_recoveries;
         return 0.0L;

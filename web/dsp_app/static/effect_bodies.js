@@ -1,3 +1,18 @@
+/* What can be set on the card of each effect. */
+
+/* ---------- Controls ---------- */
+const optionsHtml = (choices, val) => choices.map(([v, text]) => `<option value="${esc(v)}" ${String(v) === String(val) ? 'selected' : ''}>${text}</option>`).join('');
+
+/* A slider between its name and its value, which onFxFloatSlide() keeps up to date. `hint` is for the pointer. */
+function sliderRowHtml(fid, key, label, [lo, hi, step], val, fmt, { small = '', hint = '', st } = {}) {
+  return `
+        <div class="mojo-row">
+          <div class="mojo-lbl" ${hint ? `id="fl-${esc(fid)}-${key}" title="${hint}"` : ''}>${label}${small ? ` <small>${small}</small>` : ''}</div>
+          ${rangeSliderHtml(lo, hi, step, val, `aria-label="${label}" data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="${key}" data-fmt="${fmt}"`)}
+          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-${key}">${esc(formatFxValue(val, fmt, st))}</span></div>
+        </div>`;
+}
+
 /* Buttons below a slider for its usual values; the one that is set is marked. */
 function quickValuesHtml(fid, key, val, choices, beside = '') {
   return `<div class="mojo-quick">${choices.map(([v, label]) => `
@@ -6,124 +21,94 @@ function quickValuesHtml(fid, key, val, choices, beside = '') {
         </div>`;
 }
 
+/* A list with its name in the column of the sliders' names. */
+function listRowHtml(fid, key, label, options, kind = 'str') {
+  return `
+        <label class="fx-opt-row">
+          <span>${label}</span>
+          <select data-change="set-fx-${kind}" data-fx="${esc(fid)}" data-key="${key}">${options}</select>
+        </label>`;
+}
+
+/* A list below its name. Where it has no effect, it is grayed out and `unused` says why to the pointer. */
+function listFieldHtml(fid, key, label, options, { kind = 'str', unused = '' } = {}) {
+  return `
+        <label class="field" ${unused ? `title="${unused}"` : ''}>
+          <span class="fld-label">${label}</span>
+          <select data-change="set-fx-${kind}" data-fx="${esc(fid)}" data-key="${key}" ${unused ? 'disabled data-conflict-disabled="1"' : ''}>${options}</select>
+        </label>`;
+}
+
+function numberFieldHtml(fid, key, label, val, lo, hi, step = 1) {
+  return `
+        <label class="field">
+          <span class="fld-label">${label}</span>
+          <input type="number" class="num" min="${lo}" max="${hi}" step="${step}" value="${esc(val)}" data-change="set-fx-float" data-fx="${esc(fid)}" data-key="${key}" data-min="${lo}" data-max="${hi}">
+        </label>`;
+}
+
+/* The models that an effect offers: the name of each and how it sounds. */
+function modelCardsHtml(fid, key, label, models, current, action = m => `data-action="set-fx-str" data-key="${key}" data-val="${esc(m.id)}"`) {
+  return `
+      <div class="voicing-grid" role="group" aria-label="${label}">${models.map(m => `
+        <button type="button" class="voicing-card ${m.id === current ? 'active' : ''}" aria-pressed="${m.id === current}" data-fx="${esc(fid)}" ${action(m)}>
+          <strong>${m.color ? `<span class="dot" style="background:${esc(m.color)}"></span>` : ''}${esc(m.label)}</strong><span>${esc(m.meta)}</span>
+        </button>`).join('')}
+      </div>`;
+}
+
+const UPSAMPLER_MODES = [
+  ['pcm192', 'PCM 176.4 / 192 kHz · 24-bit'], ['pcm384', 'PCM 352.8 / 384 kHz · 24-bit'], ['pcm768', 'PCM 705.6 / 768 kHz · WAV'],
+  ['dsd256', 'DSD256'], ['dsd512', 'DSD512'],
+];
+const SHAPERS = [
+  ['auto', tr('Auto')], ['ns192', tr('11th-order (192k)')], ['ns768', tr('15th-order (384k+)')], ['tpdf', tr('Standard dither')], ['none', tr('Off')],
+];
+
+function upsamplerFieldsHtml(fid, st) {
+  const mode = st.mode || 'pcm192', taps = Number(st.taps || 4194304), win = playedWindow(st.window || 'wta');
+  const unused = isR2rEffective(STATE?.config?.presets?.[ACTIVE_PRESET]) ? tr('No effect while the R-2R DAC is on') : '';
+  const tiers = TAP_TIERS.map(t => [t.val, [t.short, t.sub].filter(Boolean).join(' · ')]);
+  if (!TAP_TIERS.some(t => t.val === taps)) tiers.unshift([taps, tapShortLabel(taps)]);
+  // What a choice adds or takes away stands behind it, so that the list in use stays where it is.
+  const fields = [
+    // No oversampling rules out the OS mode of the converter, so that it can be changed at any time.
+    listFieldHtml(fid, 'window', tr('Filter style'), filterMenuHtml(win), { unused: win === 'nos' ? '' : unused }),
+    !hasFixedLength(win) && listFieldHtml(fid, 'taps', tr('Tap length'), optionsHtml(tiers, taps), { kind: 'int', unused }),
+    listFieldHtml(fid, 'mode', tr('Output sample rate'), optionsHtml(UPSAMPLER_MODES, mode)),
+    listFieldHtml(fid, 'shaper', tr('Noise shaping'), optionsHtml(SHAPERS, st.shaper || 'auto')),
+    mode.startsWith('dsd') && listFieldHtml(fid, 'dsd_modulator', tr('DSD modulator'),
+      optionsHtml([['clans-7', tr('CLANS-7 · 7th-order')], ['clans-5', tr('CLANS-5 · 5th-order')]], st.dsd_modulator || 'clans-7')),
+  ].filter(Boolean);
+  return `<div class="field-grid">${fields.join('')}</div>`;
+}
+
+/* ---------- Effects ---------- */
 function renderEffectBody(item, st) {
   const eng = item.engine;
   const fid = item.id;
+  const num = (key, otherwise) => Number(st[key] ?? otherwise);
+  const slider = (key, label, range, otherwise, fmt, more) => sliderRowHtml(fid, key, label, range, num(key, otherwise), fmt, { st, ...more });
+  const percent = (key, label, otherwise, more) => slider(key, label, [0, 1, 0.01], otherwise, 'pct', more);
 
-  if (eng === 'builtin_upsampler') {
-    const mode = st.mode || 'pcm192';
-    const taps = Number(st.taps || 4194304);
-    const win = st.window || 'wta';
-    const shaper = st.shaper || 'auto';
-    const dsdMod = st.dsd_modulator || 'clans-7';
-    const curP = STATE?.config?.presets?.[ACTIVE_PRESET];
-    const r2rOn = isR2rEffective(curP);
-    const hideTaps = r2rOn || FIXED_FILTERS.has(win);
-    return `
-      ${r2rOn ? `<div class="fx-cfg">${esc(tr('Discrete R-2R DAC is active; tap length and filter style do not apply.'))}</div>` : ''}
-      ${hideTaps ? '' : `
-      <div class="voicing-group-label">${tr('Tap length')}</div>
-      <div class="tap-grid num">
-        ${TAP_TIERS.map(t => `
-          <button type="button" class="tap-btn ${taps===t.val?'active':''}"
-            data-action="set-fx-int" data-fx="${esc(fid)}" data-key="taps" data-val="${esc(t.val)}">
-            <strong>${esc(t.short)}</strong><span>${esc(t.sub)}</span>
-          </button>
-        `).join('')}
-      </div>`}
-      <div class="field-grid-3">
-        <div class="field">
-          <label class="fld-label">${tr('Output sample rate')}</label>
-          <select data-change="set-fx-str" data-fx="${esc(fid)}" data-key="mode">
-            <option value="pcm192" ${mode==='pcm192'?'selected':''}>PCM 176.4 / 192 kHz · 24-bit</option>
-            <option value="pcm384" ${mode==='pcm384'?'selected':''}>PCM 352.8 / 384 kHz · 24-bit</option>
-            <option value="pcm768" ${mode==='pcm768'?'selected':''}>PCM 705.6 / 768 kHz · WAV</option>
-            <option value="dsd256" ${mode==='dsd256'?'selected':''}>DSD256</option>
-            <option value="dsd512" ${mode==='dsd512'?'selected':''}>DSD512</option>
-          </select>
-        </div>
-        <div class="field">
-          <label class="fld-label">${tr('Filter style')}</label>
-          <select data-change="set-fx-str" data-fx="${esc(fid)}" data-key="window">
-            <option value="wta" ${win==='wta'?'selected':''}>${tr('Chord WTA (auto)')}</option>
-            <option value="fluency" ${win==='fluency'?'selected':''}>Esoteric Fluency</option>
-            <option value="apodizing" ${win==='apodizing'?'selected':''}>Meridian Apodizing</option>
-            <option value="gauss150" ${(win==='gauss'||win==='gauss150')?'selected':''}>Gaussian 150 dB</option>
-            <option value="gauss180" ${win==='gauss180'?'selected':''}>Gaussian 180 dB</option>
-            <option value="nos" ${win==='nos'?'selected':''}>${tr('NOS (no filter)')}</option>
-            <option value="p20" ${win==='p20'?'selected':''}>Chord P20</option>
-            <option value="q20" ${win==='q20'?'selected':''}>Chord Q20</option>
-            <option value="kaiser" ${win==='kaiser'?'selected':''}>Kaiser</option>
-          </select>
-        </div>
-        <div class="field">
-          <label class="fld-label">${tr('Noise shaping')}</label>
-          <select data-change="set-fx-str" data-fx="${esc(fid)}" data-key="shaper">
-            <option value="auto" ${shaper==='auto'?'selected':''}>${tr('Auto')}</option>
-            <option value="ns192" ${shaper==='ns192'?'selected':''}>${tr('11th-order (192k)')}</option>
-            <option value="ns768" ${shaper==='ns768'?'selected':''}>${tr('15th-order (384k+)')}</option>
-            <option value="tpdf" ${shaper==='tpdf'?'selected':''}>${tr('Standard dither')}</option>
-            <option value="none" ${shaper==='none'?'selected':''}>${tr('Off')}</option>
-          </select>
-        </div>
-      </div>
-      ${(mode === 'dsd256' || mode === 'dsd512') ? `
-      <div class="fx-opt-row">
-        <label>${tr('DSD modulator')}</label>
-        <select data-change="set-fx-str" data-fx="${esc(fid)}" data-key="dsd_modulator">
-          <option value="clans-7" ${dsdMod==='clans-7'?'selected':''}>${tr('CLANS-7 · 7th-order')}</option>
-          <option value="clans-5" ${dsdMod==='clans-5'?'selected':''}>${tr('CLANS-5 · 5th-order')}</option>
-        </select>
-      </div>` : ''}
-    `;
-  }
+  if (eng === 'builtin_upsampler') return upsamplerFieldsHtml(fid, st);
 
   if (eng === 'builtin_rme_loudness') {
-    const bass = Number(st.bass_db ?? 7.0);
-    const treble = Number(st.treble_db ?? 7.0);
-    const ref = Number(st.ref_db ?? -30.0);
-    const src = st.source || 'auto';
-    const mvol = Number(st.manual_vol_db ?? -25.0);
+    const iso226 = st.style === 'iso226', src = st.source || 'auto';
     return `
+      <div class="field-grid">
+        ${listFieldHtml(fid, 'style', tr('Curve'), optionsHtml([['rme', 'RME ADI-2'], ['iso226', tr('Equal loudness (ISO 226)')]], iso226 ? 'iso226' : 'rme'))}
+        ${listFieldHtml(fid, 'source', tr('Volume tracking'), optionsHtml([['auto', tr('Follow player volume')], ['manual', tr('Manual (fixed volume)')]], src))}
+      </div>
       <div class="mojo-grid">
-        <div class="mojo-row">
-          <div class="mojo-lbl">${tr('Max. bass boost')} <small>70 Hz</small></div>
-          ${rangeSliderHtml(0, 10, 0.5, bass, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="bass_db" data-fmt="db1"`)}
-          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-bass_db">+${esc(bass.toFixed(1))} dB</span></div>
-        </div>
-        <div class="mojo-row">
-          <div class="mojo-lbl">${tr('Max. treble boost')} <small>3.5 kHz</small></div>
-          ${rangeSliderHtml(0, 10, 0.5, treble, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="treble_db" data-fmt="db1"`)}
-          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-treble_db">+${esc(treble.toFixed(1))} dB</span></div>
-        </div>
-        <div class="mojo-row">
-          <div class="mojo-lbl">${tr('Full compensation volume')}${aside(term('Low Vol Ref'))}</div>
-          ${rangeSliderHtml(-90, -20, 1, ref, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="ref_db" data-fmt="db0"`)}
-          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-ref_db">${esc(ref.toFixed(0))} dB</span></div>
-        </div>
-        ${src === 'manual' ? `
-        <div class="mojo-row">
-          <div class="mojo-lbl">${tr('Manual volume')}${aside(term('Volume'))}</div>
-          ${rangeSliderHtml(-120, 0, 1, mvol, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="manual_vol_db" data-fmt="db0"`)}
-          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-manual_vol_db">${esc(mvol.toFixed(0))} dB</span></div>
-        </div>` : ''}
-      </div>
-      <div class="mojo-foot">
-        <div class="fx-opt-row">
-          <label>${tr('Volume tracking')}</label>
-          <select data-change="set-fx-str" data-fx="${esc(fid)}" data-key="source">
-            <option value="auto" ${src==='auto'?'selected':''}>${tr('Follow player volume')}</option>
-            <option value="manual" ${src==='manual'?'selected':''}>${tr('Manual (fixed volume)')}</option>
-          </select>
-        </div>
-      </div>
-      <div class="fx-cfg" id="rme-ref-note">${tr('Full boost below {full} dB; off above {none} dB.', { full: esc(ref.toFixed(0)), none: esc((ref+20).toFixed(0)) })}</div>
-    `;
+        ${iso226 ? '' : slider('bass_db', tr('Max. bass boost'), [0, 10, 0.5], 7, 'db1', { small: '70 Hz' }) + slider('treble_db', tr('Max. treble boost'), [0, 10, 0.5], 7, 'db1', { small: '3.5 kHz' })}
+        ${slider('ref_db', tr('Full compensation volume'), [-90, -20, 1], -30, 'db0', { hint: rmeRangeText(num('ref_db', -30)) })}
+        ${src === 'manual' ? slider('manual_vol_db', tr('Manual volume'), [-120, 0, 1], -25, 'db0') : ''}
+      </div>`;
   }
 
   if (eng === 'builtin_linkwitz') {
-    const f0 = Number(st.f0 ?? 80), q0 = Number(st.q0 ?? 0.707);
-    const fp = Number(st.fp ?? 40), qp = Number(st.qp ?? 0.707);
+    const f0 = num('f0', 80), q0 = num('q0', 0.707), fp = num('fp', 40), qp = num('qp', 0.707);
     const lt = { enabled: true, f0, q0, fp, qp };
     const dcDb = linkwitzMagDb(0, lt), peak = linkwitzPeak(lt);
     const highBoost = peak.db > 18;
@@ -131,383 +116,135 @@ function renderEffectBody(item, st) {
       gain: esc((dcDb>=0?'+':'')+dcDb.toFixed(1)),
       peak_hz: esc(peak.hz.toFixed(0)),
       peak_gain: esc(peak.db.toFixed(1)),
-      warning: highBoost ? tr(' Large boost; check amp and speaker limits.') : '',
+      warning: highBoost ? tr('. Large boost; check amp and speaker limits') : '',
     };
     return `
       <div class="field-grid">
-        <div class="field">
-          <label class="fld-label">${tr('Original resonance f0 (Hz)')}</label>
-          <input type="number" min="10" max="500" step="1" value="${esc(f0)}" data-change="set-fx-float" data-fx="${esc(fid)}" data-key="f0" data-min="10" data-max="500">
-        </div>
-        <div class="field">
-          <label class="fld-label">${tr('Original Q0')}</label>
-          <input type="number" min="0.2" max="5" step="0.01" value="${esc(q0)}" data-change="set-fx-float" data-fx="${esc(fid)}" data-key="q0" data-min="0.2" data-max="5">
-        </div>
-        <div class="field">
-          <label class="fld-label">${tr('Target cutoff fp (Hz)')}</label>
-          <input type="number" min="10" max="500" step="1" value="${esc(fp)}" data-change="set-fx-float" data-fx="${esc(fid)}" data-key="fp" data-min="10" data-max="500">
-        </div>
-        <div class="field">
-          <label class="fld-label">${tr('Target Qp')}</label>
-          <input type="number" min="0.2" max="5" step="0.01" value="${esc(qp)}" data-change="set-fx-float" data-fx="${esc(fid)}" data-key="qp" data-min="0.2" data-max="5">
-        </div>
+        ${numberFieldHtml(fid, 'f0', tr('Original resonance f0 (Hz)'), f0, 10, 500)}
+        ${numberFieldHtml(fid, 'q0', tr('Original Q0'), q0, 0.2, 5, 0.01)}
+        ${numberFieldHtml(fid, 'fp', tr('Target cutoff fp (Hz)'), fp, 10, 500)}
+        ${numberFieldHtml(fid, 'qp', tr('Target Qp'), qp, 0.2, 5, 0.01)}
       </div>
       <div class="fx-cfg ${highBoost ? 'is-warn' : ''}">${peak.hz
-        ? tr('Lowest-frequency gain {gain} dB; peak +{peak_gain} dB near {peak_hz} Hz.{warning}', note)
-        : tr('Lowest-frequency gain {gain} dB.{warning}', note)}</div>
-    `;
+        ? tr('Lowest-frequency gain {gain} dB; peak +{peak_gain} dB near {peak_hz} Hz{warning}', note)
+        : tr('Lowest-frequency gain {gain} dB{warning}', note)}</div>`;
   }
 
   if (eng === 'builtin_tape') {
-    const drive = Number(st.drive ?? 0.5);
-    const sat = Number(st.sat ?? 0.8);
-    const width = Number(st.width ?? 0.17);
-    const mix = Number(st.mix ?? 0.25);
-    const asym = Number(st.asym ?? 0.03);
-    const speed = Number(st.speed ?? 15);
     return `
       <div class="mojo-grid">
-        <div class="mojo-row">
-          <div class="mojo-lbl">${tr('Drive')}${aside(term('Drive'))}</div>
-          ${rangeSliderHtml(0, 1, 0.01, drive, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="drive" data-fmt="f2"`)}
-          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-drive">${esc(drive.toFixed(2))}</span></div>
-        </div>
-        <div class="mojo-row">
-          <div class="mojo-lbl">${tr('Tape saturation')}${aside(term('Saturation'))}</div>
-          ${rangeSliderHtml(0, 1, 0.01, sat, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="sat" data-fmt="f2"`)}
-          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-sat">${esc(sat.toFixed(2))}</span></div>
-        </div>
-        <div class="mojo-row">
-          <div class="mojo-lbl">${tr('Hysteresis width')}${aside(term('Width'))}</div>
-          ${rangeSliderHtml(0, 0.96, 0.01, width, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="width" data-fmt="f2"`)}
-          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-width">${esc(width.toFixed(2))}</span></div>
-        </div>
-        <div class="mojo-row">
-          <div class="mojo-lbl">${tr('Mix')}${aside(term('Dry/Wet'))}</div>
-          ${rangeSliderHtml(0, 1, 0.01, mix, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="mix" data-fmt="pct"`)}
-          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-mix">${esc(fmtPct(mix))}</span></div>
-        </div>
-        <div class="mojo-row">
-          <div class="mojo-lbl">${tr('Even harmonics')}${aside(term('Asym'))}</div>
-          ${rangeSliderHtml(-0.15, 0.15, 0.01, asym, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="asym" data-fmt="f2s"`)}
-          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-asym">${esc((asym>=0?'+':'')+asym.toFixed(2))}</span></div>
-        </div>
+        ${slider('drive', tr('Drive'), [0, 1, 0.01], 0.5, 'f2')}
+        ${slider('sat', tr('Tape saturation'), [0, 1, 0.01], 0.8, 'f2')}
+        ${slider('width', tr('Hysteresis width'), [0, 0.96, 0.01], 0.17, 'f2')}
+        ${percent('mix', tr('Mix'), 0.25)}
+        ${slider('asym', tr('Even harmonics'), [-0.15, 0.15, 0.01], 0.03, 'f2s')}
       </div>
-      <div class="mojo-foot">
-        <div class="fx-opt-row">
-          <label>${tr('Tape speed')}</label>
-          <select data-change="set-fx-int" data-fx="${esc(fid)}" data-key="speed">
-            <option value="0" ${speed===0?'selected':''}>${tr('Off')}</option>
-            <option value="15" ${speed===15?'selected':''}>15 ips</option>
-            <option value="30" ${speed===30?'selected':''}>30 ips</option>
-          </select>
-        </div>
-      </div>
-    `;
+      ${listRowHtml(fid, 'speed', tr('Tape speed'), optionsHtml([[0, tr('Off')], [15, '15 ips'], [30, '30 ips']], num('speed', 15)), 'int')}`;
   }
 
   if (eng === 'builtin_tube_300b') {
-    const drive = Number(st.drive ?? 0.35);
-    const mix = Number(st.mix ?? 0.50);
     return `
       <div class="mojo-grid">
-        <div class="mojo-row">
-          <div class="mojo-lbl">${tr('Drive')} <small>${tr('Full-scale power')}</small></div>
-          ${rangeSliderHtml(0, 1, 0.01, drive, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="drive" data-fmt="tube_w"`)}
-          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-drive">${esc(fmtTubeWatts(drive))}</span></div>
-        </div>
-        <div class="mojo-row">
-          <div class="mojo-lbl">${tr('Mix')}${aside(term('Dry/Wet'))}</div>
-          ${rangeSliderHtml(0, 1, 0.01, mix, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="mix" data-fmt="pct"`)}
-          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-mix">${esc(fmtPct(mix))}</span></div>
-        </div>
-      </div>
-    `;
+        ${slider('drive', tr('Full-scale power'), [0, 1, 0.01], 0.35, 'tube_w')}
+        ${percent('mix', tr('Mix'), 0.5)}
+      </div>`;
   }
 
   if (eng === 'builtin_pass_h2') {
-    const lvl = Number(st.level_pct ?? 0.5);
-    const pol = (st.polarity === 'pos') ? 'pos' : 'neg';
     return `
-      <div class="mojo-grid">
-        <div class="mojo-row">
-          <div class="mojo-lbl">${tr('2nd harmonic level')}${aside(term('H2 %'))}</div>
-          ${rangeSliderHtml(0, 5, 0.05, lvl, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="level_pct" data-fmt="pct2"`)}
-          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-level_pct">${esc(lvl.toFixed(2))}%</span></div>
-        </div>
-      </div>
-      <div class="mojo-foot">
-        <div class="fx-opt-row">
-          <label>${tr('Sound character')}</label>
-          <select data-change="set-fx-str" data-fx="${esc(fid)}" data-key="polarity">
-            <option value="neg" ${pol==='neg'?'selected':''}>${tr('Negative phase · relaxed, deep')}</option>
-            <option value="pos" ${pol==='pos'?'selected':''}>${tr('Positive phase · forward vocals')}</option>
-          </select>
-        </div>
-      </div>
-    `;
+      <div class="mojo-grid">${slider('level_pct', tr('2nd harmonic level'), [0, 5, 0.05], 0.5, 'pct2')}</div>
+      ${listRowHtml(fid, 'polarity', tr('Sound character'),
+        optionsHtml([['neg', tr('Negative phase · relaxed, deep')], ['pos', tr('Positive phase · forward vocals')]], st.polarity === 'pos' ? 'pos' : 'neg'))}`;
   }
 
   if (eng === 'builtin_pultec') {
-    const lfFreq = Number(st.lf_freq ?? 60);
-    const lfBoost = Number(st.lf_boost ?? 0);
-    const lfAtten = Number(st.lf_atten ?? 0);
-    const hfFreq = Number(st.hf_freq ?? 10000);
-    const hfBoost = Number(st.hf_boost ?? 0);
-    const hfBw = Number(st.hf_bw ?? 5);
-    const hfAF = Number(st.hf_atten_freq ?? 10000);
-    const hfAtten = Number(st.hf_atten ?? 0);
+    const kHz = list => list.map(v => [v, `${v / 1000} kHz`]);
     return `
       <div class="field-grid-3">
-        <div class="field">
-          <label class="fld-label">${tr('Low frequency (CPS)')}</label>
-          <select data-change="set-fx-int" data-fx="${esc(fid)}" data-key="lf_freq">
-            ${[20,30,60,100].map(v => `<option value="${v}" ${lfFreq===v?'selected':''}>${v} Hz</option>`).join('')}
-          </select>
-        </div>
-        <div class="field">
-          <label class="fld-label">${tr('High boost frequency (KCS)')}</label>
-          <select data-change="set-fx-int" data-fx="${esc(fid)}" data-key="hf_freq">
-            ${[3000,4000,5000,8000,10000,12000,16000].map(v => `<option value="${v}" ${hfFreq===v?'selected':''}>${v/1000} kHz</option>`).join('')}
-          </select>
-        </div>
-        <div class="field">
-          <label class="fld-label">${tr('High attenuation freq.')}</label>
-          <select data-change="set-fx-int" data-fx="${esc(fid)}" data-key="hf_atten_freq">
-            ${[5000,10000,20000].map(v => `<option value="${v}" ${hfAF===v?'selected':''}>${v/1000} kHz</option>`).join('')}
-          </select>
-        </div>
+        ${listFieldHtml(fid, 'lf_freq', tr('Low frequency'), optionsHtml([20, 30, 60, 100].map(v => [v, `${v} Hz`]), num('lf_freq', 60)), { kind: 'int' })}
+        ${listFieldHtml(fid, 'hf_freq', tr('High boost frequency'), optionsHtml(kHz([3000, 4000, 5000, 8000, 10000, 12000, 16000]), num('hf_freq', 10000)), { kind: 'int' })}
+        ${listFieldHtml(fid, 'hf_atten_freq', tr('High attenuation freq.'), optionsHtml(kHz([5000, 10000, 20000]), num('hf_atten_freq', 10000)), { kind: 'int' })}
       </div>
       <div class="mojo-grid">
-        <div class="mojo-row">
-          <div class="mojo-lbl">${tr('Low boost')}${aside(term('LF Boost'))}</div>
-          ${rangeSliderHtml(0, 10, 0.25, lfBoost, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="lf_boost" data-fmt="f2"`)}
-          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-lf_boost">${esc(lfBoost.toFixed(2))}</span></div>
-        </div>
-        <div class="mojo-row">
-          <div class="mojo-lbl">${tr('Low attenuation')}${aside(term('LF Atten'))}</div>
-          ${rangeSliderHtml(0, 10, 0.25, lfAtten, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="lf_atten" data-fmt="f2"`)}
-          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-lf_atten">${esc(lfAtten.toFixed(2))}</span></div>
-        </div>
-        <div class="mojo-row">
-          <div class="mojo-lbl">${tr('High boost')}${aside(term('HF Boost'))}</div>
-          ${rangeSliderHtml(0, 10, 0.25, hfBoost, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="hf_boost" data-fmt="f2"`)}
-          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-hf_boost">${esc(hfBoost.toFixed(2))}</span></div>
-        </div>
-        <div class="mojo-row">
-          <div class="mojo-lbl">${tr('High bandwidth')}${aside(term('Bandwidth'))}</div>
-          ${rangeSliderHtml(0, 10, 0.5, hfBw, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="hf_bw" data-fmt="f1"`)}
-          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-hf_bw">${esc(hfBw.toFixed(1))}</span></div>
-        </div>
-        <div class="mojo-row">
-          <div class="mojo-lbl">${tr('High attenuation')}${aside(term('HF Atten'))}</div>
-          ${rangeSliderHtml(0, 10, 0.25, hfAtten, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="hf_atten" data-fmt="f2"`)}
-          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-hf_atten">${esc(hfAtten.toFixed(2))}</span></div>
-        </div>
+        ${slider('lf_boost', tr('Low boost'), [0, 10, 0.25], 0, 'f2')}
+        ${slider('lf_atten', tr('Low attenuation'), [0, 10, 0.25], 0, 'f2')}
+        ${slider('hf_boost', tr('High boost'), [0, 10, 0.25], 0, 'f2')}
+        ${slider('hf_bw', tr('High bandwidth'), [0, 10, 0.5], 5, 'f1')}
+        ${slider('hf_atten', tr('High attenuation'), [0, 10, 0.25], 0, 'f2')}
       </div>
       <div class="mojo-foot">
         <button type="button" class="btn btn-sm btn-subtle" data-action="pultec-trick" data-fx="${esc(fid)}">${tr('Apply classic bass')}</button>
         <button type="button" class="btn btn-sm btn-ghost" data-action="pultec-reset" data-fx="${esc(fid)}">${tr('Zero')}</button>
-      </div>
-    `;
+      </div>`;
   }
 
   if (eng === 'builtin_neve_1073') {
-    const drive = Number(st.drive ?? 0.45);
-    const mix = Number(st.mix ?? 0.65);
     return `
       <div class="mojo-grid">
-        <div class="mojo-row">
-          <div class="mojo-lbl">${tr('Drive')}${aside(term('Drive'))}</div>
-          ${rangeSliderHtml(0, 1, 0.01, drive, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="drive" data-fmt="pct"`)}
-          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-drive">${esc(fmtPct(drive))}</span></div>
-        </div>
-        <div class="mojo-row">
-          <div class="mojo-lbl">${tr('Mix')}${aside(term('Dry/Wet'))}</div>
-          ${rangeSliderHtml(0, 1, 0.01, mix, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="mix" data-fmt="pct"`)}
-          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-mix">${esc(fmtPct(mix))}</span></div>
-        </div>
-      </div>
-    `;
+        ${percent('drive', tr('Drive'), 0.45)}
+        ${percent('mix', tr('Mix'), 0.65)}
+      </div>`;
   }
 
   if (eng === 'builtin_otl_hd820') {
-    const rOut = Number(st.r_out ?? 43);
     const load = st.load || 'hd820', own = otlEntered(st);
-    const number = (key, label, val, lo, hi) => `
-        <label class="field">
-          <span class="fld-label">${label}</span>
-          <input type="number" class="num" min="${lo}" max="${hi}" step="1" value="${esc(val)}" data-change="set-fx-float" data-fx="${esc(fid)}" data-key="${key}" data-min="${lo}" data-max="${hi}">
-        </label>`;
     return `
       <div class="field-grid">
-        <label class="field">
-          <span class="fld-label">${tr('Headphone model')}</span>
-          <select data-change="set-fx-str" data-fx="${esc(fid)}" data-key="load">
-            ${OTL_LOADS.map(([v, text]) => `<option value="${v}" ${load === v ? 'selected' : ''}>${esc(text)}</option>`).join('')}
-          </select>
-        </label>
+        ${listFieldHtml(fid, 'load', tr('Headphone model'), optionsHtml(OTL_LOADS, load))}
         ${load === 'custom' ? `
-        ${number('load_ohms', tr('Rated impedance (Ω)'), own.ohms, 16, 1000)}
-        ${number('peak_ohms', tr('Bass peak impedance (Ω)'), own.peak, own.ohms, Math.min(2000, 10 * own.ohms))}
-        ${number('peak_hz', tr('Bass peak frequency (Hz)'), own.hz, 20, 300)}` : ''}
+        ${numberFieldHtml(fid, 'load_ohms', tr('Rated impedance (Ω)'), own.ohms, 16, 1000)}
+        ${numberFieldHtml(fid, 'peak_ohms', tr('Bass peak impedance (Ω)'), own.peak, own.ohms, Math.min(2000, 10 * own.ohms))}
+        ${numberFieldHtml(fid, 'peak_hz', tr('Bass peak frequency (Hz)'), own.hz, 20, 300)}` : ''}
       </div>
-      ${load === 'custom' ? `<p class="fx-cfg fx-note">${tr('For planar headphones, set the bass peak impedance to the rated impedance.')}</p>` : ''}
+      ${load === 'custom' ? `<p class="fx-cfg fx-note">${tr('For planar headphones, set the bass peak impedance to the rated impedance')}</p>` : ''}
       <div class="mojo-grid">
-        <div class="mojo-row">
-          <div class="mojo-lbl">${tr('Output impedance')}${aside(term('OTL R_out'))}</div>
-          ${rangeSliderHtml(0, 120, 1, rOut, `aria-label="${tr('Output impedance (ohms)')}" data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="r_out" data-fmt="ohm"`)}
-          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-r_out">${esc(rOut.toFixed(0))} Ω</span></div>
-        </div>
-        ${quickValuesHtml(fid, 'r_out', rOut, [25, 43, 120].map(v => [v, `${v} Ω`]))}
-      </div>
-    `;
+        ${slider('r_out', tr('Output impedance'), [0, 120, 1], 43, 'ohm')}
+        ${quickValuesHtml(fid, 'r_out', num('r_out', 43), [25, 43, 120].map(v => [v, `${v} Ω`]))}
+      </div>`;
   }
 
   if (eng === 'builtin_r2r_dac') {
-    const mdl = st.model || 'tda1541a';
-    const mode = st.mode || 'nos';
-    const mix = Number(st.mix ?? 1.0);
-    const tol = Number(st.tolerance ?? 0.5);
-    const outStg = Number(st.output_stage ?? 0.5);
     return `
-      <div class="voicing-group-label">${tr('DAC model')}</div>
-      <div class="voicing-grid">
-        ${R2R_MODELS.map(m => `
-          <button type="button" class="voicing-card ${mdl===m.id?'active':''}"
-            data-action="set-fx-str" data-fx="${esc(fid)}" data-key="model" data-val="${esc(m.id)}">
-            <div class="voicing-top">${esc(m.label)}</div>
-            <div class="voicing-meta">${esc(m.meta)}</div>
-          </button>
-        `).join('')}
-      </div>
-      <div class="fx-opt-row">
-        <label>${tr('Operating mode')}</label>
-        <select data-change="set-fx-str" data-fx="${esc(fid)}" data-key="mode">
-          <option value="nos" ${mode==='nos'?'selected':''}>${tr('NOS · no upsampling')}</option>
-          <option value="os" ${mode==='os'?'selected':''}>${tr('OS · built-in upsampling')}</option>
-        </select>
-      </div>
+      ${modelCardsHtml(fid, 'model', tr('DAC model'), R2R_MODELS, st.model || 'tda1541a')}
+      ${listRowHtml(fid, 'mode', tr('Operating mode'), optionsHtml([['nos', tr('NOS · no upsampling')], ['os', tr('OS · built-in upsampling')]], st.mode || 'nos'))}
       <div class="mojo-grid">
-        <div class="mojo-row">
-          <div class="mojo-lbl">${tr('Mix')}${aside(term('Mix'))}</div>
-          ${rangeSliderHtml(0, 1, 0.01, mix, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="mix" data-fmt="pct"`)}
-          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-mix">${esc(fmtPct(mix))}</span></div>
-        </div>
-        <div class="mojo-row">
-          <div class="mojo-lbl">${tr('Resistor tolerance')}${aside(term('Tolerance'))}</div>
-          ${rangeSliderHtml(0, 1, 0.01, tol, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="tolerance" data-fmt="pct"`)}
-          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-tolerance">${esc(fmtPct(tol))}</span></div>
-        </div>
-        <div class="mojo-row">
-          <div class="mojo-lbl">${tr('Analog output stage')}${aside(term('Output Stage'))}</div>
-          ${rangeSliderHtml(0, 1, 0.01, outStg, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="output_stage" data-fmt="pct"`)}
-          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-output_stage">${esc(fmtPct(outStg))}</span></div>
-        </div>
-      </div>
-    `;
+        ${percent('mix', tr('Mix'), 1)}
+        ${percent('tolerance', tr('Resistor tolerance'), 0.5)}
+        ${percent('output_stage', tr('Analog output stage'), 0.5)}
+      </div>`;
   }
 
   if (eng === 'builtin_shellac_78') return renderShellacBody(fid, st);
 
   if (eng === 'builtin_turntable_vinyl') {
-    const mdl = st.model || 'lp12_mc';
-    const mix = Number(st.mix ?? 0.70);
-    const groove = Number(st.groove ?? 0.35);
-    const ct = Number(st.crosstalk ?? 0.75);
-    const sub = Number(st.subsonic ?? 0);
-    const def = Number(st.defects ?? 0.0);
-    const wow = Number(st.wow ?? 0.0);
-    const radMm = (146 - 86 * groove).toFixed(0);
-    const defDb = turntablePvcDbJs(def);
-    const wrms = turntableWrmsPctJs(mdl, wow, groove);
-    const chipOn = (d, w) => (Math.abs(def - d) < 1e-6 && Math.abs(wow - w) < 1e-6 ? 'active' : ''); // as while dragging
+    const mdl = st.model || 'lp12_mc', groove = num('groove', 0.35);
+    const condition = (defects, wow, label) => `
+            <button type="button" class="tt-cond-btn ${Math.abs(num('defects', 0) - defects) < 1e-6 && Math.abs(num('wow', 0) - wow) < 1e-6 ? 'active' : ''}" data-action="tt-condition" data-fx="${esc(fid)}" data-def="${defects}" data-wow="${wow}">${label}</button>`;
     return `
-      <div class="voicing-group-label">${tr('Turntable, tonearm, and cartridge')}</div>
-      <div class="voicing-grid">
-        ${TURNTABLE_MODELS.map(m => `
-          <button type="button" class="voicing-card ${mdl===m.id?'active':''}"
-            data-action="set-fx-str" data-fx="${esc(fid)}" data-key="model" data-val="${esc(m.id)}">
-            <div class="voicing-top">${esc(m.label)}</div>
-            <div class="voicing-meta">${esc(m.meta)}</div>
-          </button>
-        `).join('')}
-      </div>
+      ${modelCardsHtml(fid, 'model', tr('Turntable, tonearm, and cartridge'), TURNTABLE_MODELS, mdl)}
       <div class="mojo-grid">
-        <div class="mojo-row">
-          <div class="mojo-lbl">${tr('Emulation depth')} <small>${tr('100% matches hardware')}</small></div>
-          ${rangeSliderHtml(0, 1, 0.01, mix, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="mix" data-fmt="pct"`)}
-          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-mix">${esc(fmtPct(mix))}</span></div>
-        </div>
-        <div class="mojo-row">
-          <div class="mojo-lbl">${tr('Groove position')} <small>${tr('Outer → inner')}</small></div>
-          ${rangeSliderHtml(0, 1, 0.01, groove, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="groove" data-fmt="groove"`)}
-          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-groove">${esc(radMm)} mm</span></div>
-        </div>
+        ${percent('mix', tr('Emulation depth'), 0.7)}
+        ${slider('groove', tr('Groove position'), [0, 1, 0.01], 0.35, 'groove')}
         ${quickValuesHtml(fid, 'groove', groove, [[0, tr('Outer')], [0.5, tr('Middle')], [1, tr('Inner')]],
           `<span>${tr('Tracking error')} <span class="num" id="fv-${esc(fid)}-tracking">${turntableTrackingDeg(mdl, groove).toFixed(2)}°</span></span>`)}
-        <div class="mojo-row">
-          <div class="mojo-lbl">${tr('Channel crosstalk')}${aside(term('Crosstalk'))}</div>
-          ${rangeSliderHtml(0, 1, 0.01, ct, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="crosstalk" data-fmt="pct"`)}
-          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-crosstalk">${esc(fmtPct(ct))}</span></div>
+        ${percent('crosstalk', tr('Channel crosstalk'), 0.75)}
+      </div>
+      ${listRowHtml(fid, 'subsonic', tr('Subsonic filter'), optionsHtml([[0, tr('Off')], [1, tr('20 Hz · IEC standard')]], num('subsonic', 0)), 'int')}
+      <div class="fx-opt-row">
+        <span>${tr('Record defects')}</span>
+        <div class="tt-cond-chips" role="group" aria-label="${tr('Record defects')}">${condition(0, 0, tr('Clean (off)'))}${condition(0.25, 0.20, tr('Mint pressing'))}${condition(0.55, 0.45, tr('Classic record'))}${condition(0.85, 0.75, tr('Vintage record'))}
         </div>
       </div>
-      <div class="mojo-foot">
-        <div class="fx-opt-row">
-          <label>${tr('Subsonic filter')}</label>
-          <select data-change="set-fx-int" data-fx="${esc(fid)}" data-key="subsonic">
-            <option value="0" ${sub===0?'selected':''}>${tr('Off')}</option>
-            <option value="1" ${sub===1?'selected':''}>${tr('20 Hz · IEC standard')}</option>
-          </select>
-        </div>
-      </div>
-      <div class="tt-subbox">
-        <div class="tt-subhead">
-          <span class="tt-title">${tr('Record defects')}</span>
-        </div>
-        <div class="tt-cond-chips">
-          <button type="button" class="tt-cond-btn ${chipOn(0, 0)}" data-action="tt-condition" data-fx="${esc(fid)}" data-def="0" data-wow="0">${tr('Clean (off)')}</button>
-          <button type="button" class="tt-cond-btn ${chipOn(0.25, 0.20)}" data-action="tt-condition" data-fx="${esc(fid)}" data-def="0.25" data-wow="0.20">${tr('Mint pressing')}</button>
-          <button type="button" class="tt-cond-btn ${chipOn(0.55, 0.45)}" data-action="tt-condition" data-fx="${esc(fid)}" data-def="0.55" data-wow="0.45">${tr('Classic record')}</button>
-          <button type="button" class="tt-cond-btn ${chipOn(0.85, 0.75)}" data-action="tt-condition" data-fx="${esc(fid)}" data-def="0.85" data-wow="0.75">${tr('Vintage record')}</button>
-        </div>
-        <div class="mojo-grid">
-          <div class="mojo-row">
-            <div class="mojo-lbl">${tr('Surface defects')} <small>${tr('Hiss · dust · echo')}</small></div>
-            ${rangeSliderHtml(0, 1, 0.01, def, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="defects" data-fmt="tt_def"`)}
-            <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-defects">${defDb===null?tr('Off'):esc(defDb.toFixed(0)+' dBFS(A)')}</span></div>
-          </div>
-          <div class="mojo-row">
-            <div class="mojo-lbl">${tr('Wow and flutter')}${aside(term('Wow/Flutter'))}</div>
-            ${rangeSliderHtml(0, 1, 0.01, wow, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="wow" data-fmt="tt_wow"`)}
-            <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-wow">${wow<=1e-9?tr('Off'):esc(wrms.toFixed(3)+'%')}</span></div>
-          </div>
-        </div>
-      </div>
-    `;
+      <div class="mojo-grid">
+        ${slider('defects', tr('Surface defects'), [0, 1, 0.01], 0, 'tt_def')}
+        ${slider('wow', tr('Wow and flutter'), [0, 1, 0.01], 0, 'tt_wow')}
+      </div>`;
   }
 
-  if (eng === 'builtin_voicing') {
-    const vCur = VOICING_ALIASES[st.voicing] || st.voicing || 'wta-warm-iir';
-    return VOICING_GROUPS.map(g => `
-      <div class="voicing-group-label">${esc(g.title)}</div>
-      <div class="voicing-grid">
-        ${g.items.map(v => `
-          <button type="button" class="voicing-card ${vCur===v.id?'active':''}"
-            data-action="set-fx-str" data-fx="${esc(fid)}" data-key="voicing" data-val="${esc(v.id)}">
-            <div class="voicing-top"><span class="dot" style="background:${esc(v.color)}"></span>${esc(v.label)}</div>
-            <div class="voicing-meta">${esc(v.meta)}</div>
-          </button>
-        `).join('')}
-      </div>
-    `).join('');
-  }
+  if (eng === 'builtin_voicing') return modelCardsHtml(fid, 'voicing', esc(item.name), ALL_VOICINGS, VOICING_ALIASES[st.voicing] || st.voicing || 'wta-warm-iir');
 
   if (eng === 'builtin_quartet_eq') {
     const gains = (Array.isArray(st.gains) && st.gains.length === 10) ? st.gains : [0,0,0,0,0,0,0,0,0,0];
-    const strict = !!st.strict;
-    const qHf = st.hf || 'off';
-    const qLf = st.lf || 'off';
     return `
       <div class="mojo-grid">
         ${QUARTET_LABELS.map((lbl, idx) => {
@@ -526,38 +263,15 @@ function renderEffectBody(item, st) {
           `;
         }).join('')}
       </div>
-      <div class="mojo-foot">
-        <div class="fx-opt-row">
-          <label>${tr('Ultrasonic filter')}</label>
-          <select data-change="set-fx-str" data-fx="${esc(fid)}" data-key="hf">
-            <option value="off" ${qHf==='off'?'selected':''}>${tr('Off')}</option>
-            <option value="40k" ${qHf==='40k'?'selected':''}>${tr('Above 40 kHz (high-rate only)')}</option>
-            <option value="18k" ${qHf==='18k'?'selected':''}>${tr('Above 18 kHz')}</option>
-          </select>
-        </div>
-        <div class="fx-opt-row">
-          <label>${tr('Subsonic filter')}</label>
-          <select data-change="set-fx-str" data-fx="${esc(fid)}" data-key="lf">
-            <option value="off" ${qLf==='off'?'selected':''}>${tr('Off')}</option>
-            <option value="3" ${qLf==='3'?'selected':''}>${tr('Below 3 Hz')}</option>
-            <option value="10" ${qLf==='10'?'selected':''}>${tr('Below 10 Hz')}</option>
-            <option value="15" ${qLf==='15'?'selected':''}>${tr('Below 15 Hz')}</option>
-          </select>
-        </div>
-        <div class="fx-opt-row">
-          <label>${tr('Response style')}</label>
-          <select data-change="set-fx-bool" data-fx="${esc(fid)}" data-key="strict">
-            <option value="0" ${!strict?'selected':''}>${tr('Standard')}</option>
-            <option value="1" ${strict?'selected':''}>${tr('No overshoot')}</option>
-          </select>
-        </div>
-        <button type="button" class="btn btn-sm btn-ghost" data-action="quartet-reset" data-fx="${esc(fid)}">${tr('Zero all')}</button>
+      <div class="field-grid-3">
+        ${listFieldHtml(fid, 'hf', tr('Ultrasonic filter'), optionsHtml([['off', tr('Off')], ['40k', tr('Above 40 kHz (high-rate only)')], ['18k', tr('Above 18 kHz')]], st.hf || 'off'))}
+        ${listFieldHtml(fid, 'lf', tr('Subsonic filter'), optionsHtml([['off', tr('Off')], ['3', tr('Below 3 Hz')], ['10', tr('Below 10 Hz')], ['15', tr('Below 15 Hz')]], st.lf || 'off'))}
+        ${listFieldHtml(fid, 'strict', tr('Response style'), optionsHtml([[0, tr('Standard')], [1, tr('No overshoot')]], st.strict ? 1 : 0), { kind: 'bool' })}
       </div>
-    `;
+      <button type="button" class="btn btn-sm btn-subtle" data-action="quartet-reset" data-fx="${esc(fid)}">${tr('Zero all')}</button>`;
   }
 
   if (eng === 'builtin_mojo2_eq') {
-    const fit = Number(st.fit ?? 2);
     return `
       <div class="mojo-grid">
         ${MOJO2_BANDS.map(b => {
@@ -577,17 +291,9 @@ function renderEffectBody(item, st) {
         }).join('')}
       </div>
       <div class="mojo-foot">
-        <div class="fx-opt-row">
-          <label>${tr('Curve style')}</label>
-          <select data-change="set-fx-int" data-fx="${esc(fid)}" data-key="fit">
-            <option value="2" ${fit===2?'selected':''}>${tr('Measured curve')}</option>
-            <option value="0" ${fit===0?'selected':''}>${tr('Standard curve')}</option>
-            <option value="1" ${fit===1?'selected':''}>${tr('Gentle bass')}</option>
-          </select>
-        </div>
+        ${listRowHtml(fid, 'fit', tr('Curve style'), optionsHtml([[2, tr('Measured curve')], [0, tr('Standard curve')], [1, tr('Gentle bass')]], num('fit', 2)), 'int')}
         <button type="button" class="btn btn-sm btn-ghost" data-action="mojo-reset" data-fx="${esc(fid)}">${tr('Zero all')}</button>
-      </div>
-    `;
+      </div>`;
   }
 
   if (isFieldEffect(fid)) return renderFieldBody(item, st);
@@ -601,18 +307,9 @@ function renderEffectBody(item, st) {
   const opt = item.options;
   if (opt) {
     const curVal = st[opt.key] ?? opt.default ?? '';
-    const choices = Array.isArray(opt.choices) ? opt.choices.slice() : [];
-    if (curVal !== '' && !choices.some(c => c && c.value === curVal)) {
-      choices.unshift({ value: curVal, label: curVal === 'off' ? tr('Off (bypass)') : String(curVal) });
-    }
-    return `
-      <div class="fx-opt-row">
-        <label>${esc(opt.label || '')}</label>
-        <select data-change="set-fx-str" data-fx="${esc(fid)}" data-key="${esc(opt.key)}">
-          ${choices.map(c => `<option value="${esc(c.value)}" ${curVal===c.value?'selected':''}>${esc(c.label)}</option>`).join('')}
-        </select>
-      </div>
-    `;
+    const choices = (Array.isArray(opt.choices) ? opt.choices : []).filter(Boolean).map(c => [c.value, esc(c.label)]);
+    if (curVal !== '' && !choices.some(([v]) => v === curVal)) choices.unshift([curVal, curVal === 'off' ? tr('Off (bypass)') : esc(curVal)]);
+    return listRowHtml(fid, esc(opt.key), esc(opt.label || ''), optionsHtml(choices, curVal));
   }
   return '';
 }

@@ -185,22 +185,26 @@ inline int run_streaming(DspPipeline& p) {
     p.joined_start = before.frame_count() > 0 || has_other;
     const uint64_t taken_over = (p.joined_start || edge_in > 0) && !p.cfg.lead_in_short ? last_moments : 0ULL;
     // Silence in front makes up for what is read ahead for the tube stages: the first output does not have to wait for more input.
-    before.pad_front(std::max(static_cast<size_t>((edge_in + taken_over + L - 1) / L), p.tube_notice()));
-    const uint64_t skip_out_abs = (p.cfg.trim_delay ? p.total_delay_out : 0ULL) + static_cast<uint64_t>(before.frame_count()) * L - edge_in - taken_over;
+    const size_t least = std::max(static_cast<size_t>((edge_in + taken_over + L - 1) / L), p.tube_notice());
+    before.pad_front(least);
+    // All stages count from the first frame that they all hear, `lead` frames before this track. What is older comes first.
+    const size_t older = p.only_corrected(before.frame_count(), least);
+    const uint64_t lead = before.frame_count() - older;
+    const uint64_t skip_out_abs = (p.cfg.trim_delay ? p.total_delay_out : 0ULL) + lead * L - edge_in - taken_over;
     p.edge_level.split = p.level_dependent();
     p.edge_level.delay_to = static_cast<double>(p.input_conv.main_delay);
     p.edge_level.fade = p.cfg.in_rate / 50.0;
     const int64_t last_moments_ana = static_cast<int64_t>(p.cfg.in_rate) * p.r1 / 50;
     const int64_t dac_delay = static_cast<int64_t>(p.total_delay_in) * p.r1;
     int64_t joined_until = 0;
-    const int64_t begins = static_cast<int64_t>(before.frame_count()) * p.r1 - (taken_over ? last_moments_ana : 0);
+    const int64_t begins = static_cast<int64_t>(lead) * p.r1 - (taken_over ? last_moments_ana : 0);
     if (p.shellac.enabled) p.shellac.start(begins, edge_in / p.r2_u, p.joined_start || edge_in > 0);
     if (p.tape.enabled) p.tape.join(0, begins, p.room_memory(), edge_in / p.r2_u);
     if (p.joined_start) {
-        if (p.tt_addon.enabled) p.tt_addon.join_starts(begins, static_cast<int64_t>(before.frame_count()) * p.r1, p.room_memory());
+        if (p.tt_addon.enabled) p.tt_addon.join_starts(begins, static_cast<int64_t>(lead) * p.r1, p.room_memory());
         p.dac.begin_anew(0, p.dac_matters_from = begins - p.join_lead() + dac_delay, 0, begins + p.F_ana / 10 + dac_delay + static_cast<int64_t>(edge) / p.r2);
         joined_until = begins + p.F_ana / 100 + dac_delay; // a DSD converter goes over from one to the other within that time
-        p.edge_level.first = static_cast<double>(before.frame_count());
+        p.edge_level.first = static_cast<double>(lead);
         p.edge_level.before = pcm_in::EdgeLevel::nepers(p.cfg.lead_in_gain_db);
     }
     // Some stages have to get ready for the next track before this one ends, and tape and the tube stages for any end, so they need to
@@ -218,7 +222,7 @@ inline int run_streaming(DspPipeline& p) {
     own.frames.reserve(4 * (look_ahead + p.B)); // growing step by step would hold up the first output
     if (has_other) p.quiet_prefix = false; // it joins in front of the last stages, which have to hear all of it
     // Where it begins, as those stages count.
-    const uint64_t other_at = static_cast<uint64_t>(before.frame_count()) * L + p.total_delay_out - p.limiter_delay_out;
+    const uint64_t other_at = lead * L + p.total_delay_out - p.limiter_delay_out;
     const double other_gain = (p.cfg.phase_invert ? -1.0 : 1.0) / p.post_gain_lin; // it has been through the last stages already
     if (p.joined_start && p.priming_refill_out > 0) {
         // The previous track may have driven the limiter, whose gain recovers within half a second.
@@ -326,7 +330,7 @@ inline int run_streaming(DspPipeline& p) {
             p.brir_fade_len = 0; // it belongs to the decay
             left_over = in * L > last_moments ? last_moments : 0ULL;
         }
-        const uint64_t end = before.frame_count() + read_frames;
+        const uint64_t end = lead + read_frames;
         const int64_t at = static_cast<int64_t>(end) * p.r1 - (left_over ? last_moments_ana : 0);
         if (p.shellac.enabled) {
             if (p.joined_end || edge_out > 0) p.shellac.finish(at, p.room_memory(), edge_out / p.r2_u);
@@ -393,7 +397,7 @@ inline int run_streaming(DspPipeline& p) {
         total_in_frames += taken;
         n += taken;
         if (own.left() == 0) n += after.take(p.B - n, ch0.data() + n, ch1.data() + n);
-        p.edge_level.at_input(ch0.data(), ch1.data(), n, fo_abs_frame / L);
+        p.edge_level.at_input(ch0.data(), ch1.data(), n, static_cast<int64_t>(fo_abs_frame / L));
         std::fill(ch0.begin() + static_cast<std::ptrdiff_t>(n), ch0.end(), 0.0);
         std::fill(ch1.begin() + static_cast<std::ptrdiff_t>(n), ch1.end(), 0.0);
         return n;
@@ -403,6 +407,11 @@ inline int run_streaming(DspPipeline& p) {
     auto t_last_tel = t_start;
     bool wrote_first_tel = false;
     const auto anything = [&] { return read_frames > 0 || edge > 0 || taken_over > 0; };
+    for (size_t done = 0; done < older; done += p.B) {
+        before.take(p.B, ch0.data(), ch1.data());
+        p.edge_level.at_input(ch0.data(), ch1.data(), p.B, static_cast<int64_t>(done) - static_cast<int64_t>(older));
+        p.run_front(ch0.data(), ch1.data(), true);
+    }
     while (!io_error) {
         if (fill_block() == 0 || (total_out_target.has_value() && !anything())) break;
         run_block();

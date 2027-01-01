@@ -7,7 +7,7 @@ import time
 
 from aiohttp import ClientSession, ClientTimeout, web
 
-from . import constants, lms_bridge, lms_state, lufs_api, storage
+from . import constants, filter_styles, lms_bridge, lms_state, lufs_api, storage
 from .i18n import shipped
 from .live_sanitize import (
     _HEX32_RE,
@@ -70,6 +70,14 @@ def _read_bounded_json(path: Path) -> tuple[dict | None, float | None]:
         return data, st.st_mtime
     except Exception:
         return None, None
+
+
+def _read_sidecar(path: Path) -> tuple[dict | None, float | None]:
+    """What the pipeline tells about a route, together with the speed of the DSD modulator, which has a file of its own."""
+    sidecar, mtime = _read_bounded_json(path)
+    if sidecar and sidecar.get("dsd_out_rate"):
+        sidecar["dsd_speed"] = (_read_bounded_json(path.with_name(path.name.replace("route_", "speed_")))[0] or {}).get("dsd_speed")
+    return sidecar, mtime
 
 
 async def _rpc_call(sess: ClientSession, target: str, cmd: list, timeout_sec: float = 0.7) -> dict | None:
@@ -219,7 +227,7 @@ def _merge_live_telemetry(
     if prefetched is not None and (mac12, stream_id) in prefetched:
         sidecar, _sc_mtime, pf_tel, pf_tel_mtime, sc_changed = prefetched[(mac12, stream_id)]
     else:
-        sidecar, _sc_mtime = _read_bounded_json(sc_path)
+        sidecar, _sc_mtime = _read_sidecar(sc_path)
         pf_tel, pf_tel_mtime = None, None
     if not sidecar:
         return (
@@ -330,8 +338,9 @@ def _merge_live_telemetry(
                     return None, None, False, None, "bits_mismatch"
     sc_native = sc_kind in ("pipe_copy_dsf", "pipe_copy_flac")
 
-    sc_dsd_mod = ""
+    sc_dsd_mod, sc_dsd_speed = "", None
     if sc_kind == "hyper" and sc_out_fmt == "dsf":
+        sc_dsd_speed = _safe_num(sidecar.get("dsd_speed"))
         raw_mod = sidecar.get("dsd_modulator")
         if isinstance(raw_mod, str) and raw_mod in constants.VALID_DSD_MODULATORS:
             sc_dsd_mod = raw_mod
@@ -361,9 +370,11 @@ def _merge_live_telemetry(
         "stream_short": stream_id[:8],
         "decode_method": _sanitize_str(sidecar.get("loudness_method"), 64) or "",
         "dsd_modulator": sc_dsd_mod,
+        "dsd_speed": sc_dsd_speed if sc_dsd_speed and 0 < sc_dsd_speed < 1e6 else None,
         "declip_active": sc_declip_on,
         "declip_bypass_reason": sc_declip_byp,
         "unreported_effects": raw_more if known_more else None,
+        "filter_names": filter_styles.known_names(sidecar.get("filter_names")),
     }
 
     if sc_state in ("error", "interrupted") or sc_kind == "error":
@@ -487,7 +498,7 @@ def _read_live_disk_bundle(caps_a: dict, tel_dir: Path) -> tuple[dict, dict, dic
         if not m12 or not _HEX32_RE.fullmatch(sid) or (m12, sid) in prefetched:
             continue
         sc_p = tel_dir / f"route_{m12}_{sid}.json"
-        sc1, sc1_m = _read_bounded_json(sc_p)
+        sc1, sc1_m = _read_sidecar(sc_p)
         tl, tl_m = _read_bounded_json(tel_dir / f"telemetry_client_{m12}_{sid}.json")
         sc_changed = False
         if sc1 is not None:
@@ -545,7 +556,7 @@ async def _collect_live_snapshot(sess: ClientSession) -> dict:
         if not pid or not pl.get("connected"):
             return pl, None
         async with sem:
-            st = await _rpc_call(sess, pid, ["status", "-", 1, "tags:rToual"], timeout_sec=0.7)
+            st = await _rpc_call(sess, pid, ["status", "-", 1, "tags:rToualcK"], timeout_sec=0.7)
             return pl, st
 
     results = await asyncio.gather(*(_query_one(p) for p in raw_players if isinstance(p, dict)))
@@ -644,8 +655,9 @@ async def _collect_live_snapshot(sess: ClientSession) -> dict:
                     None, None, False, None, "status_unavailable", cfg_pid, cfg_pname
                 )
             elif mode == "pause":
+                unprocessed = m_eval is not None and m_eval[4] == "no_live_route"
                 route_info, tel_info, fresh, age_ms, reason, eff_pid, eff_pname = (
-                    None, None, False, None, "paused", cfg_pid, cfg_pname
+                    None, None, False, None, "no_live_route" if unprocessed else "paused", cfg_pid, cfg_pname
                 )
             elif mode != "play":
                 route_info, tel_info, fresh, age_ms, reason, eff_pid, eff_pname = (
@@ -714,6 +726,7 @@ async def _collect_live_snapshot(sess: ClientSession) -> dict:
                 "title": track["title"],
                 "artist": track["artist"],
                 "album": track["album"],
+                "cover": track["cover"],
                 "type": track["type"],
                 "samplerate": track["samplerate"],
                 "samplesize": track["samplesize"],
@@ -723,7 +736,7 @@ async def _collect_live_snapshot(sess: ClientSession) -> dict:
             "fresh": fresh,
             "age_ms": age_ms,
             "freshness_reason": reason,
-            "telemetry": tel_info,
+            "telemetry": filter_styles.with_title(tel_info, route_info),
         })
 
     return {

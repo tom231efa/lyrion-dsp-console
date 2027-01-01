@@ -26,13 +26,14 @@ from .decode_stages import decoder_cmd, ffmpeg_cmd, loudness_method, read_part
 from .effect_resolver import ResolvedEffects, build_hyper_sinc_cmd
 from .join_ticket import claim_now, is_known, ticket_path
 from .loudness_plan import build_loudness_plan
-from .output_stages import decoded_frames
+from .output_stages import decoded_frames, query_tail
 from .probe import pcm_range, probe_audio_meta_with_channels, probe_duration
 from .route_plan import RoutePlan
 from .validators import fmt_exact_float, normalize_time_seconds
 
 LEAD_IN_SEC = 1.0
 LEAD_IN_LONG_SEC = 3.0  # rooms last up to 2.5 s, narrow bass filters ring for more than a second
+LEAD_IN_MOST_SEC = 15.0  # for a long room correction; the engine takes 16
 LEAD_OUT_SEC = 1.0
 RECORD_SEC = 2.0  # on a worn record the grooves next to each other are heard faintly, 1.8 s before and after
 # Perl stringifies very small seek offsets in scientific notation, just as it does for --start.
@@ -92,6 +93,11 @@ def load_settles_sec(fx: ResolvedEffects) -> float:
         return 0.0
     r_out, (ohms, peak, peak_hz) = float(amp.split(",")[0]), map(float, load.split(":"))
     return 18.0 * (max(peak, ohms) + r_out) / (2.0 * math.pi * 0.6 * peak_hz * (ohms + r_out))
+
+
+def correction_sec(fx: ResolvedEffects, plan: RoutePlan) -> float:
+    """How long a room correction still plays what it has heard."""
+    return (query_tail(fx, plan) or 0) / plan.out_rate if fx.conv_wav else 0.0
 
 
 def ready_sec(fx: ResolvedEffects) -> float:
@@ -182,6 +188,7 @@ def plan_join(
                 join.prev_route = prev_fx, prev_plan, loudness_method(prev_fx, prev_plan, rate, dst)
             its_fx, its_plan = join.prev_route[:2] if join.prev_route else (fx, plan)
             want = LEAD_IN_LONG_SEC if (its_fx.brir_arg or its_fx.conv_wav or its_fx.peq_file) else RECORD_SEC if worn_record else LEAD_IN_SEC
+            want = max(want, min(LEAD_IN_MOST_SEC, LEAD_IN_SEC + correction_sec(its_fx, its_plan)))
             begin = max(float(prev.start or 0), ends - max(want, load_settles_sec(its_fx)))
             if not is_dsd:
                 # A resampler has to begin where it has been at a sample of its own in the conversion of that track.

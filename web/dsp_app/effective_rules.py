@@ -5,8 +5,9 @@ import math
 from pathlib import Path
 
 from . import constants, storage
-from .effect_defaults import drop_unused_load, fill_effect_defaults
+from .effect_defaults import drop_unused_load, drop_usual_style, fill_effect_defaults
 from .field_effects import FIELD_RANGES, drop_inactive_params, is_noop_field
+from .filter_styles import file_of, is_style
 
 
 _PULTEC_KNOB_EPS = 5e-6  # as in hifi_pipeline/constants.py
@@ -254,14 +255,15 @@ def _is_noop_effect(fid: str, st: dict) -> bool:
             mix <= 1e-9 and ct <= 1e-9 and sub == 0 and df <= 1e-9 and ww <= 1e-9
         )
     if fid == "rme_loudness":
+        oky, style = _noop_str_in(st, "style", "rme", constants.VALID_RME_STYLES)
         oks, src = _noop_str_in(st, "source", "auto", constants.VALID_RME_SOURCES)
         okb, bass = _noop_num(st, "bass_db", 7.0, 0.0, 10.0)
         okt, treble = _noop_num(st, "treble_db", 7.0, 0.0, 10.0)
         okr, ref = _noop_num(st, "ref_db", -30.0, -90.0, -20.0)
         okm, mvol = _noop_num(st, "manual_vol_db", -25.0, -120.0, 0.0)
-        if not (oks and okb and okt and okr and okm):
+        if not (oky and oks and okb and okt and okr and okm):
             return False
-        if bass <= 1e-9 and treble <= 1e-9:
+        if style == "rme" and bass <= 1e-9 and treble <= 1e-9:
             return True
         if src == "manual" and mvol >= ref + 20.0 - 1e-9:
             return True
@@ -286,6 +288,11 @@ def _canonicalize_active_effect_for_sig(fid: str, st: dict) -> dict:
             out["peak_ohms"] = min(max(out["peak_ohms"], out["load_ohms"]), 10 * out["load_ohms"])  # as effect_resolver.py does
             if out["peak_ohms"] == out["load_ohms"]:
                 out.pop("peak_hz")
+    elif fid == "rme_loudness":
+        drop_usual_style(out)
+        if out.get("style") == "iso226":  # its boost is not adjustable
+            out.pop("bass_db", None)
+            out.pop("treble_db", None)
     elif fid == "brir":
         room = out.get("room", "reference_room")
         if room == "custom":
@@ -367,12 +374,14 @@ def effective_dsp_signature(
     if up:
         if "r2r_dac" in active_effects:  # it has its own filter, or none
             up["window"] = "nos"
+        if is_style(up.get("window")) and not file_of(up["window"]):
+            up["window"] = "wta"  # which plays without the file
         # Above 1M taps the automatic window is always P20.
         if up.get("window") == "wta" and isinstance(up.get("taps"), int) and up["taps"] > 1048576:
             up["window"] = "p20"
         if up.get("window") == "gauss":
             up["window"] = "gauss150"
-        if up.get("window") in ("nos", "fluency", "apodizing", "gauss150", "gauss180"):
+        if up.get("window") in ("nos", "fluency", "apodizing", "gauss150", "gauss180") or is_style(up.get("window")):
             up.pop("taps", None)
         if up.get("window") != "kaiser":
             up.pop("beta", None)

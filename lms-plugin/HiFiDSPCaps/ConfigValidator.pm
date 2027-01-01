@@ -51,6 +51,7 @@ sub _loadProfiles {
 
 my %VALID_UP_MODES = map { $_ => 1 } qw(pcm192 pcm384 pcm768 dsd256 dsd512);
 my %VALID_WINDOWS  = map { $_ => 1 } qw(wta p20 q20 kaiser fluency apodizing gauss gauss150 gauss180 nos);
+my $STYLE_FILE = qr/\Astyle:[a-z0-9][a-z0-9-]{0,31}\z/;  # as in hifi_pipeline/filter_styles.py; without its file the automatic filter plays
 my %VALID_SHAPERS  = map { $_ => 1 } qw(auto ns192 ns768 tpdf none);
 my %VALID_DSD_MODULATORS = map { $_ => 1 } qw(clans-7 clans-5);
 my %VALID_VOICINGS = map { $_ => 1 } qw(
@@ -94,7 +95,7 @@ sub _validateBuiltinEffectParams {
         my ($oks, $s) = _strictStr($st, 'shaper', 'auto');
         my ($okb, $b) = _strictNum($st, 'beta', 22.0);
         my ($okdm, $dm) = _strictStr($st, 'dsd_modulator', 'clans-7');
-        return ($okm && $VALID_UP_MODES{$m} && $okt && $okw && $VALID_WINDOWS{$w}
+        return ($okm && $VALID_UP_MODES{$m} && $okt && $okw && ($VALID_WINDOWS{$w} || $w =~ $STYLE_FILE)
                 && $oks && $VALID_SHAPERS{$s} && $okb && $b >= 0.0 && $b <= 40.0
                 && $okdm && $VALID_DSD_MODULATORS{$dm}) ? 1 : 0;
     }
@@ -179,13 +180,15 @@ sub _validateBuiltinEffectParams {
         return 1;
     }
     if ($k eq 'rme_loudness') {
-        return 0 unless _hasOnlyKeys($st, qw(enabled source bass_db treble_db ref_db manual_vol_db));
+        return 0 unless _hasOnlyKeys($st, qw(enabled style source bass_db treble_db ref_db manual_vol_db));
+        my ($oky, $style)  = _strictStr($st, 'style', 'rme');
         my ($oks, $src)    = _strictStr($st, 'source', 'auto');
         my ($okb, $bass)   = _strictNum($st, 'bass_db', 7.0);
         my ($okt, $treble) = _strictNum($st, 'treble_db', 7.0);
         my ($okr, $ref)    = _strictNum($st, 'ref_db', -30.0);
         my ($okm, $mvol)   = _strictNum($st, 'manual_vol_db', -25.0);
-        return 0 unless $oks && $okb && $okt && $okr && $okm;
+        return 0 unless $oky && $oks && $okb && $okt && $okr && $okm;
+        return 0 unless $style eq 'rme' || $style eq 'iso226';
         return 0 unless $src eq 'auto' || $src eq 'manual';
         return 0 if $bass < 0.0 || $bass > 10.0 || $treble < 0.0 || $treble > 10.0;
         return 0 if $ref < -90.0 || $ref > -20.0 || $mvol < -120.0 || $mvol > 0.0;
@@ -370,12 +373,13 @@ sub _isNoopEffectForDsd {
         return ($okm && $mix <= 1e-9) ? 1 : 0;
     }
     if ($k eq 'rme_loudness') {
+        my ($oky, $style)  = _strictStr($st, 'style', 'rme');
         my ($oks, $src)    = _strictStr($st, 'source', 'auto');
         my ($okb, $bass)   = _strictNum($st, 'bass_db', 7.0);
         my ($okt, $treble) = _strictNum($st, 'treble_db', 7.0);
         my ($okr, $ref)    = _strictNum($st, 'ref_db', -30.0);
         my ($okm, $mvol)   = _strictNum($st, 'manual_vol_db', -25.0);
-        return 1 if $bass <= 1e-9 && $treble <= 1e-9;
+        return 1 if $style eq 'rme' && $bass <= 1e-9 && $treble <= 1e-9;
         return 1 if $src eq 'manual' && $mvol >= $ref + 20.0 - 1e-9;
         return 0;
     }
@@ -463,7 +467,7 @@ my %CANONICAL_BUILTIN_ENGINES = (
     stereo_field => 'builtin_stereo_field', speaker_phase => 'builtin_speaker_phase',
     crossfeed => 'builtin_crossfeed', loudness_match => 'builtin_loudness_match',
     deemphasis => 'builtin_deemph', phase_invert => 'builtin_phase',
-    camilladsp => 'camilladsp', sox_chain => 'sox',
+    sox_chain => 'sox',
 );
 
 my $CACHED_CATALOG_KEY    = '';
@@ -486,7 +490,7 @@ sub _loadCatalogPolicy {
 
 sub _parseCatalogPolicy {
     my ($efile) = @_;
-    my %ext_ids = (camilladsp => 1, sox_chain => 1);
+    my %ext_ids = (sox_chain => 1);
     my $has_builtin_alias = 0;
     if (defined $efile && -f $efile && open my $fh, '<:raw', $efile) {
         local $/;
@@ -511,9 +515,9 @@ sub _parseCatalogPolicy {
                     $has_builtin_alias = 1 if $CANONICAL_BUILTIN_ENGINES{$id} ne $eng;
                 } elsif ($eng =~ /\Abuiltin_/) {
                     $has_builtin_alias = 1;
-                } elsif ($eng eq 'camilladsp' || $eng eq 'sox' || $eng eq 'cmd') {
+                } elsif ($eng eq 'sox' || $eng eq 'cmd') {
                     $ext_ids{$id} = 1;
-                } else {
+                } elsif ($eng ne 'camilladsp') { # which is no stage ahead of the engine
                     $has_builtin_alias = 1;
                 }
             }
@@ -540,7 +544,7 @@ sub _hasRuntimeFatalConflict {
         return _isNoopEffectForDsd($k, $fx->{$k}) ? 0 : 1;
     };
 
-    # Rule J: declip_restore + any external S32 pre-stage (camilladsp / sox / cmd)
+    # Rule J: declip_restore + any external S32 pre-stage (sox / cmd)
     if ($is_on->('declip_restore')) {
         for my $eid (keys %$ext_ids) {
             return 1 if $is_on->($eid);

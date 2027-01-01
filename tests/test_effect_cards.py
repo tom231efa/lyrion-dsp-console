@@ -4,12 +4,13 @@
     python3 -m unittest tests.test_effect_cards
 """
 
+import itertools
 import re
 import shutil
 import unittest
 
 from tests.test_live_text import CATALOG, STATIC, live_api, page
-from dsp_app import constants as web_constants  # noqa: E402
+from dsp_app import constants as web_constants, effect_defaults, validation  # noqa: E402
 
 # The buttons of a card as the document would find them. Only the attributes in a selector count.
 BUTTONS = """html => {
@@ -30,7 +31,7 @@ BUTTONS = """html => {
 @unittest.skipUnless(live_api and shutil.which("node"), "needs aiohttp and Node")
 class EffectCardTest(unittest.TestCase):
     def test_what_was_clicked_stays_where_it_is(self):
-        """A card that opens above it moves the page instead, also where a click gives no focus; the side column is left alone."""
+        """A card that opens above it moves the page instead; the side column is left alone."""
         moved = page("""catalog => {
             const control = top => ({tagName: 'INPUT', attributes: [{name: 'data-fx', value: 'x'}], getBoundingClientRect: () => ({top}), focus() {}});
             const before = control(300), after = control(560), side = control(400), body = document.activeElement = document.body;
@@ -39,15 +40,49 @@ class EffectCardTest(unittest.TestCase):
             document.getElementById('active-svg').setAttribute = () => {};
             globalThis.CSS = {escape: s => s};
             STATE = {config: {presets: {p: {effects: {}}}}, effects_catalog: catalog}; ACTIVE_PRESET = 'p';
-            return [[before, null], [body, before], [side, null], [body, null]].map(([focused, clicked]) => {
+            return [before, side, body].map(focused => {
                 const moved = [];
                 window.scrollBy = (x, y) => moved.push(y);
-                document.activeElement = focused; CLICKED_EL = clicked;
+                document.activeElement = focused;
                 renderPresetEditor();
                 return moved;
             });
         }""", CATALOG)
-        self.assertEqual(moved, [[260], [260], [], []])
+        self.assertEqual(moved, [[260], [], []])
+
+    def test_page_and_server_refuse_the_same_pairs(self):
+        """Or the page would save what it calls a conflict, or offer what cannot be saved."""
+        on = {e["id"]: {**effect_defaults.EFFECT_DEFAULTS.get(e["id"], {}), "enabled": True} for e in CATALOG}
+        pairs = [{a: on[a], b: on[b]} for a, b in itertools.combinations(on, 2)]
+        issues = page("""(catalog, pairs) => {
+            STATE = {config: {presets: {}}, effects_catalog: catalog};
+            return pairs.map(effects => detectPresetConflicts({effects}));
+        }""", CATALOG, pairs)
+        for pair, shown in zip(pairs, issues):
+            with self.subTest(" + ".join(pair)):
+                try:
+                    validation._validate_preset_switch_rules("p", "p", pair, CATALOG)
+                    refused = False
+                except ValueError:
+                    refused = True
+                self.assertEqual(refused, bool(shown), shown)
+        self.assertGreater(sum(map(bool, issues)), 40)
+
+    def test_a_room_correction_stands_where_it_is_applied(self):
+        """Behind the soundstage, which mixes the channels. A preset of 1.3 may have CamillaDSP next to a room, which plays alone."""
+        catalog = [{**e, "configured": True, "name": e["id"]} for e in CATALOG]
+        chains, live = page("""catalog => {
+            const on = {enabled: true}, xtc = {speaker_xtc: on, quartet_eq: {...on, gains: [0, 3, 0, 0]}, wta_upsampler: {...on, mode: 'pcm192', window: 'wta'}};
+            STATE = {config: {presets: {}}, effects_catalog: catalog};
+            const chain = effects => computeActiveChain({effects});
+            return [[{...xtc, room_fir: on}, {...xtc, camilladsp: on}, {camilladsp: on, brir: on}, {camilladsp: on, brir: {...on, mix: 0}}, {camilladsp: on, room_fir: on}].map(chain),
+                [[], ['camilladsp']].map(more => liveEffectNames({unreported_effects: ['quartet_eq', ...more]}, {room_conv_active: true, field_active: true, r2r_active: true, r2r_mode: 'nos'}))];
+        }""", catalog)
+        for chain, name in zip(chains, ("room_fir", "camilladsp")):
+            self.assertEqual((len(chain), chain[2]), (4, name), chain)
+        self.assertEqual([[x for x in chain if x in ("room_fir", "camilladsp")] for chain in chains[2:]], [[], ["camilladsp"], ["room_fir"]])
+        for names, name in zip(live, ("room_fir", "camilladsp")):
+            self.assertEqual((names[0], names[2]), ("quartet_eq", name), names)
 
     def test_an_effect_says_whether_it_is_set_up(self):
         """The file of the parametric equaliser exists from the start, but holds nothing until the user writes into it."""
@@ -70,15 +105,33 @@ class EffectCardTest(unittest.TestCase):
         self.assertNotIn("已配置", "".join(rows[1]))
         self.assertIn('title="滤波规则 2 条"', rows[3][0])
 
-    def test_a_conflict_takes_one_word_until_the_card_is_open(self):
+    def test_chain_has_what_is_active_in_the_order_of_processing(self):
+        chains = page("""(catalog, cases) => cases.map(([usable, on]) => {
+            STATE = {effects_catalog: catalog.map(e => ({...e, configured: !['room_fir', 'sox_chain'].includes(e.id) || usable}))};
+            const view = signalChainView({headroom_db: -4.5, effects: Object.fromEntries(on.map(id => [id, {enabled: true}]))});
+            return [view.count, ...[...view.html.matchAll(/>([^<]+)<\\/li>/g)].map(m => m[1])];
+        })""", CATALOG, [[False, ["room_fir"]], [True, ["room_fir"]], [True, ["phase_invert", "sox_chain"]], [False, ["sox_chain", "pass_h2"]]])
+        self.assertEqual(chains, [[0, "无生效的效果器"], [1, "房间声学校准"], [2, "SoX 扩展链", "绝对相位翻转"], [1, "Pass -H2 0.50%"]])
+
+    def test_chain_says_what_does_not_concern_every_track(self):
+        html = page("""catalog => {
+            STATE = {effects_catalog: catalog};
+            return [{}, {mode: 'auto_lin'}, {mode: 'minimum'}].map(st => signalChainView({effects: {dsd_plus: {enabled: true}, deemphasis: {enabled: true, ...st}}}).html);
+        }""", CATALOG)
+        self.assertEqual([re.findall(r'<li class="sig-node"([^>]*)>([^<]+)</li>', h) for h in html],
+                         [[(' title="仅处理 DSD 曲目"', "DSD+ 30 kHz"), ("", name)] for name in ("自动去加重", "自动去加重", "去加重")])
+
+    def test_a_conflict_greys_the_switch_and_says_why_to_the_pointer(self):
         row = page("""catalog => {
             const p = {effects: {quartet_eq: {enabled: true}}};
             STATE = {config: {presets: {p}}, effects_catalog: catalog}; ACTIVE_PRESET = 'p';
             return renderFxRow(p, catalog.find(e => e.id === 'pultec_eqp1a'));
         }""", CATALOG)
         why = "「Pultec EQP-1A 均衡」与「Quartet 10 段均衡」不能同时启用"
-        self.assertRegex(row, rf'<span class="badge "[^>]*title="{why}"[^>]*>冲突</span>')
-        self.assertIn(f'<div class="fx-why">{why}</div>', row)
+        self.assertIn(f'<div class="fx-head" title="{why}">', row)
+        self.assertRegex(row, r'<input type="checkbox" role="switch"[^>]* disabled data-conflict-disabled="1"')
+        self.assertNotIn("badge", row)
+        self.assertIn(f'<div class="fx-why">{why}</div>', row)  # for a finger, which has to open the card
         self.assertRegex((STATIC / "effects.css").read_text(), r"\.fx-card:not\(\.enabled\):not\(\.peek\) :is\(\.fx-why,[^{]*\{ display: none; \}")
 
     def test_headphone_on_the_tube_amplifier_can_be_chosen_or_entered(self):
@@ -180,16 +233,39 @@ class EffectCardTest(unittest.TestCase):
         self.assertEqual(sent, [True, False])
         self.assertEqual(locked, [[True, "1"], [False, "0"]])
 
-    def test_players_stand_below_the_live_output(self):
+    def test_what_has_no_effect_is_grey_and_says_why(self):
+        """The filter of a converter takes the place of the one of the upsampler. A number of taps that is not offered stays as it is."""
+        shown = page("""catalog => {
+            const cards = [], at = (more, up) => {
+                const p = {effects: {wta_upsampler: {enabled: true, ...up}, ...more}};
+                STATE = {config: {presets: {p}}, effects_catalog: catalog}; ACTIVE_PRESET = 'p';
+                const html = renderEffectBody(catalog.find(e => e.id === 'wta_upsampler'), p.effects.wta_upsampler);
+                return [...html.matchAll(/<label class="field"([^>]*)>.*?<select[^>]*data-key="(\\w+)"([^>]*)>.*?<option value="([^"]*)" selected>([^<]*)/gs)]
+                    .map(m => [m[2], m[4], m[5], (m[1].match(/title="([^"]+)"/) || [])[1] ?? '', m[3].includes('disabled data-conflict-disabled="1"')]);
+            };
+            return [at({}, {taps: 3000000}), at({r2r_dac: {enabled: true}}, {taps: 4194304}), at({}, {window: 'apodizing', mode: 'dsd256'}), at({r2r_dac: {enabled: true}}, {window: 'nos'})];
+        }""", CATALOG)
+        why = "分立 R-2R 解码启用时不生效"
+        rest = [["mode", "pcm192", "PCM 176.4 / 192 kHz · 24-bit", "", False], ["shaper", "auto", "自动", "", False]]
+        self.assertEqual(shown, [[["window", "wta", "Chord WTA（自动）", "", False], ["taps", "3000000", "2.9M", "", False], *rest],
+                                 [["window", "wta", "Chord WTA（自动）", why, True], ["taps", "4194304", "4M · Quartet", why, True], *rest],
+                                 [["window", "apodizing", "Meridian Apodizing", "", False], ["mode", "dsd256", "DSD256", "", False], rest[1], ["dsd_modulator", "clans-7", "CLANS-7 · 7 阶", "", False]],
+                                 # The OS mode of the converter is refused with this filter, which can therefore be changed.
+                                 [["window", "nos", "NOS 无滤波", "", False], *rest]])
+
+    def test_an_arrow_opens_something(self):
+        arrows = page("""catalog => ['phase_invert', 'pass_h2', 'camilladsp'].map(id => [false, true].map(enabled => {
+            const p = {effects: {[id]: {enabled}}}, item = {...catalog.find(e => e.id === id), configured: true, config_hint: id === 'camilladsp' ? '/a.yml' : ''};
+            STATE = {config: {presets: {p}}, effects_catalog: catalog}; ACTIVE_PRESET = 'p';
+            return renderFxRow(p, item).includes('fx-chevron');
+        }))""", CATALOG)
+        self.assertEqual(arrows, [[True, False], [True, True], [True, True]])
+
+    def test_the_preset_stands_below_the_live_output(self):
         frame = (STATIC / "index.html").read_text()
-        order = re.findall(r'<div id="((?:live|preset)-[\w-]+)"', frame)
-        self.assertEqual(order[:4], ["live-monitor-mount", "preset-players", "preset-monitor", "preset-settings"])
+        self.assertEqual(re.findall(r'<div id="((?:live|preset)-[\w-]+)"', frame)[:2], ["live-monitor-mount", "preset-panel"])
         areas = re.findall(r"grid-template-areas: ([^;]+);", (STATIC / "console.css").read_text())
-        self.assertEqual(len(areas), 3)
-        for narrow in areas[1:]:
-            rows = [row.split() for row in re.findall(r'"([^"]+)"', narrow)]
-            at = next(k for k, row in enumerate(rows) if row[0] == "live")
-            self.assertEqual(rows[at + 1][0], "players")
+        self.assertEqual([re.findall(r'"([^"]+)"', rows) for rows in areas], [["rail rack side"], ["rail rail", "live preset", "rack rack"], ["rail", "live", "preset", "rack"]])
 
 
 if __name__ == "__main__":

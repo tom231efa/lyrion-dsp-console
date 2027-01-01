@@ -41,11 +41,11 @@ read access through that group; run it again after such a folder has been added.
 
 ## Requirements
 
-- The player is connected and switched on, is not in a sync group, and has a local lossless track as its current track.
+- The player is connected and switched on, supports Ogg FLAC, is not in a sync group, and has a local lossless track as its current track.
 - Presets with DSD output are not supported.
 - A clip lasts 10 to 25 seconds, and a test has 10, 16 or 20 questions. The loudness of both presets is matched to within 0.05 dB.
-- A DSD track can only be tested with presets that have upsampling enabled. Without it the player may receive the DSD signal itself,
-  which a PCM clip does not represent.
+- If the player can play the DSD format of the current track itself, both presets need upsampling enabled. Without it the player may
+  receive the DSD signal itself, which a PCM clip does not represent.
 
 ## Meaning of the result
 
@@ -65,7 +65,7 @@ read access through that group; run it again after such a folder has been added.
   at that moment, this is done when it returns.
 - If the track is changed, the queue is cleared or the player joins a sync group during a test, the test ends at once and the player is
   left to its new use.
-- A test does not start when the queue is full, because LMS would drop tracks from it.
+- A test needs two free places in the queue and does not start without them, because LMS would drop tracks from it.
 - The volume is never changed.
 
 ## Resources

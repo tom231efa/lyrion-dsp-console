@@ -5,6 +5,7 @@ every effect by itself and without upsampling, and the signal chain of the prese
     HYPER_SINC=/path/to/hyper-sinc DSD_PLUS=/path/to/dsd-plus SOX_DSD=/path/to/sox-dsd python3 -m unittest tests.test_live_text
 """
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -97,11 +98,11 @@ EFFECTS = {
     "wta_upsampler": ({"taps": 1048576}, "1M P20"), "chord_voicing": ({}, None), "dsd_plus": ({}, None), "declip_restore": ({}, "削波重建"),
     "tube_300b": ({}, None), "pass_h2": ({}, None), "pultec_eqp1a": ({"hf_boost": 3.0}, None), "neve_1073": ({}, None), "otl_hd820": ({}, None),
     "rme_loudness": ({"source": "manual", "manual_vol_db": -40.0}, None), "linkwitz_transform": ({}, None), "analog_tape": ({}, None),
-    "r2r_dac": ({}, "R-2R TDA1541A NOS"), "turntable_vinyl": ({}, "Linn Sondek LP12 黑胶"), "shellac_78": ({}, "虫胶唱片 1926 留声机"), "quartet_eq": ({"lf": "10"}, None), "mojo2_uhd_dsp": ({"g20k": 2}, None),
+    "r2r_dac": ({}, "R-2R TDA1541A NOS"), "turntable_vinyl": ({}, "Linn Sondek LP12 黑胶"), "shellac_78": ({}, "虫胶唱片（1926 留声机）"), "quartet_eq": ({"lf": "10"}, None), "mojo2_uhd_dsp": ({"g20k": 2}, None),
     "crossfeed": ({"level": "high"}, None), "brir": ({"room": "studio_nearfield"}, "BRIR 近场监听 100%"), "headphone_target": ({}, "声场处理"),
     "speaker_xtc": ({}, "声场处理"), "stereo_field": ({}, "声场处理"), "speaker_phase": ({}, "声场处理"),
     "loudness_match": ({}, ""),  # other lines tell of it
-    "deemphasis": ({"mode": "minimum"}, None), "phase_invert": ({}, None), "peq": ({}, None), "room_fir": ({}, None), "sox_chain": ({}, "外部效果"),
+    "deemphasis": ({"mode": "minimum"}, None), "phase_invert": ({}, None), "peq": ({}, None), "room_fir": ({}, None), "sox_chain": ({}, "外部效果器"),
 }
 
 
@@ -143,7 +144,7 @@ class LiveTextTest(unittest.TestCase):
     @unittest.skipUnless(DSD_READY, "needs a dsd-plus binary")
     def test_every_effect_is_named(self):
         catalog = {e["id"]: e for e in json.loads((self.box / "effects.json").read_text())["effects"]}
-        self.assertEqual(set(EFFECTS), set(catalog) - {"camilladsp"})  # which is another program, like SoX
+        self.assertEqual(set(EFFECTS), set(catalog) - {"camilladsp"})  # for which a program has to be installed
         (self.box / "peq.txt").write_text("Filter 1: ON PK Fc 100 Hz Gain -3 dB Q 1\n")
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anoisesrc=r=44100:a=0.1:d=0.02", "-ac", "2", str(self.box / "room.wav")], check=True)
         catalog["peq"]["config"]["file"], catalog["room_fir"]["config"]["wav"] = str(self.box / "peq.txt"), str(self.box / "room.wav")
@@ -159,9 +160,25 @@ class LiveTextTest(unittest.TestCase):
         self.assertEqual(self.texts([self.played(dip), self.played({**dip, "otl_hd820": {}})]), ["耳机目标曲线", "OTL 胆机耳放 · 耳机目标曲线"])
         self.assertEqual(self.texts([several], catalog=None), [""])  # until the page has the names
 
+    def test_the_engine_takes_camilladsp_for_a_room_correction(self):
+        room = {"room_conv_active": True}
+        self.assertEqual(self.texts([({"unreported_effects": more}, room) for more in ([], ["camilladsp"])]), ["房间声学校准", "CamillaDSP 扩展"])
+
     def test_filters_of_a_fixed_length(self):
         windows = ("nos", "fluency", "apodizing", "gauss150", "gauss180")
         self.assertEqual(self.texts([self.played({"wta_upsampler": {"window": w}}) for w in windows]), ["NOS", "Fluency", "Apodizing", "Gauss-150", "Gauss-180"])
+
+    def test_a_filter_from_a_file_keeps_the_name_that_it_had_when_the_track_began(self):
+        route, telemetry = self.played({"wta_upsampler": {"window": "style:lucid"}})
+        file = test_pipeline.REPO / "filter-styles/lucid.txt"
+        want = next(line.split(None, 1)[1] for key in ("short.zh ", "short ", "name.zh ", "name ") for line in file.read_text(encoding="utf-8").splitlines() if line.startswith(key))
+        with mock.patch("dsp_app.filter_styles.about", side_effect=AssertionError):
+            self.assertEqual(live_api.filter_styles.with_title(telemetry, route)["window_name"], want)
+            asked = {"players": {"players_loop": [{"playerid": "02:00:00:00:00:01", "connected": 1}]}, "status": {"mode": "play"}}
+            with (mock.patch.object(live_api, "_rpc_call", mock.AsyncMock(side_effect=lambda _sess, _who, cmd, **_: asked[cmd[0]])),
+                  mock.patch.object(live_api, "_read_live_disk_bundle", return_value=({}, {}, {}, "", {}, False)),
+                  mock.patch.object(live_api, "_merge_live_telemetry", return_value=(route, telemetry, True, 0, "ok"))):
+                self.assertEqual(asyncio.run(live_api._collect_live_snapshot(None))["players"][0]["telemetry"]["window_name"], want)
 
     @unittest.skipUnless(DSD_READY, "needs a dsd-plus binary")
     def test_everything_is_told_whatever_the_track(self):
@@ -203,8 +220,8 @@ class LiveTextTest(unittest.TestCase):
         path = self.box / "tone.wav"
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=1000:r=44100:d=2", "-af", "volume=0.1", "-ac", "2", "-c:a", "pcm_s24le", str(path)], check=True)
         level = lambda wav: float(subprocess.run(["ffmpeg", "-i", wav, "-af", "atrim=0.5:1.5,volumedetect", "-f", "null", "-"], capture_output=True, text=True).stderr.split("mean_volume:")[1].split()[0])
-        for effects, made in (({}, ""), ({"turntable_vinyl": {}}, "余量 -4.5 dB · 效果预留 -"), ({"speaker_xtc": {}}, "余量 -4.5 dB · 效果预留 -"),
-                              ({"turntable_vinyl": {}, "loudness_match": {}}, "余量 -4.5 dB · 效果预留 -")):
+        for effects, made in (({}, ""), ({"turntable_vinyl": {}}, "余量 -4.5 dB · 效果器余量 -"), ({"speaker_xtc": {}}, "余量 -4.5 dB · 效果器余量 -"),
+                              ({"turntable_vinyl": {}, "loudness_match": {}}, "余量 -4.5 dB · 效果器余量 -")):
             with self.subTest(effects):
                 with (self.box / "out.wav").open("wb") as heard:
                     _route, telemetry = self.played(effects, out="wav", path=path, stdout=heard)
@@ -232,11 +249,25 @@ class LiveTextTest(unittest.TestCase):
               .map(([dec_rate, decode_method]) => {
                 patchLiveDom({players: [{id: 'm', name: 'M', connected: true, mode: 'play', track: {title: 'T'},
                     route: {preset_id: 'p', dec_rate, decode_method, out_rate: 192000, format: 'wav'}}]});
-                return [LAST_CURVE_CTX.fMax, document.getElementById('tel-extra-lbl').textContent, LAST_CURVE_CTX.evalDb(10000)];
+                return [LAST_CURVE_CTX.fMax, LAST_CURVE_CTX.evalDb(10000)];
               });
         }""")
-        self.assertAlmostEqual(data[1][2], -2.28, delta=0.02)  # 96 kHz engine, either phase mode
-        self.assertEqual([row[:2] for row in data], [[22050, "数字余量"], [48000, "45 kHz"], [30000, "数字余量"], [50000, "45 kHz"]])
+        self.assertAlmostEqual(data[1][1], -2.28, delta=0.02)  # 96 kHz engine, either phase mode
+        self.assertEqual([row[0] for row in data], [22050, 48000, 30000, 50000])
+
+    def test_the_chart_says_for_which_rate_it_is_only_where_that_matters(self):
+        """A converter without oversampling takes the rate of the track; its value under the pointer stands in the same place."""
+        notes = page("""() => {
+            const note = () => document.getElementById('chart-note').textContent, seen = [];
+            document.getElementById('active-svg').setAttribute = () => {};
+            for (const [effects, source] of [[{pass_h2: {enabled: true}}, null], [{r2r_dac: {enabled: true, mode: 'nos'}}, null], [{r2r_dac: {enabled: true, mode: 'nos'}}, {preset: 'p', mac: 'm', rate: 96000}]]) {
+                STATE = {config: {presets: {p: {effects}}}, effects_catalog: []}; ACTIVE_PRESET = 'p'; PLAYING_SOURCE = source;
+                renderCurveSvg(); seen.push(note());
+                setCurveReadout('1 kHz'); seen.push(note()); setCurveReadout(''); seen.push(note());
+            }
+            return seen;
+        }""")
+        self.assertEqual(notes, ["", "1 kHz", "", "44.1k 预览", "1 kHz", "44.1k 预览", "", "1 kHz", ""])
 
     def test_ie900_replaces_the_hd820_dip_with_the_automatic_target(self):
         target, card, chain, models, notes, notice = page("""async catalog => {
@@ -250,13 +281,11 @@ class LiveTextTest(unittest.TestCase):
             load('app_controller.js');
             await new Promise(done => setImmediate(done));
             const item = catalog.find(c => c.id === 'headphone_target');
-            const note = card => card.match(/fx-note">([^<]*)/)[1];
-            const before = note(renderEffectBody(item, hp));
             let notice;
             globalThis.toast = msg => { notice = msg; };
             setEffectField('headphone_target', 'model', 'ie900');
             const card = renderEffectBody(item, hp);
-            const notes = [item.vendor, item.official_desc, before, note(card)];
+            const notes = [item.vendor, item.official_desc];
             return [hp, card, computeActiveChain(p), Object.values(HEADPHONE_MODELS), notes, notice];
         }""", CATALOG)
         self.assertEqual(target, {"enabled": True, "model": "ie900", "target": "auto", "strength": 0.5})
@@ -283,7 +312,7 @@ class LiveTextTest(unittest.TestCase):
                 const out = [], chains = [];
                 for (const [id, p] of Object.entries(config.presets)) {
                     ACTIVE_PRESET = id;
-                    out.push(renderRackHtml(p), renderPlayersHtml(), renderMonitorHtml(p), renderSettingsHtml(p), ...catalog.map(it => renderEffectBody(it, p.effects[it.id] || {})));
+                    out.push(renderRackHtml(p), renderPresetPanelHtml(p), ...catalog.map(it => renderEffectBody(it, p.effects[it.id] || {})));
                     chains.push(computeActiveChain(p).join(' · '));
                 }
                 renderPresetBar(); renderDevicesTab();
@@ -430,11 +459,41 @@ class LiveTextTest(unittest.TestCase):
 
     def test_formats_and_numbers(self):
         self.assertEqual(page("() => liveFmtType('alcx')"), "ALAC")
-        said = page("""() => [liveInputText({track: {type: 'flc', samplerate: 96000, samplesize: 24, channels: 2}}, true),
-            liveOutputText({format: 'wav', out_rate: 768000, out_bits: 24}, {shaper: 'ns768'}), liveOutputText({format: 'flc', out_rate: 44100, native_passthrough: true}),
-            liveFmtDb(-0.04, 1), liveFmtDb(0.05, 1), signedNum(-0.004, 2), tapShortLabel(2097152), tapShortLabel(3145728 / 2)]""")
+        said = page("""() => [[{type: 'flc', samplerate: 96000, samplesize: 24, channels: 2}], [{type: 'flc', samplerate: 96000, samplesize: 24, channels: 2}, true], [{type: 'mp3', samplerate: 44100, samplesize: 16, channels: 1}, true]].map(([track, brief]) => liveInputText({track}, brief)).concat(
+            [[{format: 'wav', out_rate: 768000, out_bits: 24}, {shaper: 'ns768'}], [{format: 'flc', out_rate: 44100, native_passthrough: true}], [{format: 'dsf', out_rate: 352800, dsd_out_rate: 11289600, dsd_modulator: 'clans-7'}]].flatMap(([route, tel]) => [liveOutputText(route, tel), liveOutputText(route, tel, true)]),
+            liveFmtDb(-0.04, 1), liveFmtDb(0.05, 1), signedNum(-0.004, 2), tapShortLabel(2097152), tapShortLabel(3145728 / 2))""")
         self.assertEqual([x.replace("\u00a0", " ") for x in said],
-                         ["FLAC · 96 kHz · 24-bit · 2ch", "WAV · 768 kHz · 24-bit · 15 阶噪声整形", "FLAC · 44.1 kHz · 原码直通", "0.0 dB", "+0.1 dB", "0.00", "2M", "1.5M"])
+                         ["FLAC · 96 kHz · 24-bit · 2ch", "96 kHz · 24-bit", "MP3 · 44.1 kHz · 16-bit · 1ch", "WAV · 768 kHz · 24-bit · 15 阶噪声整形", "768 kHz · 24-bit", "FLAC · 44.1 kHz · 原码直通", "",
+                          "DSD256 DSF · CLANS-7 (PCM 352.8 kHz)".replace(" (", "（").replace(")", "）"), "DSD256", "0.0 dB", "+0.1 dB", "0.00", "2M", "1.5M"])
+
+    @unittest.skipUnless(os.access(test_pipeline.SOX_DSD, os.X_OK) and Path("/proc/self/schedstat").exists(), "needs sox-dsd and the figures of the Linux scheduler")
+    def test_speed_of_dsd_output_is_that_of_the_slower_part(self):
+        """With DSD output, the modulator takes longer than the engine. Through a file (with an external program) and through the pipe."""
+        song = self.track("long", test_pipeline.PipelineJoinTest.recording(12.0, self.RATE))
+        up = {"wta_upsampler": {"mode": "dsd256", "taps": 1048576}}
+        for more in ({}, {"sox_chain": {}}):
+            if more:
+                catalog = json.loads((self.box / "effects.json").read_text())
+                next(e for e in catalog["effects"] if e["id"] == "sox_chain")["config"]["args"] = "gain -3"
+                (self.box / "effects.json").write_text(json.dumps(catalog))
+            begun = time.monotonic()
+            route, _ = self.played({**up, **more}, out="dsf", path=song)
+            with self.subTest(more):
+                self.assertGreater(route["dsd_speed"], 12.0 / (time.monotonic() - begun))  # which includes the start of everything
+                self.assertLess(route["dsd_speed"], 50)
+        self.assertIsNone(self.played({"wta_upsampler": {}}, path=song)[0]["dsd_speed"])
+        shown = page("""cases => cases.map(([engine, dsd_speed, dsd_out_rate]) => {
+            livePatchLevels({volume: 100}, {dsp_realtime_factor: engine}, {dsd_out_rate, dsd_speed}, '—');
+            return [elements['live-rt'].textContent || elements['live-rt'].innerHTML, elements['live-rt'].parentElement?.hidden];
+        })""", [[12.3, 1.084, 22579200], [1.2, 3.3, 11289600], [12.3, None, 11289600], [12.3, None, 0], [None, 3.3, 11289600]])
+        self.assertEqual([text for text, _ in shown], ["1.08×", "1.20×", "—", "12.3×", "—"])
+
+    def test_cover_as_the_music_server_names_it(self):
+        for item, cover in (({"coverid": "30504ea1"}, "30504ea1"), ({"coverid": "-9", "artwork_url": "/imageproxy/x/image.png"}, "/imageproxy/x/image.png"),
+                            ({"artwork_url": "0"}, ""), ({"artwork_url": 0, "coverid": -93845}, "-93845"), ({"coverid": None}, ""),
+                            ({"artwork_url": ["x"], "coverid": "7a"}, "7a"), ({"artwork_url": True}, ""), ({"artwork_url": "a\ud800b"}, "ab")):
+            with self.subTest(item):
+                self.assertEqual(live_api._extract_track_info({"playlist_loop": [item]})["cover"], cover)
 
     def test_readings_last_until_the_track_ends(self):
         """The engine reports nothing for up to 15 s while it hands over the end of a track, nothing at all once it is done,
@@ -475,7 +534,7 @@ class LiveTextTest(unittest.TestCase):
         marked = page("""catalog => [[0, 0], [0.25, 0.2], [0.26, 0.2], [0.55, 0.45], [0.55, 0.46], [0.85, 0.75]].map(([defects, wow]) =>
             (renderEffectBody(catalog.find(c => c.id === 'turntable_vinyl'), {enabled: true, defects, wow}).match(/tt-cond-btn active".*?>([^<]+)/) || [])[1] ?? '')""",
                       CATALOG)
-        self.assertEqual(marked, ["纯净（关闭）", "全新首版", "", "经典唱片", "", "复古珍藏"])
+        self.assertEqual(marked, ["纯净（关闭）", "全新唱片", "", "经典唱片", "", "老旧唱片"])
 
     def test_custom_room_list_can_arrive_after_the_preset(self):
         results = page("""async () => {
@@ -515,8 +574,7 @@ class LiveTextTest(unittest.TestCase):
             patchLiveDom(copied); said.push(at.splice(0));
             copied.players[0].route.out_rate = 2822400; patchLiveDom(copied); said.push(at.splice(0));
             ACTIVE_PRESET = 'q'; patchLiveDom(live(96000)); said.push(at, previewRate());
-            patchLiveDom({players: [], partial: true}); said.push(document.getElementById('live-track-title').textContent);
-            patchLiveDom({players: [], partial: false}); said.push(document.getElementById('live-track-title').textContent);
+            for (const partial of [true, false]) { patchLiveDom({players: [], partial}); said.push(document.getElementById('live-track-sub').innerHTML.replace(/<[^>]+>/g, '')); }
             return said;
         }""")
         self.assertEqual(said, [[96000, 192000, 44100, 192000, 44100, 0], [48000, 192000], [44100, 0], [], 44100, "无法连接音乐服务，正在重试", "暂无在线播放器"])
@@ -569,7 +627,7 @@ class LiveTextTest(unittest.TestCase):
         """What the button that opens the panel says of each of these, and its tip."""
         return page("""async (script, players) => {
             globalThis.LMS_LANG = 'ZH_CN'; document.currentScript = {src: 'http://lms/x.js?panel=/dsp/'}; document.head = {insertBefore() {}}; document.createElement = () => ({});
-            const said = [], part = {'.hifi-mode-label': {}, '.hifi-dot': {style: {}}}, chip = {querySelector: name => part[name]};
+            const said = [], part = {'.hifi-mode-label': {}}, chip = {querySelector: name => part[name]};
             document.getElementById = id => (id === 'hifi-dsp-chip' ? chip : null);
             window.innerWidth = 1000; window.localStorage = {getItem: () => '1', setItem() {}}; globalThis.localStorage = window.localStorage;
             globalThis.setTimeout = () => 0; globalThis.clearInterval = () => {}; globalThis.clearTimeout = () => {};
@@ -588,33 +646,34 @@ class LiveTextTest(unittest.TestCase):
         """MP3, radio and streams do not pass through the effects, whatever the preset of the player."""
         alone = {"route": None, "telemetry": None, "fresh": False, "freshness_reason": "no_live_route"}
         said = self.button([{**alone, "track": {"type": "mp3", "samplerate": 44100}}, {**alone, "mode": "pause", "track": {"type": "aac", "samplerate": 0}},
-                            {**alone, "track": {"type": "", "samplerate": 0}}, {**alone, "freshness_reason": "awaiting_sidecar"}])
+                            {**alone, "track": {"type": "", "samplerate": 0}}, {**alone, "freshness_reason": "awaiting_sidecar"},
+                            {"route": {"native_passthrough": True, "out_rate": 96000, "format": "flc"}, "telemetry": None, "fresh": False}])
         opens = "点击打开 DSP 控制台"
-        self.assertEqual(said, [["44.1k · 未处理", f"音源：44.1k MP3，未经效果处理 · {opens}"], ["AAC · 未处理", f"音源：AAC，未经效果处理 · {opens}"],
-                                ["未处理", opens], ["方案", f"输出：FLAC → DSP\n方案：方案\n{opens}"]])
+        self.assertEqual(said, [["未处理", f"音源：44.1k MP3，未经效果器处理 · {opens}"], ["未处理", f"音源：AAC，未经效果器处理 · {opens}"],
+                                ["未处理", opens], ["方案", f"输出：FLAC → DSP\n方案：方案\n{opens}"], ["方案", f"输出：96k FLAC 原码直通\n方案：方案\n{opens}"]])
 
     @unittest.skipUnless(DSD_READY, "needs a dsd-plus binary")
     def test_button_in_the_music_library(self):
-        """The button tells of the same sound as the panel, in the same words."""
+        """The button names the preset, and its tip tells of the same sound as the panel, in the same words."""
         room, tube = {"brir": {}, "otl_hd820": {}, "loudness_match": {}}, {"tube_300b": {}, "wta_upsampler": {"mode": "pcm768", "taps": 16777216}}
-        cases = [self.played(room), self.played(tube, out="wav"), self.played({"wta_upsampler": {"window": "fluency"}}), self.played({"tube_300b": {}}),
-                 self.played({"wta_upsampler": {}, "dsd_plus": {}}, path=self.dsd_track()), self.played({"turntable_vinyl": {}}),
-                 self.played({"wta_upsampler": {"taps": 1015808}}),
-                 self.played({"wta_upsampler": {"mode": "pcm192", "taps": 1048576}, "shellac_78": {}})]
+        cases = [self.played(room), self.played(tube, out="wav"), self.played({"wta_upsampler": {}, "dsd_plus": {}}, path=self.dsd_track())]
         said = self.button([{"route": route, "telemetry": telemetry, "fresh": True} for route, telemetry in cases])
         gain = cases[0][1]["loudness_total_gain_db"]
-        self.assertEqual([label for label, _ in said], [
-            f"44.1k · BRIR · 响度 {gain:+.1f} dB", "705.6k · 16M P20", "176.4k · Fluency", "44.1k · 方案",
-            "176.4k · 方案", "44.1k · 黑胶", "176.4k · 1.01M P20", "176.4k · 虫胶",
-        ])
-        self.assertIn("44.1k FLAC\n", said[0][1])
+        self.assertEqual([label for label, _ in said], ["方案"] * 3)
+        for (_, tip), output in zip(said, ("44.1k FLAC", "705.6k WAV", "176.4k FLAC")):
+            self.assertRegex(tip, rf"^输出：(.* → )?{output}\n方案：方案\n")
         self.assertIn(f"BRIR：参考听音室（100%）\n响度：自动 {gain:+.1f} dB\n", said[0][1])
+        self.assertEqual([re.findall("滤波：(.*)", tip) for _, tip in said], [[], ["16M P20"], []])  # the last one is not upsampled
+        told = [{"window": window, "requested_taps": taps, "actual_taps": 9, **more} for window, taps, more in (
+            ("p20", 1015808, {}), ("q20", 163840, {}), ("kaiser", 2097152, {}), ("apodizing", 4194304, {}), ("style:lucid", 0, {"window_name": "清透"}), ("p20", 4194304, {"r2r_active": True}))]
+        said = self.button([{"route": cases[1][0], "telemetry": tel, "fresh": True} for tel in told])
+        self.assertEqual([re.findall("滤波：(.*)", tip) for _, tip in said], [["1.01M P20"], ["164k Q20"], ["2M Kaiser"], ["Apodizing"], ["清透"], []])
 
     def test_button_follows_the_player_of_its_page(self):
         """Two windows of a browser may show two players; the button tells of the one beside it, at once after a change, and only where there is room."""
         said = page("""async script => {
             globalThis.LMS_LANG = 'ZH_CN'; document.currentScript = {src: 'http://lms/x.js?panel=/dsp/'}; document.head = {insertBefore() {}};
-            const label = {}, dot = {style: {}}, chip = {querySelector: name => ({'.hifi-mode-label': label, '.hifi-dot': dot})[name] ?? null, addEventListener(on, f) { chip.click = f; }, remove() { shown = null; }};
+            const label = {}, chip = {querySelector: name => (name === '.hifi-mode-label' ? label : null), addEventListener(on, f) { chip.click = f; }, remove() { shown = null; }};
             const bar = {querySelectorAll: () => [], appendChild(x) { shown = x; }}, on = {}, opened = [], said = []; let shown = null, tick;
             document.getElementById = id => (id === 'hifi-dsp-chip' ? shown : null); document.querySelector = () => bar; document.createElement = tag => (tag === 'button' ? chip : {});
             window.innerWidth = 1000; window.localStorage = {getItem: k => (k.endsWith('::player') ? 'b' : k.startsWith('hifi') ? '1' : null), setItem() {}};
@@ -648,7 +707,7 @@ class LiveTextTest(unittest.TestCase):
         cases = [plain, self.played({}, out="wav"), self.played(idle, *joined), self.played({}, headroom_db=-6.0), self.played({}, out="mp3"),
                  self.played({}, *joined, max_rate=22050), self.played({}, out="dsf")]
         said = self.texts(cases)
-        self.assertEqual(said, ["未启用效果"] * 3 + ["音量降低 6 dB", "MP3 编码", "采样率转换", "PCM 转 DSD"])
+        self.assertEqual(said, ["无生效的效果器"] * 3 + ["音量降低 6 dB", "MP3 编码", "采样率转换", "PCM 转 DSD"])
         self.assertEqual(self.texts([self.played({}, path=self.dsd_track())]), ["DSD 转 PCM"])
         # What an older engine or pipeline does not tell of is not taken for untouched.
         route, telemetry = plain

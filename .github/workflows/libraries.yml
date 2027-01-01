@@ -1,0 +1,32 @@
+# Builds the libraries that the plug-in is linked with ahead, so that a release takes less time. A tag can use only what was kept by the
+# default branch: push the branch first, and the tag when this has run. GitHub forgets what nobody has used for seven days.
+name: Libraries
+
+on:
+  push:
+    branches: [release]
+  schedule:
+    - cron: '17 3 * * 1,4'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  libraries:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Libraries
+        id: kept
+        uses: actions/cache@v6
+        with:
+          path: packaging/cache
+          key: libraries-${{ hashFiles('packaging/build.sh', 'packaging/sources.tsv', 'packaging/python-requirements.txt', 'packaging/steps/*', 'packaging/notices/**') }}
+
+      - name: Build
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: packaging/build.sh "$(nproc)" deps

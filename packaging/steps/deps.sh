@@ -71,7 +71,8 @@ cmake_lib() { # <directory> <options...>   for the baseline x86-64: these librar
  done
  for part in magic png ladspa mad id3tag lame twolame libltdl; do without+=("--without-$part"); done
  quiet ./configure --disable-shared --enable-static "${without[@]}" CFLAGS="-O3 -march=x86-64-v3 -fPIE" \
-     LDFLAGS="-L$PWD/static -pie -Wl,-z,relro,-z,now,-z,x86-64-v3"
+     LIBS="-lpthread -ldl" LDFLAGS="-L$PWD/static -pie -Wl,-z,relro,-z,now,-z,x86-64-v3"
+ grep -q "^OPENMP_CFLAGS='-fopenmp'" config.log  # or it would quietly be built without threads
  for folder in libgsm lpc10; do quiet make -j "$JOBS" -C "$folder"; done
  quiet make -j "$JOBS" -C src sox
  cp src/sox $P/bin/sox-dsd)

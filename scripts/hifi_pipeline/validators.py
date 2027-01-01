@@ -4,6 +4,7 @@ from decimal import ROUND_DOWN, Decimal, InvalidOperation
 import math
 
 from . import constants
+from .filter_styles import is_style
 from .route_context import is_safe_brir_basename
 
 
@@ -78,6 +79,12 @@ def strict_enum(st: dict, key: str, default: str, allowed: tuple[str, ...], labe
     if not isinstance(val, str) or val not in allowed:
         raise ValueError(f"{label}.{key} must be one of {allowed}, got {val!r}")
     return val
+
+
+def upsampler_window(st: dict) -> str:
+    """One of the built-in filter styles, or the name of one that is a file, there or not."""
+    window = st.get("window")
+    return window if is_style(window) else strict_enum(st, "window", "wta", constants.VALID_WINDOWS, "wta_upsampler")
 
 
 def fmt_exact_float(x: float) -> str:
@@ -230,7 +237,7 @@ def validate_builtin_params(eng_name: str, st_obj: dict, cat_item: dict) -> None
         )
         strict_enum(st_obj, "mode", "pcm192", constants.VALID_UP_MODES, "wta_upsampler")
         strict_int_range(st_obj, "taps", 4194304, 26368, 33554432, "wta_upsampler")
-        strict_enum(st_obj, "window", "wta", constants.VALID_WINDOWS, "wta_upsampler")
+        upsampler_window(st_obj)
         strict_enum(st_obj, "shaper", "auto", constants.VALID_SHAPERS, "wta_upsampler")
         strict_float(st_obj, "beta", 22.0, 0.0, 40.0, "wta_upsampler")
         strict_enum(st_obj, "dsd_modulator", "clans-7", constants.VALID_DSD_MODULATORS, "wta_upsampler")
@@ -274,7 +281,8 @@ def validate_builtin_params(eng_name: str, st_obj: dict, cat_item: dict) -> None
                 if not math.isfinite(fx_g) or fx_g < -18.0 or fx_g > 18.0:
                     raise ValueError(f"quartet_eq.gains[{idx}] out of range [-18, 18]: {gv!r}")
     elif eng_name == "builtin_rme_loudness":
-        check_allowed_keys(st_obj, {"enabled", "source", "bass_db", "treble_db", "ref_db", "manual_vol_db"}, "rme_loudness")
+        check_allowed_keys(st_obj, {"enabled", "style", "source", "bass_db", "treble_db", "ref_db", "manual_vol_db"}, "rme_loudness")
+        strict_enum(st_obj, "style", "rme", constants.VALID_RME_STYLES, "rme_loudness")
         strict_float(st_obj, "bass_db", 7.0, 0.0, 10.0, "rme_loudness")
         strict_float(st_obj, "treble_db", 7.0, 0.0, 10.0, "rme_loudness")
         strict_float(st_obj, "ref_db", -30.0, -90.0, -20.0, "rme_loudness")

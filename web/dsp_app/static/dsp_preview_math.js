@@ -354,6 +354,7 @@ function interpMagDb(f, upSt, fsIn = 44100, ratio = 4) {
     return 20 * Math.log10(Math.max(Math.abs(sum) / R, 1e-6));
   }
   if (win === 'apodizing') return apodizingDb(f, fsIn, R);
+  if (win.startsWith('style:')) return styleMagDb(f, win, fsIn, R);
   if (win === 'gauss' || win === 'gauss150' || win === 'gauss180') {
     if (R <= 1) return 0;
     const fNorm = f / fsIn;
@@ -366,7 +367,7 @@ function interpMagDb(f, upSt, fsIn = 44100, ratio = 4) {
 }
 
 function rmeShelfDb(f, fc, gainDb, high, fs = 44100, Q = 0.7) {
-  if (!gainDb || Math.abs(gainDb) < 1e-9 || f >= 0.49 * fs) return 0;
+  if (!gainDb || Math.abs(gainDb) < 1e-9 || f > 0.5 * fs) return 0;
   const A = 10 ** (gainDb / 40);
   const t = Math.tan(Math.PI * fc / fs);
   const s = high ? (1 / Math.sqrt(A)) : Math.sqrt(A);
@@ -381,10 +382,14 @@ function rmeShelfDb(f, fc, gainDb, high, fs = 44100, Q = 0.7) {
   return 10 * Math.log10((nr * nr + ni * ni) / Math.max(dr * dr + di * di, 1e-30));
 }
 
+// The low and the high shelf at full boost as [Hz, dB, Q], the same as in RmeLoudness::configure().
+const loudnessShelves = (st, fs) => (st.style === 'iso226' ? [[130, 11.5, 0.35], [10000, fs > 20000 ? 4 : 0, 0.85]]
+  : [[70, Number(st.bass_db ?? 7), 0.7], [3500, Number(st.treble_db ?? 7), 0.7]]);
+
 function rmeLoudnessMagDb(f, st, fs = 44100, volInfo = null) {
   if (!st || !st.enabled) return 0;
-  const bass = Number(st.bass_db ?? 7), treble = Number(st.treble_db ?? 7);
-  if (bass <= 1e-9 && treble <= 1e-9) return 0;
+  const [low, high] = loudnessShelves(st, fs);
+  if (low[1] <= 1e-9 && high[1] <= 1e-9) return 0;
   const ref = Number(st.ref_db ?? -30);
   let vol = ref;
   if (st.source === 'manual') {
@@ -394,7 +399,7 @@ function rmeLoudnessMagDb(f, st, fs = 44100, volInfo = null) {
   }
   const w = Number.isFinite(vol) ? Math.max(0, Math.min(1, (ref + 20 - vol) / 20)) : (vol < 0 ? 1 : 0);
   if (w <= 1e-9) return 0;
-  return rmeShelfDb(f, 70, w * bass, false, fs, 0.7) + rmeShelfDb(f, 3500, w * treble, true, fs, 0.7);
+  return rmeShelfDb(f, low[0], w * low[1], false, fs, low[2]) + rmeShelfDb(f, high[0], w * high[1], true, fs, high[2]);
 }
 
 // Shared ascending-power u-plane polynomial helpers (exact match to C++ hyper_sinc.cpp < 1e-8 dB)

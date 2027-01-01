@@ -29,9 +29,10 @@ def note(settings, track: str, kind: tuple) -> str:
 def still_as_noted(noted: str) -> bool:
     """Whether the settings, the filters and the file are still what they were, as far as that can be heard."""
     places, order, track, sound = json.loads(noted)
-    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from hifi_pipeline import constants
+
+    tell, constants.tell = constants.tell, lambda text: None  # the track itself has said what there is to say about its files
     try:
-        from hifi_pipeline import constants
         from hifi_pipeline.probe import probe_audio_meta_with_channels
         from hifi_pipeline.settings import Order, Settings, sound_of
 
@@ -39,8 +40,10 @@ def still_as_noted(noted: str) -> bool:
         rate, preemph, is_dst, fmt, _samples, _be, ok, channels = probe_audio_meta_with_channels(track, "")
         return ok and sound_of(Settings.read(Order(**order)), track, (rate, fmt, preemph, is_dst, channels)) == sound
     except Exception as exc:  # whatever is wrong with the settings now, the track can still play its own decay
-        sys.stderr.write(f"hifi-pipeline: not running into the next track: {exc}\n")
+        tell(f"not running into the next track: {exc}")
         return False
+    finally:
+        constants.tell = tell
 
 
 def rename(old: str, new: str) -> bool:
@@ -55,7 +58,9 @@ def output_of(cmd: list[str]) -> bytes:
     try:
         decoder = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     except OSError as exc:
-        sys.stderr.write(f"hifi-pipeline: cannot decode the next track: {exc}\n")
+        from hifi_pipeline.constants import tell
+
+        tell(f"cannot decode the next track: {exc}")
         return b""
     try:
         audio = decoder.communicate(timeout=PATIENCE_SEC)[0]
@@ -84,6 +89,7 @@ def hand_over(audio: bytes) -> bool:
 
 def main() -> int:
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # takes the decoder along
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     fd, ticket, noted, *cmd = int(sys.argv[1]), *sys.argv[2:]
     while os.read(fd, 4096):
         pass

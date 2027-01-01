@@ -97,6 +97,10 @@ def parameter_cases() -> list[tuple[str, dict]]:
     cases += [("otl_hd820", {"enabled": True, "load": v}) for v in (*pipe_constants.VALID_OTL_LOADS, "HD820", "dt990", "", 300, None)]
     for key, (lo, hi) in {"load_ohms": (16, 1000), "peak_ohms": (16, 2000), "peak_hz": (20, 300)}.items():
         cases += [("otl_hd820", {"enabled": True, "load": "custom", "r_out": r, key: v}) for r in (43.0, 0.0) for v in (lo, float(hi), lo - 0.01, hi + 0.01, "300", True, None)]
+    cases += [("rme_loudness", {"enabled": True, "style": v}) for v in (*pipe_constants.VALID_RME_STYLES, "ISO226", "iso", "", 226, True, None)]
+    cases += [("rme_loudness", {"enabled": True, "source": "manual", **own, **st}) for own in ({}, {"style": "rme"}, {"style": "iso226"})
+              for st in ({}, {"bass_db": 0, "treble_db": 0.0}, {"manual_vol_db": -10.0}, {"manual_vol_db": -10.01}, {"bass_db": 10.5}, {"treble_db": "7"}, {"ref_db": -19.0}, {"curve": "rme"})]
+    cases += [("rme_loudness", {"enabled": False, "style": v}) for v in pipe_constants.VALID_RME_STYLES]
     return cases
 
 
@@ -122,6 +126,7 @@ CONFLICTS = [
     ({"headphone_target": ON, "room_fir": ON}, True),
     ({"brir": ON, "crossfeed": ON}, True),
     ({"brir": {**ON, "mix": 0.0}, "crossfeed": ON}, False),
+    ({"brir": {**ON, "mix": 0.0}, "camilladsp": ON}, False),
 ]
 
 

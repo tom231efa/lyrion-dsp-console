@@ -451,15 +451,12 @@ struct OtlHd820 {
             // Damping has already checked the input. Keep the chamber in extended precision and flush tiny
             // states once per block. The 0 ohm path below retains its original per-sample rounding and checks.
             if (sec[ch].empty()) return;
+            run_chamber(x, n, ch, [](BQLd& bq, LD v) noexcept { return bq.tick(v); });
             for (size_t i = 0; i < n; ++i) {
-                LD y = x[i];
-                for (auto& bq : sec[ch]) y = bq.tick(y);
-                if (!std::isfinite(y)) {
-                    for (auto& bq : sec[ch]) bq.reset();
-                    ++recoveries[ch];
-                    y = 0.0L;
-                }
-                x[i] = static_cast<double>(y);
+                if (std::isfinite(x[i])) continue;
+                for (auto& bq : sec[ch]) bq.reset();
+                ++recoveries[ch];
+                x[i] = 0.0;
             }
             for (auto& bq : sec[ch]) {
                 if (std::abs(bq.u) < 1e-30L) bq.u = 0.0L;
@@ -467,11 +464,24 @@ struct OtlHd820 {
             }
             return;
         }
-        if (sec[ch].empty()) return;
-        for (size_t i = 0; i < n; ++i) {
-            LD v = static_cast<LD>(x[i]);
-            for (auto& bq : sec[ch]) v = tick_bq_safe_ld(bq, v, recoveries[ch]);
-            x[i] = static_cast<double>(v);
+        run_chamber(x, n, ch, [&](BQLd& bq, LD v) noexcept { return tick_bq_safe_ld(bq, v, recoveries[ch]); });
+    }
+
+    // One section after the other over a tile, on a copy that stays in registers. Taking turns for every sample, they
+    // would spend most of the time on loading and storing 80-bit numbers.
+    template<class Tick>
+    void run_chamber(double* x, size_t n, int ch, Tick tick) noexcept {
+        constexpr size_t tile = 256;
+        LD y[tile];
+        for (size_t off = 0; off < n; off += tile) {
+            const size_t m = std::min(tile, n - off);
+            std::copy_n(x + off, m, y);
+            for (auto& section : sec[ch]) {
+                BQLd bq = section;
+                for (size_t i = 0; i < m; ++i) y[i] = tick(bq, y[i]);
+                section = bq;
+            }
+            for (size_t i = 0; i < m; ++i) x[off + i] = static_cast<double>(y[i]);
         }
     }
 

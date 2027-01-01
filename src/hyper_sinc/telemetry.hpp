@@ -333,6 +333,7 @@ inline std::string format_telemetry_json(const UpsamplerConfig& cfg, double eff_
     else if (up.resolved_window == "gauss150") est_att_db = 149.6;
     else if (up.resolved_window == "gauss180") est_att_db = 189.3;
     else if (up.resolved_window == "nos") est_att_db = 13.0;
+    else if (up.is_style(up.resolved_window)) est_att_db = up.style_stopband_db;
 
     std::ostringstream o;
     o << std::setprecision(12);
@@ -341,8 +342,9 @@ inline std::string format_telemetry_json(const UpsamplerConfig& cfg, double eff_
           << "  \"out_rate\": " << (cfg.in_rate * cfg.ratio) << ",\n"
           << "  \"ratio\": " << cfg.ratio << ",\n"
           << "  \"actual_taps\": " << up.N << ",\n"
-          << "  \"window\": \"" << up.resolved_window << "\",\n"
-          << "  \"voicing\": \"" << voicing_name(cfg.voicing) << "\",\n"
+          << "  \"window\": \"" << up.resolved_window << "\",\n";
+    if (!cfg.style_error.empty()) o << "  \"style_error\": " << std::quoted(cfg.style_error) << ",\n";
+    o     << "  \"voicing\": \"" << voicing_name(cfg.voicing) << "\",\n"
           << "  \"p0_bit_exact\": " << (up.p0_identity ? "true" : "false") << ",\n"
           << "  \"end_to_end_bit_exact\": false,\n"
           << "  \"shaper\": \"" << active_shaper << "\",\n"
@@ -584,10 +586,13 @@ inline void print_usage() {
               << "  --in-rate <Hz>           Input sample rate (default 44100)\n"
               << "  --ratio <1|2|4|8|16>     Integer upsampling ratio (default 4)\n"
               << "  --taps <N>               Prototype taps (256 .. 33554432; product tiers 26368 .. 16777216)\n"
-              << "  --window <wta|p20|q20|kaiser|fluency|apodizing|gauss150|gauss180|nos>\n"
+              << "  --window <wta|p20|q20|kaiser|fluency|apodizing|gauss150|gauss180|nos|style:<id>>\n"
               << "      fluency: short overshoot, about -1 dB at 15 kHz and -2.2 dB at 20 kHz (44.1 kHz input, bypass at 1x)\n"
               << "      apodizing: no pre-ringing, about -0.2 dB at 20 kHz (44.1/48 kHz), -1 dB at 38 kHz (88.2/96 kHz), active at 1x\n"
               << "      For both, est_stopband_db is stage 1 attenuation at input Nyquist, including FIR voicing.\n"
+              << "      style:<id>: a filter that is a text file, given with --style-file. If the file cannot be used, it plays as with wta\n"
+              << "  --style-file <file>      That file (required with --window style:<id>)\n"
+              << "  --style-response         Print its level from 0 Hz up in dB as JSON, for --in-rate and --ratio, then exit\n"
               << "  --voicing <wta-ref|wta-hf|wta-warm|wta-warm-hf|hugo2-hf|hugo2-warm-hf|...>\n"
               << "  --shaper <auto|ns192|ns768|tpdf|none>  24-bit Zero-NFM high-order noise shaper\n"
               << "  --peq <file>             REW / EqualizerAPO PEQ file\n"
@@ -599,7 +604,7 @@ inline void print_usage() {
               << "  --conv <file.wav>        Room correction FIR WAV impulse response\n"
               << "  --crossfeed <off|low|mid|high|meier-gentle|meier|meier-strong|bs2b-default|bs2b-cmoy|bs2b-jmeier|bs2b-*-flat>\n"
               << "  --linkwitz <f0,Q0,fp,Qp> Siegfried Linkwitz sealed-box bass transform\n"
-              << "  --rme-loudness <bass,treble,ref_db,vol_db>  RME ADI-2 Dynamic Loudness\n"
+              << "  --rme-loudness <bass,treble,ref_db,vol_db|iso226,ref_db,vol_db>  RME ADI-2 Dynamic Loudness, or that of ISO 226\n"
               << "  --volume-file <path>     Live tmpfs player volume file for RME Dynamic Loudness\n"
               << "  --volume-curve <squeezeplay|squeezebox2>  LMS volume curve mapping\n"
               << "  --tape <drive,sat,width,mix[,asym[,speed]]>  Open-reel tape machine, speed 0|15|30 ips (omitted asym,speed default to 0,0)\n"
@@ -620,6 +625,7 @@ inline void print_usage() {
               << "  --brir-dir <dir>         Custom BRIR WAV directory (default /opt/hifi-dsp/filters/brir)\n"
               << "  --brir-head <id>         Measured dummy head for the synthetic rooms (ku100|fabian; default ku100)\n"
               << "  --tail                   Print the output frames a room rings after the last input frame, then exit\n"
+              << "  --check-room <file>      (alone) Exit with 0 if --conv takes the file, else with 1 and the reason\n"
               << "  --xtc <mode,span_deg,strength>        Crosstalk cancellation for loudspeakers (regularized|race; total angle 10..70; 0..1)\n"
               << "  --stereo-field <width_db,centre>      Bass shuffler 0..8 dB and phantom-centre tone 0..1\n"
               << "  --xo-phase <hz:order[,..]>            Linearise up to 3 Linkwitz-Riley crossovers (order 2|4|8)\n"

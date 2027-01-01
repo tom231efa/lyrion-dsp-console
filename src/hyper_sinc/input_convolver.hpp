@@ -52,39 +52,55 @@ public:
                 static_cast<size_t>(std::ceil(static_cast<double>(half_w) * ratio)), half_w};
     }
 
-    static std::vector<double> resample_ir(const std::vector<double>& src, int src_fs, int dst_fs, size_t& out_delay) {
-        out_delay = 0;
-        if (src_fs == dst_fs || src.empty()) return src;
+    // Both channels, which have the same length, at another rate. Returns the delay that this adds.
+    static size_t resample(std::vector<double> (&ir)[2], int src_fs, int dst_fs) {
+        if (src_fs == dst_fs || ir[0].empty()) return 0;
         const double ratio = static_cast<double>(dst_fs) / static_cast<double>(src_fs);
         const double inv_ratio = static_cast<double>(src_fs) / static_cast<double>(dst_fs);
-        const auto [dst_len, pad_out, half_w] = resampled_length(src.size(), src_fs, dst_fs);
+        const int src_len = static_cast<int>(ir[0].size());
+        const auto [dst_len, pad_out, half_w] = resampled_length(ir[0].size(), src_fs, dst_fs);
         const size_t full_len = dst_len + 2 * pad_out;
-        out_delay = pad_out;
 
-        std::vector<double> dst(full_len, 0.0);
+        std::vector<double> dst[2] = {std::vector<double>(full_len), std::vector<double>(full_len)};
         const double beta = 14.0;
         const double inv_i0 = 1.0 / bessel_i0(beta);
         const double cutoff = std::min(1.0, ratio) * 0.96;
 
-        #pragma omp parallel for schedule(static)
-        for (size_t i = 0; i < full_len; ++i) {
-            double pos = (static_cast<double>(i) - static_cast<double>(pad_out)) * inv_ratio;
-            int center = static_cast<int>(std::floor(pos));
-            int k_lo = std::max(0, center - half_w);
-            int k_hi = std::min(static_cast<int>(src.size()) - 1, center + half_w);
-            double sum = 0.0;
-            for (int k = k_lo; k <= k_hi; ++k) {
-                double d = pos - static_cast<double>(k);
-                double u = d / static_cast<double>(half_w);
-                if (std::abs(u) >= 1.0) continue;
-                double w = bessel_i0(beta * std::sqrt(1.0 - u * u)) * inv_i0;
-                sum += src[k] * sinc_norm(d * cutoff) * w * cutoff;
+        #pragma omp parallel
+        {
+            std::vector<double> sinc(2 * static_cast<size_t>(half_w) + 1), arg(sinc.size()), window(sinc.size());
+            #pragma omp for schedule(static)
+            for (size_t i = 0; i < full_len; ++i) {
+                double pos = (static_cast<double>(i) - static_cast<double>(pad_out)) * inv_ratio;
+                int center = static_cast<int>(std::floor(pos));
+                int k_lo = std::max(0, center - half_w);
+                int k_hi = std::min(src_len - 1, center + half_w);
+                while (k_lo <= k_hi && std::abs((pos - static_cast<double>(k_lo)) / static_cast<double>(half_w)) >= 1.0) ++k_lo;
+                while (k_lo <= k_hi && std::abs((pos - static_cast<double>(k_hi)) / static_cast<double>(half_w)) >= 1.0) --k_hi;
+                if (k_lo > k_hi) continue;
+                const size_t n = static_cast<size_t>(k_hi - k_lo + 1);
+                for (size_t j = 0; j < n; ++j) {
+                    double d = pos - static_cast<double>(k_lo + static_cast<int>(j));
+                    double u = d / static_cast<double>(half_w);
+                    arg[j] = beta * std::sqrt(1.0 - u * u);
+                    sinc[j] = sinc_norm(d * cutoff);
+                }
+                bessel_i0_of(arg.data(), window.data(), n);
+                for (size_t ch = 0; ch < 2; ++ch) {
+                    const double* src = ir[ch].data() + k_lo;
+                    double sum = 0.0;
+                    for (size_t j = 0; j < n; ++j) {
+                        double w = window[j] * inv_i0;
+                        sum += src[j] * sinc[j] * w * cutoff;
+                    }
+                    // Compensate sampling-density factor (src_fs / dst_fs) with full pre/post pad so
+                    // even first-tap and last-tap boundary impulses preserve exact 0.000 dB gain.
+                    dst[ch][i] = sum * inv_ratio;
+                }
             }
-            // Compensate sampling-density factor (src_fs / dst_fs) with full pre/post pad so
-            // even first-tap and last-tap boundary impulses preserve exact 0.000 dB gain.
-            dst[i] = sum * inv_ratio;
         }
-        return dst;
+        for (size_t ch = 0; ch < 2; ++ch) ir[ch] = std::move(dst[ch]);
+        return pad_out;
     }
 
     static std::vector<double> linear_convolve_1d(const std::vector<double>& a, const std::vector<double>& b) {
@@ -124,40 +140,73 @@ public:
         return ta;
     }
 
+    // Whether the samples of a WAVE file end before its header says so, as when copying was interrupted. libsndfile takes what
+    // there is, and half of a linear-phase correction is next to silence. The size of the whole file is not looked at, since
+    // some programs get it wrong, nor what stands for an unknown size: 0x7ffff000 or more, or a few bytes less to fill whole frames.
+    static bool cut_short(int fd, uint64_t has) {
+        std::array<unsigned char, 12> h{};
+        const auto read = [&](size_t n, uint64_t at) { return pread(fd, h.data(), n, static_cast<off_t>(at)) == static_cast<ssize_t>(n); };
+        if (!read(12, 0) || std::memcmp(h.data(), "RIFF", 4) != 0 || std::memcmp(h.data() + 8, "WAVE", 4) != 0) return false;
+        for (uint64_t at = 12; read(8, at);) {
+            const uint64_t size = h[4] | uint64_t{h[5]} << 8 | uint64_t{h[6]} << 16 | uint64_t{h[7]} << 24;
+            at += 8 + size;
+            if (std::memcmp(h.data(), "data", 4) == 0) return size < 0x7fffef00 && at > has;
+            at += size & 1;
+        }
+        return false;
+    }
+
+    // Why the file of a room correction cannot be used, or nothing. The music goes on without it.
+    static std::string read_room(const std::string& wav, SF_INFO& info, std::vector<double>& raw) {
+        struct File {
+            int fd;
+            ~File() { if (fd >= 0) close(fd); }
+        };
+        struct stat st{};
+        const auto get = [&] { return open(wav.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC); }; // without waiting, for it may be a pipe
+        int fd = get();
+        for (int tries = 0; fd < 0 && errno == EWOULDBLOCK && tries < 5000; ++tries) { // a file server hands it over in a moment, after 45 seconds at the latest
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            fd = get();
+        }
+        const File file{fd};
+        if (file.fd < 0 || fstat(file.fd, &st) != 0) return "cannot be read";
+        if (!S_ISREG(st.st_mode)) return "is not a file";
+        const std::unique_ptr<SNDFILE, decltype(&sf_close)> sf(sf_open_fd(file.fd, SFM_READ, &info, SF_FALSE), sf_close);
+        if (!sf || info.frames <= 0) return "cannot be read";
+        if (info.samplerate < 8000 || info.samplerate > 1'536'000) return "has a sample rate of " + std::to_string(info.samplerate) + " Hz"; // 48 for 48000 would take minutes, a billion no end of memory
+        if (cut_short(file.fd, static_cast<uint64_t>(st.st_size))) return "is cut short";
+        if (info.channels < 1 || info.channels > 2) return "has " + std::to_string(info.channels) + " channels, not one or two"; // such as LL, LR, RL and RR
+        raw.resize(static_cast<size_t>(info.frames) * info.channels);
+        if (sf_readf_double(sf.get(), raw.data(), info.frames) != info.frames) return "is cut short";
+        if (!std::all_of(raw.begin(), raw.end(), [](double v) { return std::abs(v) < 1e12; })) return "contains values that are not numbers";
+        if (std::all_of(raw.begin(), raw.end(), [](double v) { return v == 0.0; })) return "is silent";
+        return "";
+    }
+
     // `fir` is a linear-phase filter of the same length for each channel, or empty.
     bool init(const std::string& room_wav, const std::array<std::vector<double>, 2>& fir, int target_fs, size_t block_size) {
         std::vector<double> ch_ir[2];
         bool has_room = false;
 
         size_t resample_delay = 0;
-        if (!room_wav.empty() && fs::exists(room_wav)) {
+        std::error_code unknown;  // else a path that cannot be followed would throw
+        if (!room_wav.empty() && fs::exists(room_wav, unknown)) {
             SF_INFO sfinfo{};
-            SNDFILE* sf = sf_open(room_wav.c_str(), SFM_READ, &sfinfo);
-            if (sf && sfinfo.frames > 0 && sfinfo.channels >= 1) {
-                std::vector<double> raw(static_cast<size_t>(sfinfo.frames) * sfinfo.channels);
-                const bool complete = sf_readf_double(sf, raw.data(), sfinfo.frames) == sfinfo.frames;
-                sf_close(sf);
-                if (!complete || !std::all_of(raw.begin(), raw.end(), [](double v) { return std::isfinite(v); })) {
-                    throw std::runtime_error("Room-correction WAV is truncated or contains non-finite samples: " + room_wav);
-                }
+            std::vector<double> raw;
+            if (const std::string why = read_room(room_wav, sfinfo, raw); !why.empty()) {
+                std::cerr << "hyper-sinc: room-correction WAV " << why << ", ignoring the file\n";
+            } else {
                 for (auto& ir : ch_ir) ir.resize(sfinfo.frames);
                 for (sf_count_t i = 0; i < sfinfo.frames; ++i) {
                     ch_ir[0][i] = raw[i * sfinfo.channels];
                     ch_ir[1][i] = (sfinfo.channels >= 2) ? raw[i * sfinfo.channels + 1] : raw[i * sfinfo.channels];
                 }
-                if (sfinfo.samplerate != target_fs) {
-                    size_t d0 = 0, d1 = 0;
-                    ch_ir[0] = resample_ir(ch_ir[0], sfinfo.samplerate, target_fs, d0);
-                    ch_ir[1] = resample_ir(ch_ir[1], sfinfo.samplerate, target_fs, d1);
-                    resample_delay = std::max(d0, d1);
-                }
+                resample_delay = resample(ch_ir, sfinfo.samplerate, target_fs);
                 has_room = true;
                 has_room_ir = true;
                 room_ir_len = (ch_ir[0].size() > resample_delay)
                     ? (ch_ir[0].size() - resample_delay) : ch_ir[0].size();
-            } else {
-                if (sf) sf_close(sf);
-                throw std::runtime_error("Cannot read room-correction WAV: " + room_wav);
             }
         }
 
@@ -282,7 +331,8 @@ public:
         return mag_spec[ch][b0] * (1.0 - frac) + mag_spec[ch][b1] * frac;
     }
 
-    void process_block(double* ch0, double* ch1, int team) {
+    // With `history_only` it takes note of the block, but nothing comes out: little to do, however long the filter is.
+    void process_block(double* ch0, double* ch1, int team, bool history_only = false) {
         if (!enabled) return;
         double* chs[2] = {ch0, ch1};
         // Long FIRs have independent channel histories. Keep their accumulation order and reuse the plans
@@ -297,6 +347,7 @@ public:
 
             double* slot = &X_hist[((ch * P + hist_pos) * K) * 2];
             fftw_execute_dft_r2c(plan_fwd, time, reinterpret_cast<fftw_complex*>(slot));
+            if (history_only) continue;
             double* __restrict__ A = acc.data() + ch * K * 2;
             std::fill_n(A, K * 2, 0.0);
             for (size_t p = 0; p < P; ++p) {

@@ -79,6 +79,8 @@ struct LinkwitzTransform {
 // ============================================================
 // RME ADI-2 Dynamic Loudness (70 Hz / 3500 Hz / Q=0.7, 17-Bank Convex Smoother)
 // Verified against RME ADI-2 DAC FS Manual v3.4 p.61 (<0.06 dB RMS) & LMS 9.2 volume maps
+// The second style gives back what the ear loses at a lower level after the contours of ISO 226:2023, within 0.3 dB from
+// 25 Hz to 10 kHz, relative to 1 kHz and for sample rates from 44.1 kHz on.
 // ============================================================
 inline double lms_volume_db(int v, bool squeezeplay) noexcept {
     if (v <= 0) return -std::numeric_limits<double>::infinity();
@@ -94,8 +96,8 @@ inline double lms_volume_db(int v, bool squeezeplay) noexcept {
 struct RmeLoudness {
     static constexpr int SLOTS = 17; // w_j = j/16 for j = 0..16
     bool enabled = false;
-    double bass_max_db = 7.0;
-    double treble_max_db = 7.0;
+    struct Shelf { double hz, q, db; };
+    Shelf low{70.0, 0.7, 7.0}, high{3500.0, 0.7, 7.0}; // at full boost
     double ref_db = -30.0;
     double w = 0.0; // exclusively owned by audio thread once watcher starts
     double lambda = 0.001;
@@ -216,7 +218,7 @@ struct RmeLoudness {
         return true;
     }
 
-    void configure(double fs, double bass_db, double treble_db, double low_ref_db,
+    void configure(double fs, bool iso226, double bass_db, double treble_db, double low_ref_db,
                    double manual_vol_db, const std::string& vol_file, bool sp_curve) {
         stop_watcher();
         if (!(std::isfinite(bass_db) && bass_db >= 0.0 && bass_db <= 10.0 &&
@@ -225,8 +227,8 @@ struct RmeLoudness {
               std::isfinite(manual_vol_db) && manual_vol_db >= -120.0 && manual_vol_db <= 0.0)) {
             throw std::invalid_argument("Invalid RME Dynamic Loudness parameters");
         }
-        bass_max_db = bass_db;
-        treble_max_db = treble_db;
+        low = iso226 ? Shelf{130.0, 0.35, 11.5} : Shelf{70.0, 0.7, bass_db};
+        high = iso226 ? Shelf{10000.0, 0.85, fs > 20000.0 ? 4.0 : 0.0} : Shelf{3500.0, 0.7, treble_db};
         ref_db = low_ref_db;
         volume_file = vol_file;
         squeezeplay_curve = sp_curve;
@@ -240,7 +242,7 @@ struct RmeLoudness {
         w = cur_w;
 
         // If manual (no live volume file) and fixed weight w == 0, bypass completely with 0 dB reserve!
-        if ((bass_max_db <= 1e-9 && treble_max_db <= 1e-9) ||
+        if ((low.db <= 1e-9 && high.db <= 1e-9) ||
             (volume_file.empty() && cur_w <= 1e-12)) {
             enabled = false;
             l1_reserve_db = 0.0;
@@ -249,22 +251,27 @@ struct RmeLoudness {
         }
 
         double worst_l1 = 1.0;
+        const double w_peak = volume_file.empty() ? std::clamp(cur_w, 0.0, 1.0) : 1.0;
+        const double pos = w_peak * 16.0;
         for (int j = 0; j < SLOTS; ++j) {
             const double wj = static_cast<double>(j) / 16.0;
-            const BQ lo = shelf_bq(fs, 70.0, wj * bass_max_db, false, 0.7);
-            const BQ hi = shelf_bq(fs, 3500.0, wj * treble_max_db, true, 0.7);
+            const BQ lo = shelf_bq(fs, low.hz, wj * low.db, false, low.q);
+            const BQ hi = shelf_bq(fs, high.hz, wj * high.db, true, high.q);
             bank[0][static_cast<size_t>(j)] = {lo, hi};
             bank[1][static_cast<size_t>(j)] = {lo, hi};
-            worst_l1 = std::max(worst_l1, cascade_2bq_impulse_l1(lo, hi));
+            if (static_cast<double>(j) < pos + 1.0) worst_l1 = std::max(worst_l1, cascade_2bq_impulse_l1(lo, hi)); // those in use
         }
         if (!std::isfinite(worst_l1)) {
             throw std::invalid_argument("RME Dynamic Loudness poles too close to unit circle for bounded L1");
         }
         l1_reserve_db = 20.0 * std::log10(std::max(1.0, worst_l1));
-        const double w_peak = volume_file.empty() ? std::clamp(cur_w, 0.0, 1.0) : 1.0;
-        const BQ lo_pk = shelf_bq(fs, 70.0, w_peak * bass_max_db, false, 0.7);
-        const BQ hi_pk = shelf_bq(fs, 3500.0, w_peak * treble_max_db, true, 0.7);
+        const BQ lo_pk = shelf_bq(fs, low.hz, w_peak * low.db, false, low.q);
+        const BQ hi_pk = shelf_bq(fs, high.hz, w_peak * high.db, true, high.q);
         peak_boost_db = cascade_biquads_peak_db({BQLd::from_bq(lo_pk), BQLd::from_bq(hi_pk)}, fs);
+        if (iso226) { // the peak is at 0 Hz, where the blend of two banks reaches a little more than a filter for that very volume
+            const double below = std::floor(pos), step = low.db / 16.0, share = pos - below;
+            peak_boost_db = std::max(peak_boost_db, below * step + 20.0 * std::log10(1.0 - share + share * std::pow(10.0, step / 20.0)));
+        }
         enabled = true;
 
         if (!volume_file.empty()) {

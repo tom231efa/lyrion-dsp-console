@@ -192,6 +192,21 @@ class PipelineJoinTest(unittest.TestCase):
                                             self.convert(whole, f"--start={at}", f"--end={end}", "--prev-track", f"{self.token(whole)}:0-{at}")]), want, -50)
         self.assertEqual([p.name for p in self.box.iterdir() if ".tmp." in p.name], [])
 
+    def test_a_long_room_correction_goes_on_across_a_join(self):
+        """Six seconds long with its peak in the middle, it then plays what it has heard more than three seconds before."""
+        taps = np.sinc(0.5 * (np.arange(6 * 44100) - 3.1 * 44100)) * np.hanning(6 * 44100)
+        room = self.write("room.wav", np.stack([taps, taps], 1) * 2**30, 44100, "-c:a", "pcm_s32le")
+        catalog = json.loads((self.box / "effects.json").read_bytes())
+        next(it for it in catalog["effects"] if it["id"] == "room_fir")["config"]["wav"] = str(room)
+        (self.box / "effects.json").write_text(json.dumps(catalog))
+        self.preset(False)
+        profiles = json.loads((self.box / "profiles.json").read_text())
+        profiles["presets"]["p"]["effects"]["room_fir"] = {"enabled": True}
+        (self.box / "profiles.json").write_text(json.dumps(profiles))
+        samples, cut = self.recording(5), 4 * 44100
+        whole, first, second = (self.track(*one) for one in (("whole", samples), ("first", samples[:cut]), ("second", samples[cut:])))
+        self.assertClose(np.vstack([self.convert(first, "--next-track", self.token(second)), self.convert(second, "--prev-track", self.token(first))]), self.convert(whole), -50)
+
     @unittest.skipUnless(DSD_READY, "needs a dsd-plus binary")
     def test_dsd_album_cut_from_one_recording_stays_one(self):
         rate, cut = 2822400, 2822400 + 8 * 1234

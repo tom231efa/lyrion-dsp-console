@@ -391,117 +391,56 @@ function renderBrirBody(item, st) {
   const fid = item.id;
   const room = st.room || 'reference_room';
   const wavFile = st.wav_file || '';
-  const mix = Number(st.mix ?? 1);
-  const amb = Number(st.ambience ?? 1);
-  const ang = Number(st.angle_deg ?? 30.0);
   const isCustom = room === 'custom';
   const importing = BRIR_UPLOADS_IN_FLIGHT > 0;
+  const slider = (key, label, range, otherwise, fmt) => sliderRowHtml(fid, key, label, range, Number(st[key] ?? otherwise), fmt);
 
-  const fileChoices = BRIR_FILES.slice();
-  if (wavFile && !fileChoices.some(f => f.name === wavFile)) {
-    fileChoices.unshift({ name: wavFile, channels: '?', duration_ms: '?' });
-  }
+  const files = BRIR_FILES.map(f => [f.name, tr('{file} ({channels} ch · {duration} ms)', { file: esc(f.name), channels: esc(f.channels), duration: esc(f.duration_ms) })]);
+  if (wavFile && !files.some(([name]) => name === wavFile)) files.unshift([wavFile, esc(wavFile)]);
+  if (!wavFile) files.unshift(['', files.length ? tr('Select a file') : tr('Import a .wav or .sofa file first')]);
 
   return `
-    <div class="voicing-group-label">${tr('Acoustic space')}</div>
-    <div class="voicing-grid">
-      ${BRIR_ROOMS.map(r => `
-        <button type="button" class="voicing-card ${room === r.id ? 'active' : ''}"
-          data-action="select-brir-room" data-fx="${esc(fid)}" data-room="${esc(r.id)}" data-def-ang="${esc(r.angle)}">
-          <div class="voicing-top">${esc(r.label)}</div>
-          <div class="voicing-meta">${esc(r.meta)}</div>
-        </button>
-      `).join('')}
-    </div>
+    ${modelCardsHtml(fid, 'room', tr('Acoustic space'), BRIR_ROOMS, room, r => `data-action="select-brir-room" data-room="${esc(r.id)}" data-def-ang="${esc(r.angle)}"`)}
     ${isCustom ? `
-      <div class="tt-subbox">
-        <div class="tt-subhead">
-          <span class="tt-title">${tr('Custom room file')}${importing ? badge(tr('Importing'), 'on') : ''}</span>
-          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-            <select style="width:auto;height:30px;padding:0 26px 0 9px;font-size:12px;" title="${tr('SOFA single-side azimuth')}" data-change="set-sofa-import-angle">
-              ${[15,20,25,30,35,40,45].map(v => `<option value="${v}" ${SOFA_IMPORT_ANGLE===v?'selected':''}>SOFA ±${v}°</option>`).join('')}
-            </select>
-            <label class="btn btn-sm btn-subtle">
-              ${tr('Import WAV / SOFA')}
-              <input type="file" accept=".wav,.sofa,audio/wav" style="display:none;" ${importing ? 'disabled data-conflict-disabled="1"' : ''} data-change="upload-brir-wav" data-fx="${esc(fid)}">
-            </label>
-            ${wavFile ? `<button type="button" class="btn btn-sm btn-ghost" data-action="delete-brir-wav" data-fx="${esc(fid)}" data-wav="${esc(wavFile)}">${tr('Delete')}</button>` : ''}
-          </div>
+      <div class="fx-opt-row">
+        <span>${tr('Imported file')}</span>
+        <div class="btn-row">
+          <select aria-label="${tr('Imported file')}" data-change="set-fx-str" data-fx="${esc(fid)}" data-key="wav_file">${optionsHtml(files, wavFile)}</select>
+          ${wavFile ? `<button type="button" class="btn btn-ghost" data-action="delete-brir-wav" data-fx="${esc(fid)}" data-wav="${esc(wavFile)}">${tr('Delete')}</button>` : ''}
+          <label class="btn">
+            ${tr('Import WAV / SOFA')}
+            <input type="file" accept=".wav,.sofa,audio/wav" style="display:none;" ${importing ? 'disabled data-conflict-disabled="1"' : ''} data-change="upload-brir-wav" data-fx="${esc(fid)}">
+          </label>
+          <select title="${tr('SOFA single-side azimuth')}" data-change="set-sofa-import-angle">${optionsHtml([15, 20, 25, 30, 35, 40, 45].map(v => [v, `SOFA ±${v}°`]), SOFA_IMPORT_ANGLE)}</select>
+          ${importing ? badge(tr('Importing'), 'on') : ''}
         </div>
-        <div class="fx-opt-row">
-          <label>${tr('Imported file')}</label>
-          <select data-change="set-fx-str" data-fx="${esc(fid)}" data-key="wav_file">
-            ${(!wavFile || fileChoices.length === 0)
-              ? `<option value="" ${!wavFile ? 'selected' : ''}>${fileChoices.length === 0 ? tr('Import a .wav or .sofa file first') : tr('Select a file')}</option>`
-              : ''}
-            ${fileChoices.map(f => `<option value="${esc(f.name)}" ${wavFile === f.name ? 'selected' : ''}>${tr('{file} ({channels} ch · {duration} ms)', { file: esc(f.name), channels: esc(f.channels), duration: esc(f.duration_ms) })}</option>`).join('')}
-          </select>
-        </div>
-      </div>
-    ` : ''}
+      </div>` : ''}
     <div class="mojo-grid">
-      <div class="mojo-row">
-        <div class="mojo-lbl">${tr('Room mix')}${aside(term('Mix'))}</div>
-        ${rangeSliderHtml(0, 1, 0.01, mix, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="mix" data-fmt="pct"`)}
-        <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-mix">${esc(fmtPct(mix))}</span></div>
-      </div>
-      <div class="mojo-row">
-        <div class="mojo-lbl">${tr('Reflections and reverb')}${aside(term('Ambience'))}</div>
-        ${rangeSliderHtml(0, 1, 0.01, amb, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="ambience" data-fmt="pct"`)}
-        <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-ambience">${esc(fmtPct(amb))}</span></div>
-      </div>
-      ${isCustom ? '' : `
-      <div class="mojo-row">
-        <div class="mojo-lbl">${tr('Speaker azimuth')}${aside(term('Angle'))}</div>
-        ${rangeSliderHtml(15, 45, 1, ang, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="angle_deg" data-fmt="deg"`)}
-        <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-angle_deg">±${esc(ang.toFixed(0))}°</span></div>
-      </div>`}
+      ${slider('mix', tr('Room mix'), [0, 1, 0.01], 1, 'pct')}
+      ${slider('ambience', tr('Reflections and reverb'), [0, 1, 0.01], 1, 'pct')}
+      ${isCustom ? '' : slider('angle_deg', tr('Speaker azimuth'), [15, 45, 1], 30, 'deg')}
     </div>
-    ${isCustom ? '' : `
-    <div class="fx-opt-row">
-      <label>${tr('Head model')}</label>
-      <select aria-label="${tr('Head model')}" data-change="set-fx-str" data-fx="${esc(fid)}" data-key="head">
-        ${BRIR_HEADS.map(h => `<option value="${h.id}" ${(st.head || 'ku100') === h.id ? 'selected' : ''}>${esc(h.label)}</option>`).join('')}
-      </select>
-    </div>`}
+    ${isCustom ? '' : listRowHtml(fid, 'head', tr('Head model'), optionsHtml(BRIR_HEADS.map(h => [h.id, esc(h.label)]), st.head || 'ku100'))}
   `;
 }
 
 function renderLoudnessBody(item, st) {
   const fid = item.id;
-  const dspAuto = st.dsp_auto_gain !== false;
   const trackMode = st.track_mode || 'off';
-  const targetLufs = Number(st.target_lufs ?? -18.0);
-  const preventClip = st.prevent_clipping !== false;
-  const trackDim = trackMode === 'off';
-  const toggle = (key, on, text, dim = false) => `<label class="fx-switch-row"${dim ? ' style="opacity:0.55;"' : ''}>
-        <span class="switch"><input type="checkbox" ${on ? 'checked' : ''} data-change="set-fx-check" data-fx="${esc(fid)}" data-key="${key}"><span class="slider"></span></span>
+  const toggle = (key, text) => `<label class="fx-switch-row">
+        <span class="switch"><input type="checkbox" ${st[key] !== false ? 'checked' : ''} data-change="set-fx-check" data-fx="${esc(fid)}" data-key="${key}"><span class="slider"></span></span>
         ${text}
       </label>`;
 
   return `
-    <div class="field-grid">
-      ${toggle('dsp_auto_gain', dspAuto, tr('Compensate for volume changes from effects'))}
-      ${toggle('prevent_clipping', preventClip, tr('Prevent clipping'), trackDim)}
-    </div>
-    <div class="fx-opt-row">
-      <label>${tr('Track loudness alignment')}</label>
-      <select data-change="set-fx-str" data-fx="${esc(fid)}" data-key="track_mode">
-        <option value="off" ${trackMode === 'off' ? 'selected' : ''}>${tr('Off')}</option>
-        <option value="track" ${trackMode === 'track' ? 'selected' : ''}>${tr('By track')}</option>
-        <option value="album" ${trackMode === 'album' ? 'selected' : ''}>${tr('By album')}</option>
-      </select>
-    </div>
-    <div class="mojo-grid" style="${trackDim ? 'opacity:0.5;' : ''}">
-      <div class="mojo-row">
-        <div class="mojo-lbl">${tr('Target loudness')} <small>EBU R128</small></div>
-        ${rangeSliderHtml(-23, -14, 0.5, targetLufs, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="target_lufs" data-fmt="lufs"`)}
-        <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-target_lufs">${esc(targetLufs.toFixed(1))} LUFS</span></div>
-      </div>
-    </div>
+    ${toggle('dsp_auto_gain', tr('Compensate for volume changes from effects'))}
+    ${listRowHtml(fid, 'track_mode', tr('Track loudness alignment'), optionsHtml([['off', tr('Off')], ['track', tr('By track')], ['album', tr('By album')]], trackMode))}
+    ${trackMode === 'off' ? '' : `
+    <div class="mojo-grid">${sliderRowHtml(fid, 'target_lufs', tr('Target loudness'), [-23, -14, 0.5], Number(st.target_lufs ?? -18), 'lufs')}</div>
+    ${toggle('prevent_clipping', tr('Prevent clipping'))}`}
     <div class="mojo-foot">
       <div class="badge-list" id="lufs-cache-summary">${lufsSummaryHtml()}</div>
-      <div style="display:flex;gap:6px;">
+      <div class="btn-row">
         <button type="button" class="btn btn-sm btn-subtle" data-action="lufs-scan" data-scope="missing">${tr('Scan new tracks')}</button>
         <button type="button" class="btn btn-sm btn-ghost" data-action="lufs-scan" data-scope="library" data-force="1">${tr('Rescan all')}</button>
       </div>

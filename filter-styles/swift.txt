@@ -1,0 +1,12 @@
+fir 1
+# The level curve of Lucid, 60 percent of the way to minimum phase: most of the ringing comes after the attack.
+name Swift · Little pre-ringing
+name.zh 轻捷 · 前振铃少
+short Swift
+short.zh 轻捷
+group Experimental
+group.zh 实验性
+order 230
+at-1x 0
+edge 20000 44100
+phase 60

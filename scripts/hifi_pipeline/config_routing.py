@@ -1,12 +1,9 @@
-"""Configuration loading, client preset resolution, rate caps, and CamillaDSP YAML rewriting."""
+"""Configuration loading, client preset resolution, and rate caps."""
 
 import json
 import os
-import sys
-import tempfile
 
 from . import constants
-from .constants import PipelineInterrupted, defer_signals
 from .validators import safe_float, safe_int
 
 
@@ -280,48 +277,3 @@ def choose_target_and_ratio(in_rate: int, mode: str, max_cap: int = 0) -> tuple[
     while p2 * 2 <= ratio and p2 * 2 <= 16:
         p2 *= 2
     return in_rate * p2, p2
-
-
-def build_camilla_stdin_yml(src_yml: str, samplerate: int, temp_files: list[str]) -> str | None:
-    if not src_yml or not os.path.exists(src_yml):
-        return None
-    tmp_name = None
-    registered = False
-    try:
-        import yaml
-        with open(src_yml, "r", encoding="utf-8") as f:
-            cfg = yaml.safe_load(f)
-        if not isinstance(cfg, dict):
-            return None
-        dev = cfg.setdefault("devices", {})
-        dev["samplerate"] = int(samplerate)
-        dev["chunksize"] = int(dev.get("chunksize", 4096))
-        dev["capture"] = {"type": "Stdin", "channels": 2, "format": "S32_LE"}
-        dev["playback"] = {"type": "Stdout", "channels": 2, "format": "S32_LE"}
-        with defer_signals():
-            tf = tempfile.NamedTemporaryFile("w", prefix="cdsp_pipe_", suffix=".yml", dir=constants.TELEMETRY_DIR, delete=False)
-            tmp_name = tf.name
-            temp_files.append(tmp_name)
-            registered = True
-        try:
-            yaml.safe_dump(cfg, tf, sort_keys=False)
-            tf.flush()
-        finally:
-            tf.close()
-        return tmp_name
-    except BaseException:
-        if tmp_name and not registered:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-        if isinstance(sys.exc_info()[1], PipelineInterrupted):
-            raise
-        if tmp_name and registered:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-            if tmp_name in temp_files:
-                temp_files.remove(tmp_name)
-        return None

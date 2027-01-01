@@ -4,12 +4,15 @@ import asyncio
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 import sys
 import time
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
+from hifi_pipeline.camilla import room_of
+from hifi_pipeline.room_file import why_not
 
 from . import constants, lms_state, storage
 from .i18n import shipped, tr
@@ -24,6 +27,7 @@ LMS_SEEK_TIMEOUT_SEC = 10.0
 LMS_REAPPLY_BUDGET_SEC = 20.0
 # LMS file types sent through the DSP. `alcx` is ALAC in an MP4 file whose audio comes before its index.
 LOSSLESS_INPUTS = ("flc", "wav", "aif", "alc", "alcx", "wvp", "dsf", "dff")
+_SHIPPED_YML = next(e["config"]["config_yml"] for e in constants.DEFAULT_EFFECTS_CATALOG["effects"] if e["id"] == "camilladsp")
 
 
 def _extract_custom_brir_identity(sig: dict) -> tuple[str, str] | None:
@@ -252,13 +256,15 @@ def summarize_effect_status(item: dict) -> dict:
     key, configured = "", True
     if eng == "builtin_peq":
         key, hint = "file", str(cfg.get("file") or "")
-        configured = bool(hint and Path(hint).exists())
+        configured = os.path.isfile(hint) and os.access(hint, os.R_OK)
     elif eng == "builtin_fir":
         key, hint = "wav", str(cfg.get("wav") or "")
-        configured = bool(hint and Path(hint).exists())
+        configured = bool(hint) and not why_not(hint)
     elif eng == "camilladsp":
         key, hint = "config_yml", str(cfg.get("config_yml") or "")
-        configured = bool(hint and Path(hint).exists())
+        configured = bool(room_of(hint)[0])
+        if not configured and hint == _SHIPPED_YML and not os.path.exists(hint):
+            hint = ""  # nobody has filled it in
     elif eng == "sox":
         key, hint = "args", str(cfg.get("args") or "").strip()
         configured = bool(hint)
@@ -270,6 +276,8 @@ def summarize_effect_status(item: dict) -> dict:
         hint = ""
     if key and not hint:
         hint = tr("Set {key} of {effect} in {file}", key=f"config.{key}", effect=item.get("id", ""), file=constants.EFFECTS_FILE)
+    elif not configured:
+        hint = ""  # a file that is not there or cannot be used is not shown
     out["configured"] = configured
     out["config_hint"] = hint
     return out

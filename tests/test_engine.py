@@ -129,12 +129,13 @@ class StreamTest(EngineTest):
 
     def test_announced_room_tail_is_exact(self):
         """DSF headers are written from this number before the first sample exists."""
-        with wave.open(str(self.tmp / "room.wav"), "wb") as w:
-            w.setparams((4, 2, 48000, 0, "NONE", ""))
-            ir = np.zeros((9000, 4))
-            ir[300], ir[330] = (0.5, 0, 0, 0.5), (0, 0.3, 0.3, 0)
-            ir[330:] += 0.02 * np.random.default_rng(2).standard_normal((8670, 4)) * np.exp(-np.arange(8670) / 1500)[:, None]
-            w.writeframes((ir * 32767).astype("<i2").tobytes())
+        ir = np.zeros((9000, 4))
+        ir[300], ir[330] = (0.5, 0, 0, 0.5), (0, 0.3, 0.3, 0)
+        ir[330:] += 0.02 * np.random.default_rng(2).standard_normal((8670, 4)) * np.exp(-np.arange(8670) / 1500)[:, None]
+        for name, channels in (("room.wav", 4), ("correction.wav", 2)):
+            with wave.open(str(self.tmp / name), "wb") as w:
+                w.setparams((channels, 2, 48000, 0, "NONE", ""))
+                w.writeframes((ir[:, :channels] * 32767).astype("<i2").tobytes())
         for rate in (44100, 48000):
             data = self.noise(0.5, rate)
             for room in ("studio_nearfield", "concert_hall", "custom"):
@@ -146,7 +147,7 @@ class StreamTest(EngineTest):
                         tail = int(self.engine(*chain, "--tail", rate=rate).stdout)
                         self.assertEqual(len(self.frames(*chain, data=data, rate=rate)), rate // 2 * ratio + tail)
         for rate in (22050, 44100, 48000, 96000):
-            chain = ("--ratio", 4, "--taps", 262144, "--conv", self.tmp / "room.wav")
+            chain = ("--ratio", 4, "--taps", 262144, "--conv", self.tmp / "correction.wav")
             with self.subTest(correction=rate):
                 tail = int(self.engine(*chain, "--tail", rate=rate).stdout)
                 self.assertGreater(tail, 4 * 9000 * rate // 48000 - 5)
@@ -201,7 +202,7 @@ class StreamTest(EngineTest):
             done = self.engine("--ratio", 2, "--taps", 8192, "--peq", rules, data=self.noise(0.05))
             self.assertEqual(b"PEQ line" in done.stderr, said, text)
 
-    def test_bad_room_correction_file_is_refused(self):
+    def test_music_goes_on_without_a_bad_room_correction_file(self):
         bad = self.tmp / "bad.wav"
         taps = np.zeros(4000, "<f4")
         taps[0], taps[100] = 1.0, np.nan
@@ -211,9 +212,8 @@ class StreamTest(EngineTest):
                 + (176400).to_bytes(4, "little") + (4).to_bytes(2, "little") + (32).to_bytes(2, "little")
                 + b"data" + len(body).to_bytes(4, "little"))
         bad.write_bytes(head + body)
-        done = self.engine("--ratio", 4, "--taps", 1048576, "--conv", bad, data=self.noise(0.2), ok=False)
-        self.assertNotEqual(done.returncode, 0)
-        self.assertEqual(done.stdout, b"")
+        chain, data = ("--ratio", 4, "--taps", 1048576), self.noise(0.2)
+        self.assertEqual(self.engine(*chain, "--conv", bad, data=data).stdout, self.engine(*chain, data=data).stdout)
 
 
 class RoomTest(EngineTest):
@@ -627,6 +627,13 @@ class FieldTest(EngineTest):
         """Level of a sound common to both channels between 20 Hz and 8 kHz, dB without the automatic attenuation."""
         level = 20 * np.log10(np.abs(h[0, 0] + h[0, 1]))
         return level[(f >= 20) & (f <= 8000)] - level[np.argmin(np.abs(f - 100))]
+
+    def test_the_level_kept_free_does_not_depend_on_threads(self):
+        free = set()
+        for threads in (1, 2, 8) + (8,) * 7:
+            self.frames("--ratio", 1, "--xtc", "regularized,30,1", "--threads", threads, data=bytes(80), rate=self.FS)
+            free.add(json.loads((self.tmp / "telemetry.json").read_text())["headroom_db"])
+        self.assertEqual(len(free), 1)
 
     def test_crosstalk_cancellation_fits_a_measured_head(self):
         for mode in ("regularized", "race"):

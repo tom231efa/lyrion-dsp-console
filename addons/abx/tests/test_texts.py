@@ -237,7 +237,7 @@ class SentTextTest(Sandbox):
                                 "d": {"name": "D", "effects": {"wta_upsampler": {"enabled": True, "mode": "dsd512"}}}}}
         self.lms.players = lambda: [{"playerid": MAC, "name": "播放器", "connected": 0}]
         with mock.patch.object(catalog, "read_json", return_value=profiles):
-            for value, name, reason, dsd in (("EN", NEW_NAME, "The player is not connected.", "DSD output"), ("ZH_CN", OLD_NAME, "播放器未连接。", "输出为 DSD")):
+            for value, name, reason, dsd in (("EN", NEW_NAME, "The player is not connected", "DSD output"), ("ZH_CN", OLD_NAME, "播放器未连接", "输出为 DSD")):
                 self.speaker.value = value
                 self.ask("GET", "/")
                 options = json.loads(self.ask("GET", "/api/options"))

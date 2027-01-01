@@ -653,7 +653,7 @@ class ConverterTest(test_engine.EngineTest):
         catalog = [{"id": k, "engine": f"builtin_{e}"} for k, e in (("wta_upsampler", "upsampler"), ("mojo2_uhd_dsp", "mojo2_eq"), ("r2r_dac", "r2r_dac"))]
         script = ("globalThis.window = { location: { search: '', hostname: 'localhost', href: 'http://localhost/' } };\n"
                   + "globalThis.document = { getElementById: () => ({}) };\n"
-                  + "".join((static / f"{name}.js").read_text("utf-8") for name in ("zh_CN", "i18n", "field_effects", "models_rules", "dsp_preview_math", "curve_view"))
+                  + "".join((static / f"{name}.js").read_text("utf-8") for name in ("zh_CN", "i18n", "field_effects", "filter_styles", "models_rules", "dsp_preview_math", "curve_view"))
                   + f"\nSTATE = {{ effects_catalog: {json.dumps(catalog)}, config: {{ presets: {{}} }} }};\n"
                   + f"console.log(JSON.stringify({json.dumps(asked)}.map(effects => computeActiveChain({{ effects }}))));")
         shown = json.loads(subprocess.run(["node", "-"], input=script, capture_output=True, check=True, text=True).stdout)

@@ -2,6 +2,7 @@
 # Builds the native programs and the Python runtime of the plug-in into packaging/out/app.
 #
 #   packaging/build.sh [jobs]        8 jobs unless told otherwise; needs only Docker
+#   packaging/build.sh <jobs> deps   only what is kept in cache/
 #
 #   out/app/bin/       hyper-sinc, dsd-plus, sox-dsd, ffmpeg, ffprobe: x86-64-v3 (AVX2, FMA, BMI2), glibc 2.28 or newer, no other library
 #   out/app/lib/       libmysofa.so.1, which the import of SOFA files loads
@@ -26,4 +27,4 @@ jobs=${1:-8}
 
 step none fetch.sh check || step bridge fetch.sh
 step none deps.sh
-step none app.sh
+[ "${2-}" = deps ] || step none app.sh

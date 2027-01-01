@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 import os
-import sys
 
 from . import constants
 from .config_routing import choose_target_and_ratio, family_rate_cap, mode_rate_cap
@@ -81,6 +80,7 @@ def unreported_effects(fx: ResolvedEffects, plan: RoutePlan) -> list[str]:
     used = {
         "dsd_plus": plan.dsd_plus_active,
         "external": bool(fx.pre_stages_spec),
+        "camilladsp": bool(fx.camilla_yml and fx.conv_wav),  # which the engine takes for a room correction
         "deemphasis": fx.deemph_arg != "off",
         "quartet_eq": bool(fx.quartet_eq) or fx.quartet_hf != "off" or fx.quartet_lf != "off",
         "mojo2_uhd_dsp": bool(fx.mojo2_eq),
@@ -186,7 +186,7 @@ def compute_route_plan(
         eff_win = fx.up_window if fx.up_on else "p20"
         f_ana = effective_brir_analog_rate(dec_rate, out_rate, ratio, eff_win, bool(fx.r2r_arg))
         if f_ana < 44100 or (custom_brir_configured and f_ana not in VALIDATED_BRIR_RATES):
-            sys.stderr.write(f"hifi-pipeline: bypassing the room at unsupported operating rate {f_ana} Hz\n")
+            constants.tell(f"bypassing the room at unsupported operating rate {f_ana} Hz")
             fx.brir_arg = None
             fx.brir_wav = ""
 

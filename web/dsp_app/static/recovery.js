@@ -40,7 +40,7 @@ function showRecoveryBanner(msg, rollbackOk = true, preserveJson = null) {
         <button type="button" class="btn btn-sm btn-ghost" data-action="refresh">${tr('Recheck')}</button>
       </div>
       <p class="recovery-msg">${esc(msg)}</p>
-      <p class="recovery-hint">${diskHint} ${tr('If effects.json is damaged, restore it from backup first, then click “Recheck”.')}</p>
+      <p class="recovery-hint">${diskHint} ${tr('If effects.json is damaged, restore it from backup first, then click “Recheck”')}</p>
       <textarea id="recovery-json" rows="6" aria-label="${tr('Complete configuration JSON')}" placeholder='{"version":15,"default_preset":"...","presets":{...}}'></textarea>
       <div class="recovery-actions">
         <button type="button" class="btn btn-primary btn-sm" data-action="submit-recovery">${tr('Submit repaired config')}</button>

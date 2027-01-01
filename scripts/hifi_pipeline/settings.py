@@ -7,6 +7,7 @@ import os
 
 from . import constants
 from .config_routing import load_effects_catalog, load_profiles_data, resolve_player_max_rate, resolve_preset_for_client
+from .filter_styles import is_style
 from .effect_resolver import ResolvedEffects, build_hyper_sinc_cmd, resolve_active_effects
 from .route_plan import RoutePlan, compute_route_plan
 from .validators import strict_float
@@ -83,7 +84,7 @@ class Settings:
 def files_of(fx: ResolvedEffects) -> list[str]:
     """Filters that the user can replace under the same name."""
     own_room = fx.brir_arg and fx.brir_wav and os.path.join(os.environ.get("HIFI_BRIR_DIR") or constants.BRIR_DIR, fx.brir_wav)
-    return [path for path in (own_room, fx.conv_wav, fx.peq_file) if path]
+    return [path for path in (own_room, fx.conv_wav, fx.peq_file, fx.up_style) if path]
 
 
 def file_sha256(path: str) -> str:
@@ -120,7 +121,7 @@ def _heard(fx: ResolvedEffects, plan: RoutePlan, out_fmt: str) -> list:
     if window == "wta" and fx.up_taps > 1048576:
         window = "p20"
     window = "gauss150" if window == "gauss" else window
-    fixed = window in ("nos", "fluency", "apodizing", "gauss150", "gauss180")
+    fixed = window in ("nos", "fluency", "apodizing", "gauss150", "gauss180") or is_style(window)
     fx = replace(fx, up_window=window, up_taps=26368 if fixed else fx.up_taps, up_beta=fx.up_beta if window == "kaiser" else 22.0)
     if fx.brir_wav:
         fx = replace(fx, brir_arg=(fx.brir_arg or "").rpartition(",")[0])  # a measured room has its own angle

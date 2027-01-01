@@ -19,41 +19,25 @@ const TAP_TIERS = [
   { val: 26368,    short: '26k',   sub: 'Mojo' },
   { val: 40960,    short: '41k',   sub: 'Mojo 2' },
   { val: 49152,    short: '49k',   sub: 'Hugo 2' },
-  { val: 98304,    short: '98k',   sub: 'TT 2' },
+  { val: 98304,    short: '98k',   sub: 'Hugo TT 2' },
   { val: 164000,   short: '164k',  sub: 'DAVE' },
   { val: 1015808,  short: '1.01M', sub: 'M Scaler' },
-  { val: 1048576,  short: '1M',    sub: '2²⁰' },
+  { val: 1048576,  short: '1M' },
   { val: 4194304,  short: '4M',    sub: 'Quartet' },
-  { val: 8388608,  short: '8M',    sub: '2²³' },
-  { val: 16777216, short: '16M',   sub: '2²⁴' },
+  { val: 8388608,  short: '8M' },
+  { val: 16777216, short: '16M' },
 ];
 
-const VOICING_GROUPS = [
-  {
-    title: 'DAVE / M Scaler / Quartet',
-    items: [
-      { id: 'wta-ref',     label: tr('DAVE · flat'),        meta: tr('Flat reference'),        color: '#e8e8ec' },
-      { id: 'wta-hf',      label: 'DAVE · HF Filter',   meta: tr('20 kHz -0.8 dB, 40 kHz -3 dB'), color: '#5ea87d' },
-      { id: 'wta-warm',    label: tr('Warm filter'),         meta: tr('Slightly warm, 20 kHz -0.6 dB'), color: '#d99b43' },
-      { id: 'wta-warm-hf', label: 'Warm + DAVE HF',     meta: tr('Warm, 20 kHz -1.4 dB'),      color: '#c95d5d' },
-    ],
-  },
-  {
-    title: 'Hugo 2 / Hugo TT 2 / Qutest',
-    items: [
-      { id: 'hugo2-hf',       label: 'Hugo 2 · Green',         meta: tr('20 kHz -0.9 dB, 45 kHz -4.7 dB'), color: '#5ea87d' },
-      { id: 'wta-warm-iir',   label: 'Hugo 2 · Orange',        meta: tr('20 kHz -0.1 dB, 45 kHz -1.4 dB'), color: '#d99b43' },
-      { id: 'hugo2-warm-iir', label: 'Hugo 2 · Red',           meta: tr('20 kHz -0.9 dB, 45 kHz -4.8 dB'), color: '#c95d5d' },
-    ],
-  },
-  {
-    title: 'Mojo 1',
-    items: [
-      { id: 'mojo1-classic', label: 'Mojo 1', meta: tr('20 kHz -0.1 dB, 45 kHz -3.2 dB'), color: '#b8843e' },
-    ],
-  },
+const ALL_VOICINGS = [
+  { id: 'wta-ref',        label: tr('DAVE · flat'),  color: '#e8e8ec', meta: '' },
+  { id: 'wta-hf',         label: 'DAVE · HF Filter', color: '#5ea87d', meta: tr('20 kHz -0.8 dB, 40 kHz -3 dB') },
+  { id: 'wta-warm',       label: tr('Warm filter'),  color: '#d99b43', meta: tr('Slightly warm, 20 kHz -0.6 dB') },
+  { id: 'wta-warm-hf',    label: 'Warm + DAVE HF',   color: '#c95d5d', meta: tr('Warm, 20 kHz -1.4 dB') },
+  { id: 'hugo2-hf',       label: 'Hugo 2 · Green',   color: '#5ea87d', meta: tr('20 kHz -0.9 dB, 45 kHz -4.7 dB') },
+  { id: 'wta-warm-iir',   label: 'Hugo 2 · Orange',  color: '#d99b43', meta: tr('20 kHz -0.1 dB, 45 kHz -1.4 dB') },
+  { id: 'hugo2-warm-iir', label: 'Hugo 2 · Red',     color: '#c95d5d', meta: tr('20 kHz -0.9 dB, 45 kHz -4.8 dB') },
+  { id: 'mojo1-classic',  label: 'Mojo 1',           color: '#b8843e', meta: tr('20 kHz -0.1 dB, 45 kHz -3.2 dB') },
 ];
-const ALL_VOICINGS = VOICING_GROUPS.flatMap(g => g.items);
 // Two more names of the same curves in saved presets.
 const VOICING_ALIASES = { 'lab-orange': 'wta-warm-iir', 'lab-red': 'hugo2-warm-iir' };
 
@@ -68,10 +52,10 @@ const QUARTET_CENTERS = [20, 40, 80, 160, 320, 640, 2000, 4000, 8000, 16000];
 const QUARTET_LABELS = ['20 Hz', '40 Hz', '80 Hz', '160 Hz', '320 Hz', '640 Hz', '2 kHz', '4 kHz', '8 kHz', '16 kHz'];
 
 const R2R_MODELS = [
-  { id: 'tda1541a',   short: 'TDA1541A',    bits: 16, label: 'Philips CD960 · TDA1541A',  meta: tr('16-bit, rich midrange, gentle highs') },
-  { id: 'pcm63k',     short: 'PCM63P-K',    bits: 20, label: 'Theta Gen III · PCM63P-K',  meta: tr('20-bit, fine detail, clean definition') },
-  { id: 'holo_may',   short: 'Holo May',    bits: 24, label: 'Holo Audio May KTE',        meta: tr('24-bit, neutral, quiet background') },
-  { id: 'msb_select', short: 'MSB Premier', bits: 24, label: 'MSB Premier DAC',           meta: tr('24-bit, wide bandwidth, fine texture') },
+  { id: 'tda1541a',   short: 'TDA1541A',    bits: 16, label: 'Philips CD960 · TDA1541A',  meta: tr('Rich mids, gentle highs') },
+  { id: 'pcm63k',     short: 'PCM63P-K',    bits: 20, label: 'Theta Gen III · PCM63P-K',  meta: tr('Fine detail, clean lines') },
+  { id: 'holo_may',   short: 'Holo May',    bits: 24, label: 'Holo Audio May KTE',        meta: tr('Neutral tone, quiet background') },
+  { id: 'msb_select', short: 'MSB Premier', bits: 24, label: 'MSB Premier DAC',           meta: tr('Wide bandwidth, fine texture') },
 ];
 
 // Headphones whose impedance neve_otl.hpp knows from measurements
@@ -162,18 +146,18 @@ function r2rDacMagDb(f, st, fi) {
 // arm: pivot to tip and overhang (mm), offset (degrees), as in TurntableStage.
 // wrms05: wow and flutter of the player alone at half strength, weighted, in per cent
 const TURNTABLE_MODELS = [
-  { id: 'lp12_mc',     label: 'Linn Sondek LP12 · MC',     meta: tr('Ekos SE · flat bass, bright highs'),    wrms05: 0.0206, arm: [229, 18, 24] },
-  { id: 'sl1200_mm',   label: 'Technics SL-1200G · MM',    meta: tr('Stock tonearm · stable speed, flat response'),     wrms05: 0.0108, arm: [230, 15, 22] },
-  { id: 'garrard_spu', label: 'Garrard 301 · SPU 124', meta: tr('RS-309D · elliptical stylus, gentle highs'),     wrms05: 0.0293, arm: [329, 15, 19] },
-  { id: 'emt_927',     label: 'EMT 927 · TSD 15',          meta: tr('EMT 997 · solid midrange, clear detail'),     wrms05: 0.0250, arm: [307, 10, 15.5] },
+  { id: 'lp12_mc',     label: 'Linn Sondek LP12 · MC',     meta: tr('Flat bass, bright highs'), wrms05: 0.0206, arm: [229, 18, 24] },
+  { id: 'sl1200_mm',   label: 'Technics SL-1200G · MM',    meta: tr('Stable speed, flat response'), wrms05: 0.0108, arm: [230, 15, 22] },
+  { id: 'garrard_spu', label: 'Garrard 301 · SPU 124', meta: tr('Gentle highs'), wrms05: 0.0293, arm: [329, 15, 19] },
+  { id: 'emt_927',     label: 'EMT 927 · TSD 15',          meta: tr('Solid mids, clear detail'), wrms05: 0.0250, arm: [307, 10, 15.5] },
 ];
 
 const BRIR_ROOMS = [
-  { id: 'studio_nearfield', short: tr('Near-field monitors'), angle: 30, label: tr('Near-field mixing room'),       meta: tr('0.25 s reverb, precise imaging, tight bass') },
-  { id: 'reference_room',   short: tr('Reference listening room'), angle: 30, label: tr('Hi-Fi reference listening room'), meta: tr('0.25 s reverb, standard stereo layout') },
-  { id: 'jazz_salon',       short: tr('Jazz lounge'), angle: 35, label: tr('Wooden jazz lounge'),     meta: tr('0.45 s reverb, warm ambience, natural vocals') },
-  { id: 'concert_hall',     short: tr('Concert hall'),   angle: 28, label: tr('Symphony concert hall'),       meta: tr('1.2 s reverb, expansive space, deep soundstage') },
-  { id: 'custom',           short: tr('Custom room'), angle: 30, label: tr('Import custom room'), meta: tr('SOFA or 2/4/7/14-ch WAV') },
+  { id: 'studio_nearfield', short: tr('Near-field monitors'), angle: 30, label: tr('Near-field mixing room'),       meta: tr('0.25 s reverb, precise imaging') },
+  { id: 'reference_room',   short: tr('Reference listening room'), angle: 30, label: tr('Hi-Fi reference listening room'), meta: tr('0.25 s reverb, standard stereo') },
+  { id: 'jazz_salon',       short: tr('Jazz lounge'), angle: 35, label: tr('Wooden jazz lounge'),     meta: tr('0.45 s reverb, natural warmth') },
+  { id: 'concert_hall',     short: tr('Concert hall'),   angle: 28, label: tr('Symphony concert hall'),       meta: tr('1.2 s reverb, open and deep') },
+  { id: 'custom',           short: tr('Custom room'), angle: 30, label: tr('Import custom room'), meta: 'WAV / SOFA' },
 ];
 
 const BRIR_HEADS = [
@@ -200,8 +184,6 @@ function hasOnlyKeysObj(obj, allowedSet) {
 }
 const BRIR_ALLOWED_KEYS = new Set(['enabled', 'room', 'head', 'wav_file', 'mix', 'ambience', 'angle_deg']);
 const LOUDNESS_ALLOWED_KEYS = new Set(['enabled', 'dsp_auto_gain', 'track_mode', 'target_lufs', 'prevent_clipping']);
-
-const NON_CHORD_WINDOWS = new Set(['fluency', 'apodizing', 'nos']);
 
 const FX_MUTEX_GROUPS = [
   ['turntable_vinyl', 'analog_tape', 'shellac_78'],
@@ -314,7 +296,7 @@ function isEffectEffective(p, fid) {
       const b = Number(st.bass_db ?? 7), treble = Number(st.treble_db ?? 7);
       const ref = Number(st.ref_db ?? -30), mvol = Number(st.manual_vol_db ?? -25);
       const manualZero = (st.source === 'manual') && (mvol >= ref + 20 - 1e-9);
-      return (b > 1e-9 || treble > 1e-9) && !manualZero;
+      return (st.style === 'iso226' || b > 1e-9 || treble > 1e-9) && !manualZero;
     }
     case 'tube_300b': return Number(st.mix ?? 0.50) > 1e-9;
     case 'pass_h2': return Number(st.level_pct ?? 0.5) > 1e-9;
@@ -330,10 +312,12 @@ function isEffectEffective(p, fid) {
   }
 }
 
-function needsHeadroomProtection(p) {
+/* With `now`, an effect whose file cannot be used does not count, as when playing. The setting stays, for the file may come back. */
+function needsHeadroomProtection(p, now = false) {
   const eff = p?.effects || {};
   for (const fid of Object.keys(eff)) {
     if (fid === 'phase_invert' || fid === 'deemphasis' || fid === 'loudness_match') continue;
+    if (now && !(STATE?.effects_catalog || []).some(it => it.id === fid && it.configured)) continue;
     if (isEffectEffective(p, fid)) return true;
   }
   return false;
@@ -367,10 +351,10 @@ function hasOwnProp(obj, key) {
 }
 
 function getExternalPrestageIds() {
-  const ids = new Set(['camilladsp', 'sox_chain']);
+  const ids = new Set(['sox_chain']);
   for (const it of (STATE?.effects_catalog || [])) {
     if (!it || typeof it.id !== 'string' || !it.id || hasOwnProp(CANONICAL_BUILTIN_ENGINES, it.id)) continue;
-    if (it.engine === 'camilladsp' || it.engine === 'sox' || it.engine === 'cmd') {
+    if (it.engine === 'sox' || it.engine === 'cmd') {
       ids.add(it.id);
     }
   }
@@ -394,7 +378,7 @@ function detectPresetConflicts(p) {
   if (isOn('chord_voicing')) {
     const up = eff.wta_upsampler || {};
     if (!isOn('wta_upsampler')) issues.push(tr('WTA filter voicing requires Long-tap upsampling to be enabled'));
-    else if (NON_CHORD_WINDOWS.has(up.window)) issues.push(tr('WTA filter voicing cannot be used with the {style} filter style', { style: up.window }));
+    else if (!takesVoicing(up.window)) issues.push(tr('WTA filter voicing cannot be used with the {style} filter style', { style: filterLabel(up.window) }));
   }
   for (const grp of FX_MUTEX_GROUPS) {
     const active = grp.filter(isOn);
@@ -427,7 +411,7 @@ function detectPresetConflicts(p) {
     }
     const spBad = [];
     if (isEffectEffective(p, 'linkwitz_transform')) spBad.push('linkwitz_transform');
-    if (isOn('room_fir')) spBad.push('room_fir');
+    spBad.push(...['room_fir', 'camilladsp'].filter(isOn));
     if (spBad.length) {
       issues.push(tr('Binaural room (BRIR) cannot be active with {effects}', { effects: fxNames(spBad) }));
     }
@@ -458,6 +442,7 @@ function getEffectConflictReason(p, fid) {
       enabled: true,
     };
   }
+  if (fid === 'chord_voicing') cand.effects.wta_upsampler.window = playedWindow(cand.effects.wta_upsampler.window); // as setEffectField() does
   const added = detectPresetConflicts(cand).filter(msg => !baseSet.has(msg));
   return added.length ? added[0] : '';
 }
@@ -621,15 +606,6 @@ function tapShortLabel(val) {
   return Number(val) >= 1000000 ? Number((Number(val) / 1048576).toFixed(1)) + 'M' : Math.round(Number(val) / 1000) + 'k';
 }
 
-const FILTER_NAMES = { p20: 'P20', q20: 'Q20', kaiser: 'Kaiser', fluency: 'Fluency', apodizing: 'Apodizing', gauss: 'Gauss-150', gauss150: 'Gauss-150', gauss180: 'Gauss-180', nos: 'NOS' };
-
-const FIXED_FILTERS = new Set(['fluency', 'apodizing', 'gauss', 'gauss150', 'gauss180', 'nos']); // their length says nothing
-
-function filterLabel(win, taps) {
-  const name = FILTER_NAMES[win] || 'WTA';
-  return FIXED_FILTERS.has(win) ? name : `${tapShortLabel(taps)} ${name}`;
-}
-
 function turntableLabel(id) {
   return tr('{turntable} vinyl', { turntable: (TURNTABLE_MODELS.find(x => x.id === id) || TURNTABLE_MODELS[0]).label.split(' · ')[0] });
 }
@@ -751,10 +727,4 @@ function resolvePreviewVolumeInfo() {
     return inspectMac(onlyMac);
   }
   return { known: false, mac: '', pct: null, db: null, curve: 'squeezeplay', maxRate: 0 };
-}
-
-function isDualEqActive(p) {
-  const m2 = p?.effects?.mojo2_uhd_dsp;
-  const m2On = !!(m2 && m2.enabled && ((m2.g20 | 0) || (m2.g125 | 0) || (m2.g3k | 0) || (m2.g20k | 0)));
-  return m2On && isEffectEffective(p, 'quartet_eq');
 }

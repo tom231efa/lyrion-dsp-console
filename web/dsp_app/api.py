@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 
 from aiohttp import ClientSession, ClientTimeout, web
 
-from . import brir_lufs_api, constants, i18n, live_api, lms_bridge, lms_state, managed, storage, upload_parts, validation
+from . import brir_lufs_api, constants, filter_styles_api, i18n, live_api, lms_bridge, lms_state, managed, storage, upload_parts, validation
 from .i18n import shipped, tr
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -21,6 +21,7 @@ JS_BUNDLE_ORDER = (
     "field_effects.js",
     "shellac.js",
     "models_rules.js",
+    "filter_styles.js",
     "draft.js",
     "players.js",
     "dsp_preview_math.js",
@@ -142,14 +143,12 @@ async def api_state(request: web.Request) -> web.Response:
             fp = (item.get("config") or {}).get("file", "")
             if fp:
                 try:
-                    raw_peq, peq_existed = storage._read_bytes_if_present(Path(fp))
-                    if peq_existed and raw_peq is not None:
-                        peq_text = raw_peq.decode("utf-8", errors="replace")
+                    peq_text = Path(fp).read_bytes().decode("utf-8", errors="replace") if Path(fp).is_file() else ""
                 except OSError:
                     peq_text = ""
                 break
 
-    enriched = [lms_bridge.summarize_effect_status(it) for it in catalog]
+    enriched = await asyncio.to_thread(lambda: [lms_bridge.summarize_effect_status(it) for it in catalog])
     return web.json_response({
         "config": cfg,
         "shipped_names": {n: shipped(n, "preset") for n in (p["name"] for p in cfg["presets"].values()) if shipped(n, "preset") != n},
@@ -158,6 +157,7 @@ async def api_state(request: web.Request) -> web.Response:
         "config_digest": config_digest,
         "last_save": last_save,
         "effects_catalog": enriched,
+        "filter_styles": await filter_styles_api.offered(),
         "players": players,
         "player_caps": storage.load_player_caps(),
         "peq_text": peq_text,
@@ -263,7 +263,7 @@ async def api_save(request: web.Request) -> web.Response:
     # An old tab can fetch today's revision with "Reset" but still cannot confirm a restart or edit the new cards.
     panel_save = request.headers.get("Origin") or ("recovery" in body and raw_expected_digest is not None)
     if panel_save and raw_apply and "config" in body and "allow_restart" not in body:
-        return web.json_response({"ok": False, "message": tr("The console was updated, and these changes were not saved. Reload the page in the browser before editing again.")}, status=409)
+        return web.json_response({"ok": False, "message": tr("The console was updated, and these changes were not saved. Reload the page in the browser before editing again")}, status=409)
     allow_restart = body.get("allow_restart", False)
     if not isinstance(allow_restart, bool):
         return web.json_response({"ok": False, "message": tr("allow_restart must be a boolean")}, status=400)
@@ -339,7 +339,7 @@ async def api_save(request: web.Request) -> web.Response:
                             "ok": False,
                             "conflict_reason": "disk_invalid" if old_cfg is None else "digest_mismatch",
                             "config_digest": cur_digest,
-                            "message": tr("The configuration on disk was changed elsewhere (file unchanged). Reload the page before saving."),
+                            "message": tr("The configuration on disk was changed elsewhere (file unchanged); reload the page before saving"),
                         },
                         status=409,
                     )
@@ -375,7 +375,7 @@ async def api_save(request: web.Request) -> web.Response:
                         "ok": False,
                         "conflict_reason": "disk_invalid" if old_cfg is None else "digest_mismatch",
                         "config_digest": cur_digest,
-                        "message": tr("The configuration on disk was changed elsewhere (file unchanged). Reload the page before saving."),
+                        "message": tr("The configuration on disk was changed elsewhere (file unchanged); reload the page before saving"),
                     },
                     status=409,
                 )
@@ -415,7 +415,7 @@ async def api_save(request: web.Request) -> web.Response:
                         "ok": False,
                         "conflict_reason": "digest_mismatch",
                         "config_digest": latest_digest,
-                        "message": tr("The configuration on disk changed during saving (file unchanged). Reload the page before saving."),
+                        "message": tr("The configuration on disk changed during saving (file unchanged); reload the page before saving"),
                     },
                     status=409,
                 )
@@ -484,7 +484,7 @@ async def api_save(request: web.Request) -> web.Response:
                 else:
                     storage.set_lms_restart_pending(True)
                     ok = False
-                    message = tr("Settings saved, but the music server did not confirm them. Save again; if that fails, restart the music server.")
+                    message = tr("Settings saved, but the music server did not confirm them. Save again; if that fails, restart the music server")
             elif needs_apply:
                 try:
                     proc = await asyncio.create_subprocess_exec(
@@ -501,10 +501,10 @@ async def api_save(request: web.Request) -> web.Response:
                     if not restarted:
                         storage.set_lms_restart_pending(True)
                         ok = False
-                        message = tr("Settings saved, but the music server failed to restart. {error}", error=err.decode(errors="ignore").strip())
+                        message = tr("Settings saved, but the music server could not be restarted: {error}", error=err.decode(errors="ignore").strip().rstrip("."))
                     else:
                         storage.set_lms_restart_pending(False)
-                        message = tr("Settings saved and the music server has restarted.")
+                        message = tr("Settings saved and the music server has restarted")
                 except OSError as exc:
                     storage.set_lms_restart_pending(True)
                     ok = False
@@ -524,20 +524,20 @@ async def api_save(request: web.Request) -> web.Response:
                     reapplied, reapply_failed = await lms_bridge.seamless_reapply_playing_players(sig_old_cfg, new_cfg)
                 if reapply_failed > 0 and reapplied == 0:
                     ok = False
-                    message = tr("Settings saved. They take effect on the next track at the latest.")
+                    message = tr("Settings saved; they take effect on the next track at the latest")
                 elif reapply_failed > 0:
                     message = tr(
-                        "Settings saved and applied to {applied} active stream(s). {failed} other(s) will follow on the next track.",
+                        "Settings saved and applied to {applied} active stream(s); {failed} other(s) will follow on the next track",
                         applied=reapplied, failed=reapply_failed,
                     )
                 elif reapplied > 0:
-                    message = tr("Settings saved and applied to {applied} active stream(s).", applied=reapplied)
+                    message = tr("Settings saved and applied to {applied} active stream(s)", applied=reapplied)
                 elif not _changes_a_player(sig_old_cfg, new_cfg):
-                    message = tr("Settings saved.")
+                    message = tr("Settings saved")
                 elif can_reload:
-                    message = tr("Settings saved. They take effect on the next playback.")
+                    message = tr("Settings saved; they take effect on the next playback")
                 else:
-                    message = tr("Settings saved. They take effect on the next track.")
+                    message = tr("Settings saved; they take effect on the next track")
 
             return web.json_response({
                 "ok": ok,
@@ -628,6 +628,7 @@ def create_app(middlewares=()) -> web.Application:
     for method in ("POST", "DELETE"):  # LMS 8.3 and older pass no DELETE on
         app.router.add_route(method, "/api/brir/files/{name}", brir_lufs_api.api_brir_delete)
     app.router.add_post("/api/brir/preview", brir_lufs_api.api_brir_preview)
+    app.router.add_post("/api/styles/response", filter_styles_api.api_style_response)
     app.router.add_get("/api/lufs/status", brir_lufs_api.api_lufs_status)
     app.router.add_post("/api/lufs/scan", brir_lufs_api.api_lufs_scan)
     app.router.add_static("/static", STATIC_DIR, show_index=False)

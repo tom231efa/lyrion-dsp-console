@@ -23,7 +23,7 @@ EFFECT_DEFAULTS: dict[str, dict] = {
     "deemphasis": {"mode": "auto_min"},
     "mojo2_uhd_dsp": {"g20": 0, "g125": 0, "g3k": 0, "g20k": 0, "fit": 2},
     "quartet_eq": {"gains": [0.0] * 10, "strict": False, "hf": "off", "lf": "off"},
-    "rme_loudness": {"bass_db": 7.0, "treble_db": 7.0, "ref_db": -30.0, "source": "auto", "manual_vol_db": -25.0},
+    "rme_loudness": {"style": "rme", "bass_db": 7.0, "treble_db": 7.0, "ref_db": -30.0, "source": "auto", "manual_vol_db": -25.0},
     "linkwitz_transform": {"f0": 80.0, "q0": 0.707, "fp": 40.0, "qp": 0.707},
     "analog_tape": {"drive": 0.5, "sat": 0.8, "width": 0.17, "mix": 0.25, "asym": 0.03, "speed": 15},
     "tube_300b": {"drive": 0.35, "mix": 0.50},
@@ -51,6 +51,12 @@ def drop_unused_load(st: dict) -> None:
             st.pop(key, None)
     if st.get("load") == "hd820":
         del st["load"]
+
+
+def drop_usual_style(st: dict) -> None:
+    """The curve on the dynamic loudness card: that of the RME goes without saying, as releases up to 1.3.3 know no other."""
+    if st.get("style") == "rme":
+        del st["style"]
 
 
 # Wet mix and ambience written by profile versions up to 12. The rooms of those versions were mixed on another scale.

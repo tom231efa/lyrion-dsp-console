@@ -1,0 +1,11 @@
+fir 1
+# Flat to 20 kHz, then a fall that uses all the room up to half the input rate, or up to 44.1 kHz.
+name Lucid · Flat, short ringing
+name.zh 清透 · 高频平直，振铃短
+short Lucid
+short.zh 清透
+group Experimental
+group.zh 实验性
+order 210
+at-1x 0
+edge 20000 44100

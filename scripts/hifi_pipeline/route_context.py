@@ -5,9 +5,7 @@ import json
 import math
 import os
 import re
-import secrets
 import stat
-import sys
 import threading
 import time
 
@@ -20,7 +18,7 @@ from . import constants
 
 _HEX32_RE = re.compile(r"\A[0-9a-f]{32}\Z")
 _SAFE_WAV_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,123}\.[Ww][Aa][Vv]\Z")
-_STREAM_FILE_RE = re.compile(r"\A(?:route|telemetry_client)_[0-9a-f]{12}_([0-9a-f]{32})\.json\Z")
+_STREAM_FILE_RE = re.compile(r"\A(?:route|speed|telemetry_client)_[0-9a-f]{12}_([0-9a-f]{32})\.json\Z")
 _TICKET_RE = re.compile(r"\Ajoin_([0-9a-f]{32})(?:\.off|\.claimed|\.done)?\Z")
 _TICKET_MAX_AGE_SEC = 86400.0  # normally the plugin removes them; no track lasts a day
 _MAX_MISS_QUEUE_BYTES = 4 * 1024 * 1024
@@ -32,7 +30,7 @@ def is_hex32(val: str) -> bool:
 
 
 def make_hex32() -> str:
-    return secrets.token_hex(16)
+    return os.urandom(16).hex()
 
 
 def canonical_mac12(raw: str) -> str:
@@ -145,6 +143,12 @@ def write_route_sidecar(mac12: str, stream_id: str, payload: dict) -> str:
         return ""
     _atomic_write_json_best_effort(path, payload)
     return path
+
+
+def write_dsd_speed(mac12: str, stream_id: str, speed: float) -> None:
+    """How fast the DSD modulator works. It has a file of its own, as it comes from another thread than the state of the route."""
+    if route_sidecar_path(mac12, stream_id):
+        _atomic_write_json_best_effort(os.path.join(_telemetry_dir(), f"speed_{mac12}_{stream_id}.json"), {"dsd_speed": round(speed, 3)})
 
 
 def copy_finished_preset_telemetry(stream_tel_path: str, preset_id: str) -> None:
@@ -262,7 +266,7 @@ def _write_miss_spill(qpath: str, qdir: str, line: bytes) -> bool:
         except OSError:
             pass
     for _ in range(3):
-        tok = f"{os.getpid()}.{time.time_ns()}.{secrets.token_hex(4)}"
+        tok = f"{os.getpid()}.{time.time_ns()}.{os.urandom(4).hex()}"
         tmp = f"{qpath}.sptmp.{tok}"
         dst = f"{qpath}.spill.{tok}"
         try:
@@ -283,7 +287,7 @@ def _write_miss_spill(qpath: str, qdir: str, line: bytes) -> bool:
 
 def _quarantine_corrupt_main(qpath: str) -> None:
     """Rotate main queue under qlock_fd when neither rollback ftruncate nor newline delimiter could repair partial tail."""
-    q_dst = f"{qpath}.spill.quarantine.{os.getpid()}.{time.time_ns()}.{secrets.token_hex(4)}"
+    q_dst = f"{qpath}.spill.quarantine.{os.getpid()}.{time.time_ns()}.{os.urandom(4).hex()}"
     try:
         os.replace(qpath, q_dst)
     except OSError:
@@ -314,7 +318,7 @@ def enqueue_lufs_miss(file_path: str, method: str) -> bool:
                 if not lock_open_ok or qlock_fd is None:
                     persisted = _write_miss_spill(qpath, qdir, line)
                     if not persisted:
-                        sys.stderr.write(f"hifi-pipeline: failed to persist LUFS miss spill for {file_path}\n")
+                        constants.tell(f"failed to persist LUFS miss spill for {file_path}")
                     return persisted
                 try:
                     fcntl.flock(qlock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -327,7 +331,7 @@ def enqueue_lufs_miss(file_path: str, method: str) -> bool:
                     qlock_fd = None
                     persisted = _write_miss_spill(qpath, qdir, line)
                     if not persisted:
-                        sys.stderr.write(f"hifi-pipeline: failed to persist LUFS miss spill for {file_path}\n")
+                        constants.tell(f"failed to persist LUFS miss spill for {file_path}")
                     return persisted
 
             spilled = False
@@ -443,5 +447,5 @@ def enqueue_lufs_miss(file_path: str, method: str) -> bool:
                     except OSError:
                         pass
     if not persisted:
-        sys.stderr.write(f"hifi-pipeline: failed to persist LUFS miss queue entry for {file_path}\n")
+        constants.tell(f"failed to persist LUFS miss queue entry for {file_path}")
     return persisted

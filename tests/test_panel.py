@@ -8,6 +8,7 @@ import asyncio
 import fcntl
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -106,7 +107,7 @@ class PanelTest(unittest.IsolatedAsyncioTestCase):
         client = await self.client()
         config = {"version": constants.CURRENT_PROFILE_VERSION, "default_preset": "p", "presets": {"p": {"name": "p", "headroom_db": 0, "effects": {}}}}
         await client.post("/api/save", json={"config": config, "recovery": True, "apply_lms": False, "live_reapply": False})
-        for level, (result, ok, message) in enumerate((((0, 0), True, "从下一首曲目开始生效"), ((1, 0), True, "新设置已应用于 1 路播放"),
+        for level, (result, ok, message) in enumerate((((0, 0), True, "从下一首曲目开始生效"), ((1, 0), True, "应用于 1 路播放"),
                                                        ((0, 1), False, "从下一首曲目开始生效"), ((1, 1), True, "另有 1 路将从下一首曲目开始生效"))):
             config["presets"]["p"]["headroom_db"] = -1 - level
             with self.subTest(result), mock.patch.object(api.lms_bridge, "seamless_reapply_playing_players", mock.AsyncMock(return_value=result)):
@@ -130,7 +131,7 @@ class PanelTest(unittest.IsolatedAsyncioTestCase):
             change()
             with mock.patch.object(lms_bridge, "seamless_reapply_playing_players", return_value=(0, 0)):
                 reply = await (await client.post("/api/save", json=body)).json()
-            self.assertEqual((reply["ok"], reply["message"]), (True, "设置已保存，将从下一首曲目开始生效。" if heard else "设置已保存。"), config)
+            self.assertEqual((reply["ok"], reply["message"]), (True, "设置已保存，将从下一首曲目开始生效" if heard else "设置已保存"), config)
 
     async def test_live_answer_tells_of_the_settings_and_the_players(self):
         """Pages that stay open follow both with it."""
@@ -182,7 +183,7 @@ class PanelTest(unittest.IsolatedAsyncioTestCase):
                 body = {"config": config, "apply_lms": True, "recovery": False, "expected_digest": digest}
                 reply = await client.post("/api/save", json=body)
                 self.assertEqual(reply.status, 409)
-                self.assertIn("浏览器刷新", (await reply.json())["message"])
+                self.assertIn("刷新浏览器页面", (await reply.json())["message"])
             launch.assert_not_called()
         self.assertEqual(constants.PROFILES_FILE.read_bytes(), before)
         self.assertFalse(constants.LMS_CUSTOM_CONVERT.exists() or constants.LMS_RESTART_MARKER.exists())
@@ -356,7 +357,7 @@ class PanelTest(unittest.IsolatedAsyncioTestCase):
             reply = await (await client.post("/api/save", json=body)).json()
         self.assertTrue(reply["saved"] and reply["restart_pending"])
         self.assertFalse(reply["restarted"] or reply["ok"])
-        self.assertIn("重启失败", reply["message"])
+        self.assertIn("无法重启", reply["message"])
 
     async def test_failed_rule_write_rolls_back_after_probe(self):
         async def answer(arg):
@@ -436,6 +437,22 @@ class PanelTest(unittest.IsolatedAsyncioTestCase):
         constants.PROFILES_FILE.write_text(json.dumps({"version": 13, "presets": {"p": profile}}))
         await self.client()
         self.assertEqual(json.loads(constants.PROFILES_FILE.read_bytes())["presets"]["p"]["effects"]["peq"]["mode"], "minimum")
+
+    async def test_page_opens_without_a_peq_file_that_can_be_read(self):
+        os.mkfifo(self.box / "pipe")  # that nobody writes into
+        constants.PROFILES_FILE.write_text(json.dumps(presets.DEFAULT_CONFIG))
+        client = await self.client()
+        (self.box / "closed").write_text("Filter 1: ON PK Fc 100 Hz Gain 6 dB Q 2\n")
+        (self.box / "closed").chmod(0)
+        for path in ("pipe", "long" * 99, *["closed"] * (os.getuid() != 0)):
+            catalog = json.loads(constants.EFFECTS_FILE.read_bytes())
+            next(e for e in catalog["effects"] if e["id"] == "peq")["config"]["file"] = str(self.box / path)
+            constants.EFFECTS_FILE.write_text(json.dumps(catalog))
+            reply = await client.get("/api/state")
+            self.assertEqual(reply.status, 200)
+            state = await reply.json()
+            peq = next(e for e in state["effects_catalog"] if e["id"] == "peq")
+            self.assertEqual((state["peq_text"], peq["configured"], peq["config_hint"]), ("", False, ""))
 
     async def test_only_the_current_asset_version_is_cached_for_good(self):
         client = await self.client()

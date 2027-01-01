@@ -132,10 +132,13 @@ public:
         track.keep_last(p.run_up(its_early));
         if (track.frame_count() == 0) return failed("nothing of it could be read");
         const uint64_t L = static_cast<uint64_t>(p.L);
-        track.pad_front(static_cast<size_t>((its_early + L - 1) / L));
+        const size_t least = static_cast<size_t>((its_early + L - 1) / L);
+        track.pad_front(least);
+        const size_t older = p.only_corrected(track.frame_count(), least);
+        const uint64_t lead = track.frame_count() - older; // the stages count from there
 
         // It has been converted as a track that runs into the next one.
-        const int64_t ends = static_cast<int64_t>(track.frame_count()) * p.r1, at = ends - static_cast<int64_t>(cfg.in_rate) * p.r1 / 50;
+        const int64_t ends = static_cast<int64_t>(lead) * p.r1, at = ends - static_cast<int64_t>(cfg.in_rate) * p.r1 / 50;
         p.joined_start = true;
         if (p.tt_addon.enabled) p.tt_addon.join_ends(at, p.room_memory());
         p.tube_300b.noisy = p.tape.noisy = p.shellac.noisy = false;
@@ -143,7 +146,7 @@ public:
         if (p.tape.enabled) p.tape.join(1, at, p.room_memory());
         p.dac.begin_anew(1, p.dac_matters_from = at - p.join_lead() + static_cast<int64_t>(p.total_delay_in) * p.r1, 0);
 
-        begin = p.total_delay_out + static_cast<uint64_t>(track.frame_count()) * L - its_early;
+        begin = p.total_delay_out + lead * L - its_early;
         const uint64_t rings = p.filter_memory_in() + (p.input_conv.has_room_ir ? p.input_conv.room_ir_len : 0);
         end = begin + (its_early + rings * L + p.brir_tail_out + unit - 1) / unit * unit;
         p.brir_fade_len = from / 4;
@@ -155,6 +158,10 @@ public:
         ch1.resize(p.B);
         ana.resize(2 * p.B * static_cast<size_t>(p.r1));
         fo.resize(p.split ? 2 * p.B * static_cast<size_t>(p.L) : 0);
+        for (size_t done = 0; done < older; done += p.B) {
+            track.take(p.B, ch0.data(), ch1.data());
+            p.run_front(ch0.data(), ch1.data(), true);
+        }
         return true;
     } catch (const std::exception& e) {
         return failed(e.what());

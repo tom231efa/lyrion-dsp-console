@@ -222,7 +222,10 @@ struct Ring {
             return sum;
         }
         #pragma omp simd reduction(+:sum)
-        for (size_t i = 0; i < len; ++i) sum += a[i] * b[i];
+        for (size_t i = 0; i < len; ++i) {
+            const double part = a[i] * b[i]; // not fused with the sum: each step waits for the last, and that would take longer
+            sum += part;
+        }
         return sum;
     }
 };

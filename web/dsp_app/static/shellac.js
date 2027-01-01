@@ -1,9 +1,9 @@
 /* The card for shellac records and gramophones: what it offers, how it is shown, and its response for the preview. */
 
 const SHELLAC_MODELS = [
-  { id: 'acoustic_1910', label: tr('1910 external-horn gramophone'), short: tr('1910 gramophone'), meta: tr('Narrow band, prominent upper mids, horn tone') },
-  { id: 'orthophonic_1926', label: tr('1926 cabinet gramophone'), short: tr('1926 gramophone'), meta: tr('Warm, balanced, forward vocals') },
-  { id: 'radiogram_1938', label: tr('1938 radiogram'), short: tr('1938 phonograph'), meta: tr('Full, rounded, mild tube warmth') },
+  { id: 'acoustic_1910', label: tr('1910 external-horn gramophone'), short: tr('1910 gramophone'), meta: tr('Narrow band, horn tone') },
+  { id: 'orthophonic_1926', label: tr('1926 cabinet gramophone'), short: tr('1926 gramophone'), meta: tr('Warm tone, forward vocals') },
+  { id: 'radiogram_1938', label: tr('1938 radiogram'), short: tr('1938 phonograph'), meta: tr('Full and rounded') },
 ];
 const SHELLAC_NEEDLES = [['soft', tr('Soft')], ['medium', tr('Medium')], ['loud', tr('Loud')]];
 
@@ -17,36 +17,15 @@ function shellacAmount(v) {
 }
 
 function renderShellacBody(fid, st) {
-  const model = st.model || 'orthophonic_1926';
-  const needle = st.needle || 'medium';
-  const level = Number(st.level_db ?? 0);
-  const slider = (key, label, small, lo, hi, step, val, fmt) => `
-        <div class="mojo-row">
-          <div class="mojo-lbl">${label}${aside(small)}</div>
-          ${rangeSliderHtml(lo, hi, step, val, `data-input="fx-float-slide" data-fx="${esc(fid)}" data-key="${key}" data-fmt="${fmt}"`)}
-          <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-${key}">${esc(formatFxValue(val, fmt))}</span></div>
-        </div>`;
+  const slider = (key, label, range, otherwise, fmt, more) => sliderRowHtml(fid, key, label, range, Number(st[key] ?? otherwise), fmt, more);
   return `
-      <div class="voicing-group-label">${tr('Era and model')}</div>
-      <div class="voicing-grid">
-        ${SHELLAC_MODELS.map(m => `
-          <button type="button" class="voicing-card ${model === m.id ? 'active' : ''}"
-            data-action="set-fx-str" data-fx="${esc(fid)}" data-key="model" data-val="${esc(m.id)}">
-            <div class="voicing-top">${esc(m.label)}</div>
-            <div class="voicing-meta">${esc(m.meta)}</div>
-          </button>`).join('')}
-      </div>
-      <div class="fx-opt-row">
-        <label>${tr('Needle')}</label>
-        <select data-change="set-fx-str" data-fx="${esc(fid)}" data-key="needle">
-          ${SHELLAC_NEEDLES.map(([v, t]) => `<option value="${v}" ${needle === v ? 'selected' : ''}>${t}</option>`).join('')}
-        </select>
-      </div>
+      ${modelCardsHtml(fid, 'model', tr('Era and model'), SHELLAC_MODELS, st.model || 'orthophonic_1926')}
+      ${listRowHtml(fid, 'needle', tr('Needle'), optionsHtml(SHELLAC_NEEDLES, st.needle || 'medium'))}
       <div class="mojo-grid">
-        ${slider('level_db', tr('Cutting level'), tr('Higher adds distortion'), -6, 6, 0.5, level, 'db1')}
-        ${slider('noise', tr('Surface noise'), '', 0, 2, 0.05, Number(st.noise ?? 1), 'times')}
-        ${slider('crackle', tr('Crackle and scratches'), '', 0, 2, 0.05, Number(st.crackle ?? 1), 'times')}
-        ${slider('wow', tr('Speed variation'), '', 0, 2, 0.05, Number(st.wow ?? 1), 'times')}
+        ${slider('level_db', tr('Cutting level'), [-6, 6, 0.5], 0, 'db1', { hint: tr('Higher adds distortion') })}
+        ${slider('noise', tr('Surface noise'), [0, 2, 0.05], 1, 'times')}
+        ${slider('crackle', tr('Crackle and scratches'), [0, 2, 0.05], 1, 'times')}
+        ${slider('wow', tr('Speed variation'), [0, 2, 0.05], 1, 'times')}
       </div>`;
 }
 

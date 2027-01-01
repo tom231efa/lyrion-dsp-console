@@ -8,6 +8,8 @@ from contextlib import contextmanager
 import io
 import os
 from pathlib import Path
+import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -26,7 +28,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(REPO), str(REPO / "scripts")]
 
 from hifi_pipeline import dsd_slices, dsd_splice, dsd_stream, output_stages  # noqa: E402
-from hifi_pipeline.constants import SignalController  # noqa: E402
+from hifi_pipeline.constants import MANAGED_SIGNALS, SignalController  # noqa: E402
 from hifi_pipeline.join_ticket import LEVEL_BYTES  # noqa: E402
 from tests.test_engine import write_dsf  # noqa: E402
 
@@ -222,6 +224,16 @@ class DsdOutputTest(unittest.TestCase):
             self.assertEqual(dsd_slices.cut_bits(128, 2822400, Decimal("0.000002"), Decimal("0.000010"), whole), (1, bits))
         self.assertEqual(dsd_slices.cut_bits(99, 2822400, Decimal(0), Decimal(2), False), (0, 99))
 
+    def test_the_modulator_has_a_thread_for_each_channel(self):
+        with self.dsf_plan() as (build, _):
+            out = build()
+        self.assertEqual((out.stage_cmd[0], "--multi-threaded" in out.stage_cmd), (output_stages.constants.SOX_DSD, True))
+        # Only the last stage gets the number: the engine chooses its threads itself.
+        code = "import os, sys; sys.exit(os.environ.get('OMP_NUM_THREADS') != sys.argv[1])"
+        with mock.patch.dict(os.environ, {"OMP_NUM_THREADS": "7"}):
+            stages = [[sys.executable, "-c", code, wanted] for wanted in ("7", "2")]
+            self.assertEqual(dsd_stream.run_stages(stages, [], SignalController(), last_env=out.stage_env), 0)
+
     def test_disconnected_reader_is_not_a_completed_conversion(self):
         ctl = SignalController()
         def gone():
@@ -332,13 +344,59 @@ class DsdOutputTest(unittest.TestCase):
         with subprocess.Popen(["true"]) as writer, self.keep.open("r+b") as sink:
             self.assertTrue(dsd_stream._wait_for_file(writer, SignalController(), sink.fileno()))
 
+    @unittest.skipUnless(Path("/proc/self/schedstat").exists(), "needs the figures of the Linux scheduler")
+    def test_work_and_output_of_a_process(self):
+        worked, made = dsd_stream._work_of(os.getpid())
+        lazy = threading.Thread(target=time.sleep, args=(0.4,))
+        lazy.start()
+        with open(os.devnull, "wb", buffering=0) as out:
+            out.write(bytes(5000))
+        until = time.monotonic() + 0.3
+        while time.monotonic() < until:
+            pass
+        then, made_then = dsd_stream._work_of(os.getpid())
+        self.assertAlmostEqual(then - worked, 0.3, delta=0.1)
+        self.assertAlmostEqual(made_then - made, 5000, delta=500)
+        lazy.join()
+        self.assertRaises(OSError, dsd_stream._work_of, 2 ** 22 + 1)  # which no process has
+
+    def test_speed_of_the_modulator_leaves_out_the_waiting(self):
+        """A second of DSD256 has 2822400 bytes. The thread works a third of the time; the rest it waits for the player."""
+        told, clock = [], [0.0]
+
+        def work(pid):
+            if clock[0] > 10:
+                raise ProcessLookupError
+            return clock[0] / 3, int(clock[0] * 2822400)
+
+        with mock.patch.object(dsd_stream.time, "sleep", lambda sec: clock.append(clock.pop() + sec)), mock.patch.object(dsd_stream, "_work_of", work):
+            dsd_stream._watch_modulator(1, RATE, told.append)
+        self.assertEqual([round(x, 2) for x in told], [3.0] * 3)
+
+    def test_measuring_holds_up_neither_the_music_nor_a_stop(self):
+        """The state folder may be on a slow disk. A signal must reach the thread that waits in a system call."""
+        never, blocked = threading.Event(), []
+
+        def tell(_speed):
+            blocked.append(signal.pthread_sigmask(signal.SIG_BLOCK, []))
+            never.wait(30)
+
+        code = "import time; until = time.monotonic() + 2\nwhile time.monotonic() < until: pass"
+        begun = time.monotonic()
+        try:
+            self.assertEqual(dsd_stream.run_stages([[sys.executable, "-c", code]], [], SignalController(), expected_dsd_rate=RATE, tell_dsd_speed=tell), 0)
+            self.assertLess(time.monotonic() - begun, 10)
+            self.assertEqual([set(MANAGED_SIGNALS) <= b for b in blocked], [True])
+        finally:
+            never.set()
+
     def test_whole_tracks_go_where_there_is_room(self):
         usual, other = self.box / "usual", self.box / "other"
         usual.mkdir()
         other.mkdir()
         free = {str(usual): 100, str(other): 1000}
         with mock.patch.object(output_stages.constants, "TELEMETRY_DIR", str(usual)), mock.patch.object(tempfile, "gettempdir", lambda: str(other)), \
-                mock.patch.object(output_stages.shutil, "disk_usage", lambda p: mock.Mock(free=free[p])):
+                mock.patch.object(shutil, "disk_usage", lambda p: mock.Mock(free=free[p])):
             for size, place in ((50, usual), (500, other), (5000, other), (float("inf"), other)):
                 self.assertEqual(output_stages._place_for(size), str(place))
             usual.rmdir()

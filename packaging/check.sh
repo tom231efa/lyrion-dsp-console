@@ -16,7 +16,7 @@ echo "== symbols and libraries"
     python3.13 -I -B /steps/check_elf.py /app
 
 echo "== run in $oldest, from a directory with a space in its name"
-"${box[@]}" -v "$app:/some where/app:ro" "$oldest" bash /steps/check_run.sh "/some where/app"
+"${box[@]}" -v "$app:/some where/app:ro" -v "$here/../scripts:/scripts:ro" "$oldest" bash /steps/check_run.sh "/some where/app" /scripts
 
 [ $# -gt 0 ] || exit 0
 echo "== FFmpeg against the one in $1"

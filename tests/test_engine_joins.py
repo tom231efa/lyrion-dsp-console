@@ -33,6 +33,11 @@ class JoinTest(test_engine.EngineTest):
         b = self.frames(*chain, "--lead-in", before, data=second, rate=rate) / FULL
         return whole, a, b
 
+    def silence(self, frames):
+        path = self.tmp / "silence.pcm"
+        path.write_bytes(bytes(8 * frames))
+        return path
+
     @staticmethod
     def converted_as(*options):
         """What tells the engine that the previous track had another conversion."""
@@ -152,6 +157,16 @@ class JoinTest(test_engine.EngineTest):
                 whole = self.frames(*chain, data=before.read_bytes() + data)
                 got = self.frames(*chain, "--lead-in", before, "--edge-frames", edge, data=data)
                 np.testing.assert_array_equal(got, whole[3 * rate - edge - rate // 50:])
+        rate, room = 16000, self.tmp / "room.wav"  # where it is longer than what the stages behind a room correction hear
+        with wave.open(str(room), "wb") as f:
+            f.setparams((1, 2, rate, 0, "NONE", ""))
+            f.writeframes(np.r_[16384, np.zeros(4 * rate - 1), 8192].astype("<i2").tobytes())
+        before.write_bytes(self.noise(4.5, rate, 0.2))
+        whole = self.frames("--ratio", 1, "--conv", room, data=before.read_bytes() + data, rate=rate)
+        for its in ((), self.converted_as("--in-rate", rate, "--ratio", 1, "--conv", room)):
+            got = self.frames("--ratio", 1, *(() if its else ("--conv", room)), "--lead-in", before, *its, "--edge-frames", edge, data=bytes(len(data)) if its else data, rate=rate)
+            at = int(4.5 * rate) - edge - rate // 50
+            np.testing.assert_allclose(got[:edge] / FULL, whole[at:at + edge] / FULL, rtol=0, atol=1e-6)
 
     def test_tape_stays_still_for_the_entire_overlap(self):
         rate, edge = 44100, 8192
@@ -404,6 +419,54 @@ class JoinTest(test_engine.EngineTest):
         np.testing.assert_allclose(at_gain(-6), normal * 10 ** (-6 / 20), atol=1e-7)
         before.write_bytes(b"")  # nothing could be decoded
         self.assertEqual(len(self.frames(*chain, "--ratio", 4, "--lead-in", before, *other, data=bytes(8 * 44100))), 4 * 44100)
+
+    def test_a_long_room_correction_hears_all_of_the_track_before(self):
+        """It plays what was heard more than three seconds ago. The stages behind it do without anything that old."""
+        rate, taps = 44100, 5 * 44100
+        room, before = self.tmp / "room.wav", self.tmp / "before.pcm"
+        with wave.open(str(room), "wb") as f:
+            f.setparams((1, 4, rate, 0, "NONE", ""))
+            f.writeframes(np.int32(2**30 * np.sinc(0.5 * (np.arange(taps) - 3.4 * rate)) * np.hanning(taps)).tobytes())
+        for its, own, chain in ((1, 0, ()), (4, 0, ("--taps", 262144)), (4, 0, ("--taps", 262144, "--window", "apodizing")), (4, 0, ("--neve-1073", "0.45,1", "--peq", "")),
+                                (4, 88200, ("--taps", 262144)), (4, 44100, ("--taps", 262144, "--pass-h2", "0.5,neg"))):
+            with self.subTest(chain=chain, its=its, own=own):
+                chain = ("--conv", room, *chain)
+                first, second = self.noise(6.3, level=0.1), bytes(8 * rate) if own else self.noise(1.0, level=0.1)
+                before.write_bytes(first)
+                whole = self.frames(*chain, "--ratio", its, data=first + second) / FULL
+                other = self.converted_as(*chain, "--in-rate", rate, "--ratio", its) if own == 88200 else ()
+                got = self.frames(*chain, "--ratio", its * rate // (own or rate), "--lead-in", before, *other, data=second if own != 88200 else bytes(16 * rate), rate=own or rate) / FULL
+                at, size = int(6.3 * rate) * its - its * rate // 50, its * rate * 3
+                self.assertGreater(np.abs(whole[at:at + size]).max(), 0.01)
+                self.assertLess(20 * np.log10(np.abs(got[:size] - whole[at:at + size]).max() / np.abs(whole).max() + 1e-20), -100)
+
+    def test_stages_behind_a_long_room_correction_keep_time(self):
+        """They count from the first frame that they hear, which is not the first that there is. Both conversions put out
+        what is around the join. Speed wobble rests there, and the noise of a converter begins anew."""
+        rate, ratio, edge, cut = 44100, 4, 8192, int(4.25 * 44100)
+        room, before, after = (self.tmp / name for name in ("room.wav", "before.pcm", "after.pcm"))
+        with wave.open(str(room), "wb") as f:
+            f.setparams((1, 2, rate, 0, "NONE", ""))
+            f.writeframes(np.r_[24576, np.zeros(3 * rate - 1), 4096].astype("<i2").tobytes())
+        tone = np.repeat(0.2 * np.sin(2 * np.pi * 997 * np.arange(6 * rate) / rate)[:, None], 2, 1)
+        for stage, level, near, most in ((("--turntable", "garrard_spu,0.75,0.45,0.80,1,0,1"), 1, rate * ratio // 1000, 1e-5),
+                                         (("--r2r-dac", "tda1541a,nos,1,0.5,0.5"), 0, edge, 1e-8)):
+            data = self.pcm(level * tone)
+            before.write_bytes(data[:8 * cut])
+            after.write_bytes(data[8 * cut:] if level else bytes(8 * rate))
+            chain = ("--conv", room, "--taps", 65536, *stage)
+            a = self.frames("--ratio", ratio, *chain, "--edge-frames", edge, "--lead-out", after, data=data[:8 * cut]) / FULL
+            for own, its in ((rate, ()), (2 * rate, self.converted_as("--ratio", ratio, "--in-rate", rate, *chain))):
+                if its and not level:
+                    continue  # the noise of a track of another rate is its own
+                if its:  # it ends in silence there
+                    a = self.frames("--ratio", ratio, *chain, "--edge-frames", edge, "--lead-out", self.silence(rate), data=data[:8 * cut]) / FULL
+                with self.subTest(stage=stage, own=own):
+                    b = self.frames("--ratio", ratio * rate // own, *chain, "--edge-frames", edge, "--lead-in", before, *its,
+                                    data=bytes(8 * own) if its else data[8 * cut:], rate=own) / FULL
+                    x, y = a[-edge - near:len(a) - edge + near], b[edge - near:edge + near]
+                    self.assertGreater(np.abs(x).max(), 1e-7)
+                    self.assertLess(np.abs(x - y).max(), most)
 
     def test_the_level_of_the_previous_track_is_soon_over(self):
         """However long the file of a speaker correction is: what counts is how long it rings."""

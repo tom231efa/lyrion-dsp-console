@@ -182,6 +182,9 @@ class JoinPlanTest(unittest.TestCase):
                 for stop, fits in ((2.52 + needed, True), (2.52 + needed - 1 / 44100, False)):
                     self.assertEqual(join("/a", "/b", own=f"/me:2.52-{stop:.12f}", player_sec=60).next is not None, fits)
                 self.assertIsNotNone(join("/a", "/b", own="/me:2-2.5").next)
+        with mock.patch.object(gapless, "query_tail", lambda fx, plan: 13 * plan.out_rate), \
+                self.joins({}, {"/me": self.GOOD, "/b": self.GOOD}, replace(resolve({}), conv_wav="/r.wav")) as (join, *_):  # however long a room correction is
+            self.assertEqual([join("", "/b", player_sec=sec).next is not None for sec in (0.99, 1)], [False, True])
         plan = mock.Mock(is_441_input=True, out_rate=705600)
         for out_fmt, effects, frames in (("wav", {}, 705600), ("flc", {}, 705600), ("mp3", {}, 44100), ("dsf", {}, 176400),
                                          ("dsf", {"wta_upsampler": {"enabled": True, "mode": "dsd512"}}, 1411200)):
@@ -315,6 +318,25 @@ class JoinPlanTest(unittest.TestCase):
             with self.subTest(seconds=seconds, own=own), self.joins({}, {"/me": {**good, "samples": 0, "seconds": seconds}, "/b": good}) as (join, *_):
                 self.assertEqual(join(next_="/b", own=own).next is not None, joined)
 
+    def test_a_long_room_correction_hears_all_that_it_still_plays(self):
+        """The engine tells how long that is, at the rate of the track before. It takes no more than 16 seconds."""
+        long, asked = {**self.GOOD, "samples": 30 * 44100}, []
+
+        def tail(_fx, plan):
+            asked.append(plan.out_rate)
+            return None if seconds is None else int(seconds * plan.out_rate)
+
+        for room in ("/r.wav", ""):
+            for seconds, begin in ((None, 27), (0, 27), (2, 27), (2.5, 26.5), (6, 23), (14, 15), (60, 15)):
+                with self.subTest(seconds, room=room), mock.patch.object(gapless, "query_tail", tail), \
+                        self.joins({}, {"/me": long, "/a": long, "/other": {**long, "rate": 96000, "samples": 30 * 96000}, "/short": self.GOOD}, replace(resolve({}), conv_wav=room)) as (join, *_):
+                    for path, ends, rate in (("/a", 30, 44100), ("/other", 30, 96000), ("/short", 10, 44100)):
+                        asked.clear()
+                        command = join(prev=path).lead_in_cmd
+                        want = max(0, (begin if room else 29) - 30 + ends)
+                        self.assertEqual(float(command[command.index("-ss") + 1]) if "-ss" in command else 0, want)
+                        self.assertEqual(asked, [rate] if room else [])
+
     def test_whatever_was_heard_before_is_continued(self):
         """The track before has ended without its decay, so it takes part even if the queue brought something else."""
         good = self.GOOD
@@ -446,7 +468,7 @@ class JoinPlanTest(unittest.TestCase):
 
     def test_ticket_is_kept_only_if_the_next_track_was_handed_over(self):
         code = "import sys; sys.stdout.buffer.write(bytes(eval(sys.argv[1])))"
-        mine = self.profile(brir={"enabled": True, "room": "custom", "wav_file": "room.wav"})
+        mine = self.profile(brir={"enabled": True, "room": "custom", "wav_file": "room.wav"}, camilladsp={"enabled": True})  # the latter without a file
         presets = {"mine": mine, "other": self.profile(db=-6)}
         for size, change, ends in ((200000, "", ".done"), (200000, "track", ""), (4, "", ".off"), (9, "", ".off"), (0, "", ".off"), ("8/0", "", ".off"), (200000, "gone", ".off"), (200000, "reader", ".off"),
                                    (200000, {"presets": {**presets, "other": {}}}, ".done"), (200000, {"presets": {**presets, "mine": {**mine, "headroom_db": -4.0}}}, ""),
@@ -461,7 +483,7 @@ class JoinPlanTest(unittest.TestCase):
                 noted = lead_out.note(now, str(track), (44100, "flc", False, False, 2))
                 decoded, decoding = os.pipe()
                 cmd = [sys.executable, "-I", lead_out.__file__, str(decoded), ticket, noted, sys.executable, "-c", code, str(size)]
-                with subprocess.Popen(cmd, stdout=subprocess.PIPE, pass_fds=(decoded,)) as helper:
+                with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(decoded,)) as helper:
                     os.close(decoded)
                     self.assertTrue(ticket.exists())
                     if change is None or isinstance(change, dict):
@@ -478,6 +500,7 @@ class JoinPlanTest(unittest.TestCase):
                         helper.stdout.close()
                     os.close(decoding)
                     got = 0 if helper.stdout.closed else len(helper.stdout.read())
+                    self.assertNotIn(b"is not there", helper.stderr.read())  # the track itself has said it
                 self.assertEqual((helper.returncode, got), (0, size if ends == ".done" else 0))
                 self.assertEqual([p.name for p in box.glob("join_*")], ["join_x" + ends])
 
@@ -673,7 +696,7 @@ class JoinPlanTest(unittest.TestCase):
         "loudness_match": {"dsp_auto_gain": False, "track_mode": "track", "target_lufs": -15.0, "prevent_clipping": False},
         "deemphasis": {"mode": "linear"}, "mojo2_uhd_dsp": {"g20": 2, "g125": 1, "g3k": -1, "g20k": 3, "fit": 1},
         "quartet_eq": {"gains": [3.0] + [0.0] * 9, "strict": True, "hf": "18k", "lf": "10"},
-        "rme_loudness": {"bass_db": 5.0, "treble_db": 4.0, "ref_db": -40.0, "source": "manual", "manual_vol_db": -45.0},
+        "rme_loudness": {"style": "iso226", "bass_db": 5.0, "treble_db": 4.0, "ref_db": -40.0, "source": "manual", "manual_vol_db": -45.0},
         "linkwitz_transform": {"f0": 70.0, "q0": 0.9, "fp": 35.0, "qp": 0.6},
         "analog_tape": {"drive": 0.6, "sat": 0.5, "width": 0.3, "mix": 0.5, "asym": 0.0, "speed": 30},
         "tube_300b": {"drive": 0.5, "mix": 0.8}, "pass_h2": {"level_pct": 1.0, "polarity": "pos"},
@@ -687,7 +710,7 @@ class JoinPlanTest(unittest.TestCase):
         ("brir", {"room": "custom", "wav_file": "room.wav"}), ("brir", {"mix": 0.0}), ("headphone_target", {"strength": 0.0, "bass_db": 2.0}),
         ("headphone_target", {"target": "chamber"}),
         ("speaker_phase", {"box": "sealed"}), ("speaker_phase", {"box": "vented", "xo1_order": 0, "xo2_order": 2}), ("loudness_match", {"track_mode": "album"}),
-        ("rme_loudness", {"source": "manual"}), ("rme_loudness", {"source": "manual", "manual_vol_db": 0.0}), ("pultec_eqp1a", {"lf_boost": 5.0}),
+        ("rme_loudness", {"source": "manual"}), ("rme_loudness", {"source": "manual", "manual_vol_db": 0.0}), ("rme_loudness", {"style": "iso226"}), ("pultec_eqp1a", {"lf_boost": 5.0}),
         ("pultec_eqp1a", {"hf_atten": 5.0}), ("mojo2_uhd_dsp", {"g3k": 2}), ("quartet_eq", {"hf": "18k"}), ("quartet_eq", {"gains": [1.0] * 10}),
         ("turntable_vinyl", {"mix": 0.0}), ("wta_upsampler", {"mode": "pcm384"}), ("wta_upsampler", {"mode": "dsd256"}), ("tube_300b", {"mix": 0.0}),
         ("otl_hd820", {"load": "custom"}), ("otl_hd820", {"load": "custom", "load_ohms": 100.0, "peak_ohms": 100.0}),
@@ -718,7 +741,7 @@ class JoinPlanTest(unittest.TestCase):
                             self.assertEqual(now[1], sound)
             self.assertGreater(heard, 80)
             for fid, scene, more in (("headphone_target", {}, {"target": "harman"}), ("pultec_eqp1a", {"lf_boost": 4.0}, {"hf_freq": 8000, "hf_bw": 2.0, "hf_atten_freq": 5000}),
-                                     ("quartet_eq", {"lf": "10"}, {"strict": True}), ("brir", {}, {"angle_deg": 30.001}),
+                                     ("rme_loudness", {"style": "iso226"}, {"bass_db": 0.0}), ("quartet_eq", {"lf": "10"}, {"strict": True}), ("brir", {}, {"angle_deg": 30.001}),
                                      ("otl_hd820", {"load": "t1"}, {"load_ohms": 32.0, "peak_ohms": 60.0, "peak_hz": 80.0}),
                                      ("otl_hd820", {"load": "custom", "load_ohms": 32.0, "peak_ohms": 32.0}, {"peak_ohms": 16.0, "peak_hz": 80.0}),  # planar
                                      ("otl_hd820", {"load": "custom", "load_ohms": 16.0, "peak_ohms": 160.0}, {"peak_ohms": 2000.0})):

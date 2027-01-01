@@ -1,4 +1,4 @@
-/* Effect rack: one list with hairlines, plus the controls emitted by effect_bodies.js and spatial_controls.js. */
+/* Effect rack: a panel for each group, and the controls emitted by effect_bodies.js and spatial_controls.js. */
 
 .rack-head .btn { margin-left: auto; margin-right: -10px; }
 
@@ -15,31 +15,29 @@
 .hidden-fx-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; font-size: 12.5px; color: var(--muted); }
 
 /* ---------- Rows ---------- */
-.fx-group-heading {
-  margin-top: 26px; padding-bottom: 6px;
-  font-size: 12px; font-weight: 400; color: var(--faint);
-}
-.fx-group-heading:first-child { margin-top: 18px; }
+.fx-group-heading { margin: 20px 0 8px 2px; font-size: 12px; font-weight: 400; color: var(--faint); }
+.fx-group-heading:first-child { margin-top: 14px; }
+.fx-group { padding: 0 16px; }
 
-.fx-card { border-top: 1px solid var(--border); }
+.fx-card + .fx-card { border-top: 1px solid var(--rule); }
 .fx-head { display: flex; align-items: center; gap: 16px; min-height: 42px; padding: 8px 0; }
 .fx-info { flex: 1 1 auto; min-width: 0; cursor: pointer; }
 .fx-title-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 10px; }
 .fx-title-row strong { font-size: 14px; font-weight: 400; color: var(--muted); transition: color var(--t); }
 .fx-vendor { font-size: 12px; color: var(--faint); }
+.fx-card.enabled:not(.collapsed):has(.fx-body) .fx-vendor { display: none; } /* the controls below say more */
 /* At the end of the row, so that they stand in one column; no taller than the text beside them. */
 .fx-title-row .badge { align-self: center; height: 18px; margin-left: auto; }
 .fx-info:hover strong { color: var(--text); }
 
-.fx-card.enabled .fx-head { align-items: flex-start; padding: 13px 0 10px; }
-.fx-card.enabled .fx-title-row strong { font-size: 15px; font-weight: 600; color: var(--text); }
-.fx-card.enabled.collapsed .fx-head { padding-bottom: 13px; }
+.fx-card.enabled .fx-title-row strong { font-weight: 600; color: var(--text); }
 /* The title stays where it was when the description opens below it. */
-.fx-card.peek:not(.enabled) .fx-head { align-items: flex-start; padding: 10px 0 12px; }
+.fx-card.peek:not(.enabled) .fx-head, .fx-card.enabled:not(.collapsed):has(.fx-hint) .fx-head { align-items: flex-start; padding: 10px 0 12px; }
 
 .fx-desc { margin-top: 2px; font-size: 13px; color: var(--muted); max-width: 52em; text-wrap: pretty; }
+/* What an effect is for is read before it is switched on. */
 .fx-card:not(.enabled):not(.peek) :is(.fx-why, .fx-desc, .fx-hint),
-.fx-card.collapsed .fx-desc, .fx-card.collapsed .fx-hint { display: none; }
+.fx-card.enabled .fx-desc, .fx-card.collapsed .fx-hint { display: none; }
 .fx-hint { font-family: var(--mono); }
 
 .fx-card.conflict .fx-title-row strong { color: var(--faint); }
@@ -51,6 +49,9 @@
   border: 0; border-radius: var(--r-ctrl); background: none; color: var(--faint);
 }
 .fx-chevron:hover { background: var(--raised); color: var(--text); }
+@media (hover: hover) and (pointer: fine) {
+  .fx-card:not(.enabled, .peek, :hover) .fx-chevron:not(:focus-visible) { opacity: 0; }
+}
 .fx-chevron svg { width: 14px; height: 14px; transition: transform 160ms ease-out; }
 .fx-card.enabled:not(.collapsed) .fx-chevron svg, .fx-card.peek:not(.enabled) .fx-chevron svg { transform: rotate(180deg); }
 
@@ -79,38 +80,32 @@
 }
 .fx-body-wrap.is-open { grid-template-rows: 1fr; opacity: 1; visibility: visible; transition-delay: 0s; }
 .fx-body-inner { min-height: 0; margin: 0 -12px; padding: 0 12px; overflow: hidden; }
-.fx-body { padding: 4px 0 20px; }
+.fx-body { padding: 6px 0 18px; }
 .fx-body > * + * { margin-top: 12px; }
-.fx-body > .voicing-group-label + * { margin-top: 0; }
 .fx-cfg { font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
 .fx-cfg.is-warn { color: var(--warn-ink); }
 
 .field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .field-grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(226px, 1fr)); gap: 12px; }
+/* A finger cannot ask why a list is gray. */
+@media (hover: none), (pointer: coarse) { .field[title]::after { content: attr(title); font-size: 12px; color: var(--muted); } }
 
-.voicing-group-label { margin: 14px 0 6px; font-size: 12px; color: var(--muted); }
-.voicing-group-label:first-child { margin-top: 0; }
-.voicing-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.voicing-card, .tap-btn, .tt-cond-btn {
+.voicing-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.voicing-card, .tt-cond-btn {
   border: 1px solid var(--border); border-radius: var(--r-ctrl); background: none; color: var(--muted);
   transition: background-color var(--t), border-color var(--t), color var(--t);
 }
-.voicing-card:hover, .tap-btn:hover, .tt-cond-btn:hover { background: var(--surface-2); color: var(--text); }
-.voicing-card.active, .tap-btn.active, .tt-cond-btn.active {
-  background: var(--surface-2); border-color: var(--control); color: var(--text);
+.voicing-card:hover, .tt-cond-btn:hover { background: var(--surface-2); color: var(--text); }
+.voicing-card.active, .tt-cond-btn.active { background: var(--surface-2); border-color: var(--control); color: var(--text); }
+.voicing-card:disabled, .tt-cond-btn:disabled { opacity: 0.55; }
+/* In one line where there is room for it. */
+.voicing-card {
+  display: flex; flex-wrap: wrap; align-items: baseline; align-content: center; justify-content: space-between; gap: 0 10px;
+  min-width: 0; min-height: 34px; padding: 6px 10px; font-size: 13px; line-height: 1.5; text-align: left;
 }
-.voicing-card:disabled, .tap-btn:disabled, .tt-cond-btn:disabled { opacity: 0.55; }
-.voicing-card { min-width: 0; padding: 7px 10px; text-align: left; }
-.voicing-top { display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 1.45; }
-.voicing-top .dot { box-shadow: 0 0 0 1px var(--border-strong); }
-.voicing-card.active .voicing-top { font-weight: 600; }
-.voicing-meta { font-size: 12px; line-height: 1.45; color: var(--faint); }
-
-.tap-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
-.tap-btn { display: flex; flex-direction: column; align-items: center; padding: 5px 2px; line-height: 1.35; }
-.tap-btn strong { font-size: 13px; font-weight: 500; }
-.tap-btn.active strong { font-weight: 600; }
-.tap-btn span { font-size: 11.5px; color: var(--faint); }
+.voicing-card strong { font-weight: 400; }
+.voicing-card .dot { margin-right: 8px; vertical-align: 1px; box-shadow: 0 0 0 1px var(--border-strong); }
+.voicing-card > span { font-size: 12px; color: var(--faint); }
 
 .fx-note { max-width: 60em; text-wrap: pretty; }
 
@@ -146,11 +141,11 @@ input[type=range]:focus-visible { outline: none; }
 input[type=range]:disabled { opacity: 1; } /* the shell already fades */
 input[type=range]::-webkit-slider-thumb {
   -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%;
-  background: var(--primary); border: 0; box-shadow: 0 0 0 3px var(--ground);
+  background: var(--primary); border: 0; box-shadow: 0 0 0 3px var(--panel);
 }
 input[type=range]::-moz-range-thumb {
   width: 14px; height: 14px; border-radius: 50%;
-  background: var(--primary); border: 0; box-shadow: 0 0 0 3px var(--ground);
+  background: var(--primary); border: 0; box-shadow: 0 0 0 3px var(--panel);
 }
 input[type=range]:focus-visible::-webkit-slider-thumb { outline: 2px solid var(--text); outline-offset: 3px; }
 input[type=range]:focus-visible::-moz-range-thumb { outline: 2px solid var(--text); outline-offset: 3px; }
@@ -158,24 +153,23 @@ input[type=range]:focus-visible::-moz-range-thumb { outline: 2px solid var(--tex
 .mojo-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; }
 .fx-opt-row { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; }
 /* The first list stands in the column of the sliders. */
-.fx-opt-row > label { flex: 0 0 168px; font-size: 13px; }
-.fx-opt-row + .fx-opt-row { column-gap: 10px; }
-.fx-opt-row + .fx-opt-row > label { flex: none; }
+.fx-opt-row > :first-child { flex: 0 0 168px; font-size: 13px; }
 .fx-opt-row select { width: auto; min-width: 150px; max-width: 100%; }
 .fx-switch-row { display: flex; align-items: center; gap: 12px; min-height: 28px; font-size: 13px; font-weight: 500; cursor: pointer; }
 
-.tt-subbox { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--rule); }
-.tt-title { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 500; }
-.tt-subhead { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
-.tt-cond-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.btn-row, .tt-cond-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.fx-opt-row > .btn-row { flex: 1 1 0; min-width: 0; }
+.fx-opt-row:has(> .btn-row) { align-items: baseline; }
 .tt-cond-btn { height: 30px; padding: 0 10px; font-size: 12.5px; }
 
 @media (max-width: 719px) {
+  .rack-head { flex-wrap: wrap; gap: 6px 8px; }
   .fx-head { min-height: 55px; } /* two lines, so that all closed rows are equally high */
   .fx-title-row:has(.badge) .fx-vendor { order: 1; flex-basis: 100%; }
-  .mode-seg-btn { height: 32px; padding: 0 14px; }
+  .mode-seg { flex: none; }
+  .mode-seg-btn { height: 32px; padding: 0 10px; }
   .fx-chevron { width: 36px; height: 36px; margin: -8px 0; }
-  .tap-btn { min-height: 44px; justify-content: center; }
+  .voicing-card { min-height: 40px; }
   .voicing-grid { grid-template-columns: minmax(0, 1fr); }
   .field-grid, .field-grid-3 { grid-template-columns: minmax(0, 1fr); }
   .mojo-grid { gap: 10px; }
@@ -183,14 +177,6 @@ input[type=range]:focus-visible::-moz-range-thumb { outline: 2px solid var(--tex
   .mojo-quick { margin-left: 0; }
   .mojo-row .range-shell { grid-column: 1 / -1; grid-row: 2; height: 34px; }
   .mojo-row input[type=range] { height: 34px; }
-  .fx-opt-row, .fx-opt-row > label, .fx-opt-row select { flex: 1 1 100%; }
+  .fx-opt-row, .fx-opt-row > *, .fx-opt-row > .btn-row, .fx-opt-row select { flex: 1 1 100%; }
   .tt-cond-btn { height: 36px; }
-}
-
-@media (max-width: 359px) {
-  .rack-head { flex-wrap: wrap; }
-  .mode-seg { flex: none; }
-}
-@media (max-width: 300px) {
-  .tap-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

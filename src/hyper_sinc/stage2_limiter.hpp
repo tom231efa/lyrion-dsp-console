@@ -11,20 +11,21 @@ namespace brand_dsp {
 // ============================================================
 struct Stage2Upsampler {
     static constexpr int M_PHASE = 193;
+    static constexpr int ROW = 200; // the coefficients of a phase start on a cache line: loads across two lines take twice as long
     int f_ana = 192000;
     int ratio = 1;
     int delay_out = 0; // Fo frames: 96 * ratio (0 when ratio == 1)
     int num_taps = 0;  // 2 * delay_out + 1 (0 when ratio == 1)
-    std::vector<double> coef{}; // [ratio * M_PHASE]
+    alignas(64) std::array<double, 4 * ROW> coef{};
     std::array<std::vector<double>, 2> hist{}; // time-reversed: [0..n) = newest..oldest of block, then 192 history
 
     void configure(int f_in, int r2) {
         f_ana = f_in;
         ratio = r2;
+        coef.fill(0.0);
         if (r2 <= 1) {
             delay_out = 0;
             num_taps = 0;
-            coef.clear();
             hist[0].clear();
             hist[1].clear();
             return;
@@ -49,12 +50,11 @@ struct Stage2Upsampler {
             sum += (j == 0 ? 1.0 : 2.0) * v;
         }
         const double scale = static_cast<double>(r2) / sum;
-        coef.assign(static_cast<size_t>(r2 * M_PHASE), 0.0);
         for (int j = 0; j < num_taps; ++j) {
             const double hj = h[static_cast<size_t>(j)] * scale;
             const int p = j % r2;
             const int k = j / r2;
-            coef[static_cast<size_t>(p * M_PHASE + k)] = hj;
+            coef[static_cast<size_t>(p * ROW + k)] = hj;
         }
         for (auto& h_ch : hist) h_ch.assign(static_cast<size_t>(M_PHASE - 1), 0.0);
     }
@@ -68,7 +68,7 @@ struct Stage2Upsampler {
         for (int j = 0; j < 192; j += 8) {
             const simd::V4 x0 = simd::V4::load(x + j), x1 = simd::V4::load(x + j + 4);
             for (int ph = 0; ph < R; ++ph) {
-                const double* c = cf + ph * M_PHASE + j;
+                const double* c = cf + ph * ROW + j;
                 a[ph] = simd::fma(x0, simd::V4::load(c), a[ph]);
                 b[ph] = simd::fma(x1, simd::V4::load(c + 4), b[ph]);
             }
@@ -77,7 +77,7 @@ struct Stage2Upsampler {
             double acc[8];
             a[ph].store(acc);
             b[ph].store(acc + 4);
-            double s = x[192] * cf[ph * M_PHASE + 192];
+            double s = x[192] * cf[ph * ROW + 192];
             for (double v : acc) s += v;
             dst[2 * ph] = s;
         }

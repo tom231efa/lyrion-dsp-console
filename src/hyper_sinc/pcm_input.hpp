@@ -161,10 +161,10 @@ struct EdgeLevel {
     // How far ahead the end of this track has to be known.
     size_t look_ahead() const noexcept { return split ? static_cast<size_t>(3.0 * fade) + 1 : 0; }
 
-    void at_input(double* l, double* r, size_t n, uint64_t pos) const noexcept {
+    void at_input(double* l, double* r, size_t n, int64_t pos) const noexcept {
         if (before == 0.0 && after == 0.0) return;
         for (size_t i = 0; i < n; ++i) {
-            const double at = static_cast<double>(pos + i);
+            const double at = static_cast<double>(pos + static_cast<int64_t>(i));
             const double level = at < first ? before : (at < last ? 0.0 : after);
             if (level == 0.0) continue;
             l[i] *= std::exp(level);

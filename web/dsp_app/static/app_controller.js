@@ -44,19 +44,16 @@ function syncActionControlsLock() {
   }
 }
 
-function setPresetField(key, val) {
+function setPresetHeadroom(db) {
   if (!isEditableState()) return;
   const pr = STATE.config.presets[ACTIVE_PRESET];
-  if (key === 'headroom_db') {
-    const numVal = Number(val);
-    delete pr.headroom_auto;
-    if (numVal === 0 && !needsHeadroomProtection(pr)) {
-      PRESET_HEADROOM_MODE.delete(ACTIVE_PRESET);
-    } else {
-      PRESET_HEADROOM_MODE.set(ACTIVE_PRESET, { mode: 'manual', orig: numVal });
-    }
+  delete pr.headroom_auto;
+  if (db === 0 && !needsHeadroomProtection(pr)) {
+    PRESET_HEADROOM_MODE.delete(ACTIVE_PRESET);
+  } else {
+    PRESET_HEADROOM_MODE.set(ACTIVE_PRESET, { mode: 'manual', orig: db });
   }
-  pr[key] = val;
+  pr.headroom_db = db;
   setDirty(true);
   renderPresetBar();
   renderPresetEditor();
@@ -110,16 +107,17 @@ function setEffectField(fx, key, val) {
         eff.wta_upsampler.enabled = true;
         notices.push(tr('Long-tap upsampling also enabled'));
       }
+      eff.wta_upsampler.window = playedWindow(eff.wta_upsampler.window); // the voicing goes with what the menu shows
     }
   } else if (fx === 'wta_upsampler' && key === 'enabled' && val === false) {
     if (eff.chord_voicing?.enabled) {
       eff.chord_voicing.enabled = false;
       notices.push(tr('WTA filter voicing also disabled'));
     }
-  } else if (fx === 'wta_upsampler' && key === 'window' && NON_CHORD_WINDOWS.has(val)) {
+  } else if (fx === 'wta_upsampler' && key === 'window' && !takesVoicing(val)) {
     if (eff.chord_voicing?.enabled) {
       eff.chord_voicing.enabled = false;
-      notices.push(tr('Filter style switched to {style}; WTA filter voicing also disabled', { style: val }));
+      notices.push(tr('Filter style switched to {style}; WTA filter voicing also disabled', { style: filterLabel(val) }));
     }
   } else if (fx === 'headphone_target' && key === 'model' && val !== 'hd820' && eff[fx].target === 'chamber') {
     eff[fx].target = 'auto';
@@ -152,7 +150,7 @@ function resolveCurrentPresetConflicts() {
   const wasProtected = needsHeadroomProtection(preset);
   const eff = preset.effects;
   if (eff.chord_voicing?.enabled) {
-    if (!eff.wta_upsampler?.enabled || NON_CHORD_WINDOWS.has(eff.wta_upsampler?.window)) {
+    if (!eff.wta_upsampler?.enabled || !takesVoicing(eff.wta_upsampler?.window)) {
       eff.chord_voicing.enabled = false;
     }
   }
@@ -167,7 +165,9 @@ function resolveCurrentPresetConflicts() {
       eff.r2r_dac.enabled = false;
     }
   }
-  if (isBrirEffective(preset) && isEffectEffective(preset, 'crossfeed')) eff.crossfeed.enabled = false;
+  for (const id of ['crossfeed', 'camilladsp']) {
+    if (isBrirEffective(preset) && isEffectEffective(preset, id)) eff[id].enabled = false;
+  }
   if (eff.declip_restore?.enabled) {
     for (const eid of getExternalPrestageIds()) {
       if (eff[eid]?.enabled) eff[eid].enabled = false;
@@ -192,7 +192,7 @@ function resolveCurrentPresetConflicts() {
   setDirty(true);
   renderAll();
   const remaining = detectPresetConflicts(preset);
-  toast(remaining[0] || tr('Conflicts resolved. Click “Save and apply” to apply.'), remaining.length > 0);
+  toast(remaining[0] || tr('Conflicts resolved; click “Save and apply” to apply'), remaining.length > 0);
 }
 
 function setAsDefaultPreset(id) {
@@ -325,13 +325,14 @@ async function refreshState(initial = false, expectedRev = null) {
         STATE.players = nextState.players;
         STATE.player_caps = nextState.player_caps;
         STATE.effects_catalog = nextState.effects_catalog;
+        STATE.filter_styles = nextState.filter_styles;
         STATE.peq_text = nextState.peq_text;
         STATE.telemetry = nextState.telemetry;
         renderDevicesTab();
       }
       toast(
         diskDiverged
-          ? tr('Updated in another tab. Draft kept; click “Reset” to load the latest.')
+          ? tr('Updated in another tab. Draft kept; click “Reset” to load the latest')
           : tr('Previous changes were saved, but you still have unsaved edits'),
         diskDiverged
       );
@@ -378,7 +379,7 @@ async function saveAll(applyLms = true) {
   }
   if (SAVE_IN_FLIGHT > 0) return;
   if (RECOVERY_MODE || !STATE || !STATE.config) {
-    toast(tr('Read-only recovery mode or config not loaded. Submit a repair above or reload the page.'), true);
+    toast(tr('Read-only recovery mode or config not loaded. Submit a repair above or reload the page'), true);
     return;
   }
   const btn = document.getElementById('save-btn');
@@ -406,7 +407,7 @@ async function saveAll(applyLms = true) {
     const sameContext = (STATE_EPOCH === saveEpoch && STATE === saveStateRef);
     if (!sameContext) {
       if (r.ok && (res.ok || res.saved === true)) {
-        toast(tr('Previous save was written to disk; current draft is from reset. Review before saving.'), true);
+        toast(tr('Previous save was written to disk; current draft is from reset. Review before saving'), true);
       }
       return;
     }
@@ -473,8 +474,10 @@ document.addEventListener('click', (ev) => {
   else if (act === 'save-all') saveAll(true);
   else if (act === 'submit-recovery') submitRecoveryConfig();
   else if (act === 'select-preset') selectPreset(el.dataset.id);
+  // A finger cannot see the pencil of another row, which a mouse brings out.
+  else if (act === 'rename-preset') (ev.pointerType === 'touch' && el.dataset.id !== ACTIVE_PRESET ? selectPreset : renamePreset)(el.dataset.id);
   else if (act === 'toggle-card-info') toggleCardInfo(el.dataset.id);
-  else if (act === 'set-default-preset') setAsDefaultPreset(el.dataset.id);
+  else if (act === 'set-default-preset' && el.dataset.id !== STATE?.config?.default_preset) setAsDefaultPreset(el.dataset.id);
   else if (act === 'toggle-bind-here') toggleBindHere(el.dataset.mac);
   else if (act === 'edit-device-preset') editDevicePreset(el.dataset.id);
   else if (act === 'set-fx-int') setEffectField(el.dataset.fx, el.dataset.key, parseInt(el.dataset.val, 10));
@@ -493,13 +496,6 @@ document.addEventListener('click', (ev) => {
   else if (act === 'lufs-scan' && typeof triggerLufsScan === 'function') triggerLufsScan(el.dataset.scope || 'missing', el.dataset.force === '1');
   else if (act === 'live-select-player' && typeof selectLivePlayer === 'function') selectLivePlayer(el.dataset.mac);
 });
-
-// The field shows a shipped name in the language of the page. Unless it is changed, the name stays as it was stored.
-function typedPresetName(el) {
-  if (el.storedName === undefined) el.storedName = STATE.config.presets[ACTIVE_PRESET].name;
-  const clean = Array.from(el.value.trim()).slice(0, 80).join('');
-  return clean === shippedName(el.storedName) ? el.storedName : clean;
-}
 
 document.addEventListener('change', (ev) => {
   const el = ev.target.closest('[data-change]');
@@ -529,22 +525,15 @@ document.addEventListener('change', (ev) => {
   } else if (act === 'set-fx-bool') setEffectField(el.dataset.fx, el.dataset.key, el.value === '1');
   else if (act === 'bind-device') bindDeviceToPreset(el.dataset.mac, el.value);
   else if (act === 'set-device-rate') setDeviceMaxRate(el.dataset.mac, el.value);
-  else if (act === 'preset-name') {
-    if (!isEditableState()) return;
-    const clean = typedPresetName(el);
-    if (!clean) {
-      el.value = shippedName(STATE.config.presets[ACTIVE_PRESET].name);
-      return toast(tr('Preset name cannot be empty'), true);
-    }
-    setPresetField('name', clean);
-  } else if (act === 'preset-headroom') {
+  else if (act === 'preset-name') takePresetName(el);
+  else if (act === 'preset-headroom') {
     if (!isEditableState()) return;
     const num = Number(el.value);
     if (!el.value.trim() || !Number.isFinite(num)) {
       el.value = String(STATE.config.presets[ACTIVE_PRESET].headroom_db);
       return toast(tr('Digital headroom must be a valid number (-24 to 0 dB)'), true);
     }
-    setPresetField('headroom_db', Math.max(-24, Math.min(0, num)));
+    setPresetHeadroom(Math.max(-24, Math.min(0, num)));
   }
 });
 
@@ -556,12 +545,7 @@ document.addEventListener('input', (ev) => {
   if (act === 'mojo-slide') onMojoBandSlide(el.dataset.fx, el.dataset.key, parseInt(el.value, 10));
   else if (act === 'quartet-slide') onQuartetBandSlide(el.dataset.fx, parseInt(el.dataset.idx, 10), parseFloat(el.value));
   else if (act === 'fx-float-slide') onFxFloatSlide(el.dataset.fx, el.dataset.key, parseFloat(el.value), el.dataset.fmt || '');
-  else if (act === 'preset-name') {
-    if (!isEditableState()) return;
-    setDirty(true);
-    const clean = typedPresetName(el);
-    if (clean) STATE.config.presets[ACTIVE_PRESET].name = clean;
-  } else if (act === 'preset-headroom') {
+  else if (act === 'preset-headroom') {
     if (!isEditableState()) return;
     const pr = STATE.config.presets[ACTIVE_PRESET];
     const num = Number(el.value);

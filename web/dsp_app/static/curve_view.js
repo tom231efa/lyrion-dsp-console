@@ -1,4 +1,4 @@
-/* Live frequency-response SVG curve, hover crosshair, telemetry strip, and signal-chain badges. */
+/* Frequency-response curve with its reading under the pointer, and the chain of active effects. */
 
 const rateK = hz => `${(hz / 1000).toFixed(hz % 1000 ? 1 : 0)}k`;
 
@@ -59,9 +59,6 @@ function renderCurveSvg() {
   const crossfeedLevel = isEffectEffective(p, 'crossfeed') ? p.effects.crossfeed.level ?? 'low' : 'off';
   const brirPrep = typeof brirPrepareCurve === 'function' ? brirPrepareCurve(brirSt, previewFsAna) : { fn: () => 0, meta: null };
 
-  const warnEl = document.getElementById('dual-eq-warn');
-  if (warnEl) warnEl.classList.toggle('hidden', !isDualEqActive(p));
-
   const evalDb = (f, side = 0) => {
     const r2rVal = aPlan.dacReq ? r2rDacMagDb(f, r2rSt, fs) : 0;
     if (r2rVal === null) return null;
@@ -91,12 +88,6 @@ function renderCurveSvg() {
   // While playing, draw only the band available from the source and its decoder.
   const sourceLimit = isPlayingPreset() ? Math.min(fs / 2, PLAYING_SOURCE.passband ?? Infinity) : Infinity;
   const fMax = Math.min(80000, previewFsOut / 2, sourceLimit, aPlan.dacReq ? 0.455 * fs : Infinity);
-  const titleEl = document.getElementById('chart-title-range');
-  if (titleEl) {
-    titleEl.textContent = aPlan.dacReq
-      ? `20 Hz – ${(fMax / 1000).toFixed(1)} kHz · ${tr('{rate} preview', { rate: rateK(fs) })}`
-      : `20 Hz – ${(fMax / 1000).toFixed(fMax < 25000 ? 1 : 0)} kHz`;
-  }
   let lo = -6, hi = 6;
   const samples = peqSides.map((_, side) => {
     const line = [];
@@ -165,42 +156,18 @@ function renderCurveSvg() {
   </g>`;
   svg.innerHTML = out;
 
-  const fmtDb = v => (v === null || !Number.isFinite(v)) ? '—' : `${signedNum(v, 2)} dB`;
-  const d20h = evalDb(20);
-  const d20k = fMax >= 20000 ? evalDb(20000) : null;
-  const rateShort = aPlan.dacReq
-    ? `${rateK(fs * r2rTicks(r2rSt, fs))} ${(r2rSt.mode || 'nos').toUpperCase()}`
-    : (previewRatio > 1 ? `${rateK(fs)} × ${previewRatio}` : (isPlayingPreset() ? rateK(fs) : tr('Source rate')));
-
-  const telRate = document.getElementById('tel-rate');
-  const tel20 = document.getElementById('tel-20');
-  const tel20k = document.getElementById('tel-20k');
-  const telExLbl = document.getElementById('tel-extra-lbl');
-  const telEx = document.getElementById('tel-extra');
-  if (telRate) telRate.textContent = rateShort;
-  if (tel20) tel20.textContent = fmtDb(d20h);
-  if (tel20k) tel20k.textContent = fmtDb(d20k);
-  if (telExLbl && telEx) {
-    if (fMax >= 45000) {
-      telExLbl.textContent = '45 kHz';
-      telEx.textContent = fmtDb(evalDb(45000));
-    } else {
-      telExLbl.textContent = tr('Digital headroom');
-      telEx.textContent = `${Number(p.headroom_db || 0).toFixed(1)} dB`;
-    }
-  }
-
+  // A converter without oversampling depends on the rate of the track; before one plays, the curve is that of a CD.
+  CHART_NOTE = aPlan.dacReq && !isPlayingPreset() ? tr('{rate} preview', { rate: rateK(fs) }) : '';
   setCurveReadout('');
 
   LAST_CURVE_CTX = { fMin, fMax, padL, padR, plotW, W, H, stereo: !!right, evalDb, xOf, yOf };
 }
 
-/* Hover value replaces the range note in the chart heading, so the layout below never moves. */
+/* In the corner of the chart: the value under the pointer, or else what the curve is for. */
+let CHART_NOTE = '';
 function setCurveReadout(text) {
-  const el = document.getElementById('curve-readout');
-  if (el) el.textContent = text;
-  const range = document.getElementById('chart-title-range');
-  if (range) range.classList.toggle('hidden', Boolean(text));
+  const el = document.getElementById('chart-note');
+  if (el) el.textContent = text || CHART_NOTE;
 }
 
 function attachCurveSvg(svg) {
@@ -252,25 +219,26 @@ function handleCurveLeave() {
   setCurveReadout('');
 }
 
+/* The names in the order of processing. */
 function computeActiveChain(p) {
   const eff = p.effects || {};
   const catalog = STATE.effects_catalog || [];
   const engineRank = {
     builtin_dsd_plus: 10,
     builtin_declip: 15,
-    camilladsp: 20,
     sox: 21,
     cmd: 22,
     builtin_deemph: 30,
     builtin_linkwitz: 31,
     builtin_rme_loudness: 32,
     builtin_peq: 33,
-    builtin_fir: 34,
     builtin_quartet_eq: 35,
     builtin_xtc: 36,
     builtin_stereo_field: 36.1,
     builtin_speaker_phase: 36.2,
     builtin_headphone_target: hd820ChamberPct(p) > 0 ? 69.1 : 36.3,
+    builtin_fir: 37,
+    camilladsp: 37,
     builtin_r2r_dac: 39,
     builtin_upsampler: 40,
     builtin_mojo2_eq: 50,
@@ -293,6 +261,7 @@ function computeActiveChain(p) {
   for (const it of ordered) {
     const st = eff[it.id] || {};
     if (!st.enabled || (it.engine === 'builtin_peq' && (skippedPeq(p) || !peqRuleCount()))) continue;
+    if (it.engine === 'camilladsp' && (isBrirEffective(p) || eff.room_fir?.enabled)) continue; // a preset of an older version, which plays without it
     if (it.engine === 'builtin_declip') {
       activeChain.push(tr('Clip repair'));
     } else if (it.engine === 'builtin_upsampler') {
@@ -303,10 +272,10 @@ function computeActiveChain(p) {
       const outTag = outSpec.isDsdOut && outSpec.dsdReachable
         ? `${st.mode.toUpperCase()} ${String(st.dsd_modulator || 'clans-7').toUpperCase()}`
         : limited ? tr('{rate} (player limit {limit})', { rate: rateK(Fo), limit: rateK(outSpec.maxCap) }) : rateK(Fo);
-      const win = st.window || 'wta', taps = pipelineTaps(st.taps, fs, L);
+      const win = playedWindow(st.window || 'wta'), taps = pipelineTaps(st.taps, fs, L);
       const resolved = win !== 'wta' ? win : (L >= 16 && taps <= 1048576 ? 'q20' : 'p20'); // as the engine chooses
-      // The R-2R converter has its own filter or none. Of the others only Apodizing works on a source that has the rate of the effects already.
-      const filtered = !isR2rEffective(p) && (r1 > 1 || win === 'apodizing');
+      // The R-2R converter has its own filter or none. Most others do nothing on a source that has the rate of the effects already.
+      const filtered = !isR2rEffective(p) && worksAt(win, fs, r1);
       activeChain.push(filtered ? `${filterLabel(resolved, taps)} · ${outTag}` : outTag);
     } else if (it.engine === 'builtin_r2r_dac') {
       const rMix = Number(st.mix ?? 1.0);
@@ -321,7 +290,7 @@ function computeActiveChain(p) {
       const f = ALL_VOICINGS.find(x => x.id === (VOICING_ALIASES[st.voicing] || st.voicing));
       activeChain.push(f ? f.label : it.name);
     } else if (it.engine === 'builtin_dsd_plus') {
-      activeChain.push(tr('DSD+ {band} kHz (DSD tracks only)', { band: st.mode === 'dsd-50k' ? 50 : 30 }));
+      activeChain.push(`DSD+ ${st.mode === 'dsd-50k' ? 50 : 30} kHz`);
     } else if (it.engine === 'builtin_quartet_eq') {
       const gs = Array.isArray(st.gains) ? st.gains : [];
       const cnt = gs.filter(v => Math.abs(quantizeQuartetGain(v)) > 1e-9).length;
@@ -334,11 +303,10 @@ function computeActiveChain(p) {
       const vals = [st.g20 | 0, st.g125 | 0, st.g3k | 0, st.g20k | 0];
       if (vals.some(v => v !== 0)) activeChain.push(tr('Mojo 2 EQ ({gains})', { gains: vals.map(v => (v > 0 ? '+' : '') + v).join('/') }));
     } else if (it.engine === 'builtin_rme_loudness') {
-      const b = Number(st.bass_db ?? 7), treble = Number(st.treble_db ?? 7);
-      const ref = Number(st.ref_db ?? -30), mvol = Number(st.manual_vol_db ?? -25);
-      const manualZero = (st.source === 'manual') && (mvol >= ref + 20 - 1e-9);
-      if ((b > 1e-9 || treble > 1e-9) && !manualZero) {
-        activeChain.push(tr('RME loudness (+{bass}/+{treble} dB)', { bass: b.toFixed(1), treble: treble.toFixed(1) }));
+      if (isEffectEffective(p, it.id)) {
+        const b = Number(st.bass_db ?? 7), treble = Number(st.treble_db ?? 7);
+        activeChain.push(st.style === 'iso226' ? tr('ISO 226 loudness')
+          : tr('RME loudness (+{bass}/+{treble} dB)', { bass: b.toFixed(1), treble: treble.toFixed(1) }));
       }
     } else if (it.engine === 'builtin_linkwitz') {
       const f0 = Number(st.f0 ?? 80), q0 = Number(st.q0 ?? 0.707);
@@ -408,7 +376,7 @@ function computeActiveChain(p) {
         activeChain.push(tr('Loudness matching ({settings})', { settings: parts.join(' + ') }));
       }
     } else if (it.engine === 'builtin_deemph') {
-      activeChain.push((st.mode || 'auto_min').startsWith('auto') ? tr('De-emphasis (auto)') : tr('De-emphasis 50/15 µs'));
+      activeChain.push((st.mode || 'auto_min').startsWith('auto') ? tr('Auto de-emphasis') : tr('De-emphasis'));
     } else if (it.configured) {
       activeChain.push(it.name);
     }
@@ -416,22 +384,13 @@ function computeActiveChain(p) {
   return activeChain;
 }
 
-/* Heading badge and node list for the signal chain; shared by the full render and live slider updates. */
+/* How many effects are active, for the heading of the rack, and which, in the order of processing. */
 function signalChainView(p) {
-  const activeChain = computeActiveChain(p);
-  const hasHeadroom = Math.abs(Number(p.headroom_db || 0)) > 1e-6;
-  const isBypass = activeChain.length === 0 && !hasHeadroom;
-  const nodes = isBypass
-    ? [{ label: tr('Source'), dim: true }, { label: tr('No active effects'), dim: false }]
-    : [
-        { label: tr('Source'), dim: true },
-        ...(hasHeadroom ? [{ label: tr('Headroom {gain} dB', { gain: p.headroom_db }), dim: activeChain.length > 0 }] : []),
-        ...activeChain.map(label => ({ label, dim: false })),
-      ];
+  const chain = computeActiveChain(p);
   return {
-    count: activeChain.length,
-    countLabel: isBypass ? tr('No active effects') : (activeChain.length ? tr('{count} active', { count: activeChain.length }) : tr('Headroom only')),
-    html: nodes.map(n => `<li class="sig-node ${n.dim ? 'dim' : ''}">${esc(n.label)}</li>`).join(''),
+    count: chain.length,
+    countLabel: tr('{count} in the signal chain', { count: chain.length }),
+    html: (chain.length ? chain : [tr('No active effects')]).map(label => `<li class="sig-node"${label.startsWith('DSD+ ') ? ` title="${tr('DSD tracks only')}"` : ''}>${esc(label)}</li>`).join(''),
   };
 }
 
@@ -441,5 +400,5 @@ function updateSignalChainDom() {
   const view = signalChainView(p);
   const chainEl = document.getElementById('signal-chain-wrap');
   if (chainEl) chainEl.innerHTML = view.html;
-  setBadge(document.getElementById('active-count'), String(view.count), view.count ? 'on' : '', view.countLabel);
+  setBadge(document.getElementById('active-count'), String(view.count || ''), 'on', view.countLabel);
 }

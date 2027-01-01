@@ -11,7 +11,8 @@ echo "hyper-sinc and dsd-plus"
 # loader of glibc 2.33 and newer says so when the processor has less, instead of an illegal instruction later.
 flags=(-O3 -march=x86-64-v3 -fopenmp -std=c++20 -fPIE -Wno-psabi -I$P/include
        -pie -s -L/tmp/static -L$P/lib -static-libstdc++ -static-libgcc -Wl,-z,relro,-z,now,-z,x86-64-v3)
-g++ "${flags[@]}" /src/hyper_sinc.cpp -o $A/bin/hyper-sinc -lfftw3_omp -lfftw3 -lsndfile -lm -lpthread -ldl & engine=$!
+# The start of hyper_sinc.cpp tells why "on".
+g++ "${flags[@]}" -ffp-contract=on /src/hyper_sinc.cpp -o $A/bin/hyper-sinc -lfftw3_omp -lfftw3 -lsndfile -lm -lpthread -ldl & engine=$!
 g++ "${flags[@]}" /src/dsd_plus.cpp -o $A/bin/dsd-plus -ldl
 wait $engine
 strip -o $A/bin/ffmpeg $P/bin/ffmpeg

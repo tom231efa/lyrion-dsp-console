@@ -55,7 +55,7 @@ _VALID_IN_FMTS = {
     "pcm", "mp3", "m4a", "aac", "ogg", "opus",
 }
 # Effects that only the pipeline tells of, as in hifi_pipeline/route_plan.py.
-_VALID_UNREPORTED_EFFECTS = {"dsd_plus", "external", "deemphasis", "quartet_eq", "mojo2_uhd_dsp", "headphone_target", "phase_invert"}
+_VALID_UNREPORTED_EFFECTS = {"dsd_plus", "external", "camilladsp", "deemphasis", "quartet_eq", "mojo2_uhd_dsp", "headphone_target", "phase_invert"}
 _VALID_SCAN_STATES = {"idle", "discovering", "running", "done", "failed"}
 
 _VALID_SIDECAR_KINDS = {
@@ -686,12 +686,15 @@ def _extract_track_info(res: dict) -> dict:
         meta = " ".join(str(item.get(k) or "") for k in ("compression", "codec", "content_type", "type"))
         if re.search(r"\bdst\b", meta, re.I):
             is_dst = True
+    # LMS says 0 for no cover while it repeats one song.
+    covers = [str(x) for x in (item.get("artwork_url"), item.get("coverid")) if type(x) in (str, int) and x not in (0, "0", "")]
     return {
         "id": str(item.get("id") or ""),
         "index": _safe_int(res.get("playlist_cur_index")),
         "title": str(item.get("title") or ""),
         "artist": str(item.get("artist") or ""),
         "album": str(item.get("album") or ""),
+        "cover": covers[0].encode("utf-8", "ignore").decode() if covers else "",
         "type": _sanitize_fmt(item.get("type")) or "",
         "samplerate": _safe_nonneg_int(item.get("samplerate"), 0) or 0,
         "samplesize": _safe_nonneg_int(item.get("samplesize"), 0) or 0,

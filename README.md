@@ -4,7 +4,7 @@
 
 <p align="center"><a href="https://github.com/tom231efa/lyrion-dsp-console/releases/latest"><img src="https://img.shields.io/github/v/release/tom231efa/lyrion-dsp-console?style=flat&label=release&color=D9A143" alt="Release"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-6E7781?style=flat" alt="License: AGPL-3.0"></a> <img src="https://img.shields.io/badge/Lyrion-8.2%2B-6E7781?style=flat" alt="Lyrion Music Server 8.2+"> <img src="https://img.shields.io/badge/Linux-x86--64--v3-6E7781?style=flat" alt="Linux, x86-64-v3"></p>
 
-<p align="center"><img src="docs/images/console-en.png" width="100%" alt="The console: presets on the left, effects in the middle, live output of a player on the right"></p>
+<p align="center"><img src="docs/images/console-en.png" width="100%" alt="The console: presets on the left, effects in the middle, what is playing on the right"></p>
 
 A plug-in for [Lyrion Music Server](https://lyrion.org/) that prepares lossless music for the player it goes to: long-tap upsampling,
 room and headphone correction, loudness matching, and models of classic amplifiers, turntables, tape machines and converters. Each
@@ -16,9 +16,9 @@ player has a preset of its own, and tracks follow each other without a gap.
 - **Speakers**: crosstalk cancellation, phase linearization, bass extension for sealed boxes, equal-loudness compensation.
 - **Classic equipment**: 300B and OTL tube amplifiers, Pultec EQP-1A, Neve 1073, reel-to-reel tape, four R-2R converters, four turntables,
   and gramophones of 1910 to 1938.
-- **Loudness matching** by track or album to EBU R128. New music is measured in the background after each scan of the library and twice a day; the console can start it at once.
+- **Loudness matching** by track or album to EBU R128. If a preset in use aligns tracks or albums, or if the library has been measured before, new music is measured in the background after each scan of the library and twice a day; the console can start a measurement at once.
 - **A console** inside Lyrion that shows what is being done to the sound of each player, down to filter length, gain and peaks.
-- **Material skin**: a toolbar button that shows the present state, and two optional sections of the home page for DSD and Hi-Res albums.
+- **Material skin**: a toolbar button that shows the preset in use, and two optional sections of the home page for DSD and Hi-Res albums.
 
 Details on every effect—what each setting does, the measurements behind the models, and when to use them—are in [docs/effects.md](docs/effects.md).
 
@@ -69,13 +69,13 @@ The plug-in sends no music or usage data to external services.
 
 ## Your own filters
 
-Four effects work with filters of your own: [parametric EQ](docs/effects.md#parametric-eq-peq), [room correction](docs/effects.md#room-correction-room_fir),
+Five effects work with filters of your own: [long-tap upsampling](docs/filter-styles.md), [parametric EQ](docs/effects.md#parametric-eq-peq), [room correction](docs/effects.md#room-correction-room_fir),
 [CamillaDSP](docs/effects.md#camilladsp-extension-camilladsp) (installed separately) and [SoX](docs/effects.md#sox-extension-chain-sox_chain). Their descriptions say where each file or setting goes.
 
 ## If playback stops now and then
 
-The console shows the processing speed under **Live output**. Below 1.5× the computer is at its limit, for example because it is busy with something else:
-choose fewer taps, a lower output rate, or fewer effects at the same time. Differences between 1 million and 16 million taps are far smaller than those between any two recordings.
+During playback, the console shows the processing **Speed** below the track. Below 1.5×, the computer is at its limit (for example, when running other tasks);
+choose fewer taps, a lower output rate, or fewer simultaneous effects. Differences between 1 million and 16 million taps are far smaller than those between any two recordings.
 
 ## Building it yourself
 
@@ -93,13 +93,13 @@ These four files belong at the address given; that of `repo.xml` is the one to e
 The tests run with `python3 -m unittest discover -s tests`. They need aiohttp, numpy, FFmpeg, `flac`, Node.js and Perl, plus the built programs in `HYPER_SINC`,
 `DSD_PLUS` and `SOX_DSD`; without them, tests are skipped or fail.
 
-## Licences
+## Licenses
 
 Copyright © 2026 tom231efa. DSP Console is free software under the [GNU Affero General Public License, version 3](LICENSE).
 
-The tables made from acoustic measurements keep their own licences and are listed with their sources in
+The tables made from acoustic measurements keep their own licenses and are listed with their sources in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). So do the programs and libraries that come with the package, among them FFTW, SoX, FFmpeg and
-Python: `packaging/sources.tsv` names the version, licence and source of each, and their texts are in `app/licenses` of the package.
+Python: `packaging/sources.tsv` names the version, license and source of each, and their texts are in `app/licenses` of the package.
 Every [release](https://github.com/tom231efa/lyrion-dsp-console/releases) has the source of the GPL and LGPL programs beside the package, in the file
 that ends in `-sources.tar`. After unpacking it, `packaging/build.sh` builds them from there.
 

@@ -56,6 +56,7 @@ VALID_CROSSFEED = {
 VALID_DEEMPH = {"auto_min", "auto_lin", "minimum", "linear"}
 VALID_PEQ_MODES = {"linear", "minimum"}
 VALID_RME_SOURCES = {"auto", "manual"}
+VALID_RME_STYLES = {"rme", "iso226"}
 VALID_TAPE_SPEEDS = {0, 15, 30}
 VALID_H2_POLARITIES = {"pos", "neg"}
 VALID_PULTEC_LF_FREQS = {20, 30, 60, 100}
@@ -130,7 +131,7 @@ DEFAULT_EFFECTS_CATALOG = {
             "id": "tube_300b",
             "name": "WE 300B single-ended triode",
             "vendor": "Single-ended class A tube",
-            "official_desc": "Adds warm, full midrange and relaxed bass; higher drive deepens tube character.",
+            "official_desc": "Adds warm, full midrange and relaxed bass; higher full-scale power deepens tube character.",
             "engine": "builtin_tube_300b",
             "stage": "post",
             "config": {}
@@ -174,8 +175,8 @@ DEFAULT_EFFECTS_CATALOG = {
         {
             "id": "rme_loudness",
             "name": "Dynamic equal-loudness",
-            "vendor": "RME ADI-2 style",
-            "official_desc": "Boosts bass and treble at low volume and tapers smoothly off over 20 dB.",
+            "vendor": "RME ADI-2 / ISO 226",
+            "official_desc": "Keeps the sound full at low volume and tapers smoothly off over 20 dB.",
             "engine": "builtin_rme_loudness",
             "stage": "core",
             "config": {}
@@ -390,7 +391,7 @@ DEFAULT_EFFECTS_CATALOG = {
             "id": "camilladsp",
             "name": "CamillaDSP extension",
             "vendor": "External engine",
-            "official_desc": "Runs a custom CamillaDSP configuration for crossovers or room correction.",
+            "official_desc": "Runs a custom CamillaDSP configuration in stereo, for example with your own filters.",
             "engine": "camilladsp",
             "stage": "pre",
             "config": {

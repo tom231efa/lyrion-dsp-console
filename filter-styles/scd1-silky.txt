@@ -1,0 +1,19 @@
+fir 1
+# Position 4. 222 taps. Flat to 18 kHz with a ripple of 0.04 dB.
+# Frequencies are for 44.1 kHz input. Worked out from the structure of the chip VC24 that Sony published and from measured curves (Stereophile). Not the coefficients of the factory.
+name SCD-1 Silky
+group Sony SCD-1
+order 150
+stage 8 222 16384
+16721 15810 14079 11698 8898 5942 3094 590 -1386 -2722
+-3386 -3419 -2933 -2084 -1051 -11 881 1512 1824 1810
+1512 1012 412 -185 -683 -1016 -1148 -1080 -845 -498
+-107 260 545 708 736 638 442 192 -66 -286
+-434 -492 -458 -346 -183 -2 163 285 346 339
+272 162 32 -94 -193 -249 -255 -215 -138 -41
+57 138 189 202 178 123 49 -30 -99 -147
+-167 -158 -122 -68 -7 51 97 124 128 111
+79 37 -6 -43 -68 -78 -72 -54 -28 1
+28 49 60 62 54 40 23 4 -11 -22
+-28 -28 -24 -17 -9 -2 4 7 8 7
+5

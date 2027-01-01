@@ -6,8 +6,6 @@ from decimal import Decimal
 import math
 import os
 import subprocess
-import sys
-import tempfile
 import time
 
 from . import constants
@@ -17,6 +15,7 @@ from .dsd_slices import _has_nonzero_slice, _parse_nonneg_decimal, _stream_dff_s
 from .dsd_splice import kept_start
 from .dsd_stream import _stream_file_interruptible, count_frames, run_stages, terminate_and_reap
 from .effect_resolver import build_hyper_sinc_cmd
+from .filter_styles import names_of
 from .gapless import Neighbour, converted_as, is_worn_record, level_edges, parse_neighbour, plan_join, start_edge_decoders
 from .join_ticket import done_path, give_back, level_of, write_level
 from .lead_out import note
@@ -31,6 +30,7 @@ from .route_context import (
     make_hex32,
     prune_stale_stream_files,
     stream_telemetry_path,
+    write_dsd_speed,
     write_route_sidecar,
 )
 from .route_plan import (
@@ -45,6 +45,7 @@ from .validators import normalize_time_seconds, safe_float, safe_int
 
 
 def main(entry_script: str | None = None) -> int:
+    constants.drop_unread_log()
     sigctl = SignalController()
     sigctl.install()
     entry_path = os.path.abspath(entry_script) if entry_script else constants.PIPELINE_ENTRY
@@ -77,16 +78,16 @@ def main(entry_script: str | None = None) -> int:
     start_sec = normalize_time_seconds(args.start)
     end_sec = normalize_time_seconds(args.end)
     if start_sec and _parse_nonneg_decimal(start_sec) is None:
-        sys.stderr.write(f"hifi-pipeline: invalid --start time: {args.start!r}\n")
+        constants.tell(f"invalid --start time: {args.start!r}")
         return 1
     if end_sec:
         end_d_chk = _parse_nonneg_decimal(end_sec)
         if end_d_chk is None:
-            sys.stderr.write(f"hifi-pipeline: invalid --end time: {args.end!r}\n")
+            constants.tell(f"invalid --end time: {args.end!r}")
             return 1
         start_d_chk = _parse_nonneg_decimal(start_sec) or Decimal(0)
         if end_d_chk <= start_d_chk:
-            sys.stderr.write(f"hifi-pipeline: empty/invalid time range --start={args.start!r} --end={args.end!r}\n")
+            constants.tell(f"empty/invalid time range --start={args.start!r} --end={args.end!r}")
             return 1
     elif start_sec:
         st_zero_chk = _parse_nonneg_decimal(start_sec)
@@ -165,7 +166,7 @@ def main(entry_script: str | None = None) -> int:
 
         if out_fmt not in ("flc", "wav", "pcm", "dsf", "mp3"):
             _publish_sidecar("error", "error", error_code="unsupported_out_fmt")
-            sys.stderr.write(f"hifi-pipeline: unsupported out-fmt '{out_fmt}'\n")
+            constants.tell(f"unsupported out-fmt '{out_fmt}'")
             return 1
 
         (
@@ -174,7 +175,7 @@ def main(entry_script: str | None = None) -> int:
         ) = probe_audio_meta_with_channels(file_path, in_fmt)
         if not meta_ok or raw_rate <= 0:
             _publish_sidecar("error", "error", error_code="probe_failed")
-            sys.stderr.write(f"hifi-pipeline: failed to probe valid audio header for '{file_path}'\n")
+            constants.tell(f"failed to probe valid audio header for '{file_path}'")
             return 1
 
         is_dsd_input = (detected_fmt in ("dsf", "dff")) or (in_fmt in ("dsf", "dff")) or (raw_rate >= 2822400)
@@ -219,7 +220,7 @@ def main(entry_script: str | None = None) -> int:
             st_d = _parse_nonneg_decimal(start_sec) or Decimal(0)
             if int((st_d * Decimal(raw_rate)).to_integral_value()) >= total_src_samples:
                 _publish_sidecar("error", "error", error_code="dsd_seek_past_end")
-                sys.stderr.write("hifi-pipeline: DSD seek start is at or past end of track\n")
+                constants.tell("DSD seek start is at or past end of track")
                 return 1
 
         if (
@@ -240,7 +241,7 @@ def main(entry_script: str | None = None) -> int:
                     _publish_sidecar(dsf_kind, "finished")
                     return 0
                 _publish_sidecar(dsf_kind, "error", error_code="dsf_slice_failed")
-                sys.stderr.write("hifi-pipeline: DSF seek/CUE range invalid or past end of track\n")
+                constants.tell("DSF seek/CUE range invalid or past end of track")
                 return 1
             _stream_file_interruptible(file_path, sigctl)
             _publish_sidecar(dsf_kind, "finished")
@@ -271,7 +272,7 @@ def main(entry_script: str | None = None) -> int:
 
         if out_fmt == "dsf" and not os.path.exists(constants.SOX_DSD):
             _publish_sidecar("error", "error", error_code="sox_dsd_missing")
-            sys.stderr.write("hifi-pipeline: out-fmt 'dsf' requires sox-dsd binary\n")
+            constants.tell("out-fmt 'dsf' requires sox-dsd binary")
             return 1
 
         held = safe_int(args.player_buffer, 0, 0, 1 << 40) / 8 / (frames_per_second(fx, plan, out_fmt, player_max_rate) or math.inf)
@@ -321,7 +322,6 @@ def main(entry_script: str | None = None) -> int:
             start_sec=start_sec,
             end_sec=end_sec,
             sigctl=sigctl,
-            temp_files=temp_files,
             prev_path=join.prev_path,
             next_path=join.next_path,
             plain_channels=src_channels if plain_flac else 0,
@@ -349,7 +349,7 @@ def main(entry_script: str | None = None) -> int:
         )
         if out_plan.error_code:
             _publish_sidecar("error", "error", error_code=out_plan.error_code)
-            sys.stderr.write(out_plan.error_msg)
+            constants.tell(out_plan.error_msg)
             return 1
 
         active_tel_path = stream_telemetry_path(mac12, stream_id, preset_id)
@@ -357,6 +357,8 @@ def main(entry_script: str | None = None) -> int:
         tel_parent = os.path.dirname(os.path.abspath(active_tel_path)) if active_tel_path else ""
         tel_dir_writable = bool(tel_parent and os.path.isdir(tel_parent) and os.access(tel_parent, os.W_OK))
         if out_plan.patch_dsf_bits and (not mac12 or not tel_dir_writable):
+            import tempfile  # slow to load, and seldom needed
+
             with defer_signals():
                 tf_tel = tempfile.NamedTemporaryFile(prefix="hifi_dsf_tel_", suffix=".json", delete=False)
                 engine_tel_path = tf_tel.name
@@ -421,6 +423,7 @@ def main(entry_script: str | None = None) -> int:
             declip_active=plan.declip_active,
             declip_bypass_reason=plan.declip_bypass_reason,
             unreported_effects=unreported_effects(fx, plan),
+            filter_names=names_of(fx.up_style) if fx.up_style else {},
             **lufs_meta,
         )
         # sox-dsd needs to seek in the output. With procfs, both processes can reopen the unlinked file;
@@ -443,10 +446,12 @@ def main(entry_script: str | None = None) -> int:
             expected_stream_id=stream_id,
             engine_out_rate=plan.out_rate,
             stage_fds=stage_fds,
+            last_env=out_plan.stage_env,
             dsf_edge_bits=out_plan.dsf_edge_bits,
             dsf_before=dsf_before,
             dsf_hiss=is_worn_record(fx),
             dsf_keep=ticket + ".done" if ticket and join.claimed else "",
+            tell_dsd_speed=lambda speed: write_dsd_speed(mac12, stream_id, speed),
         )
         ended_well = rc == 0 and not sigctl.output_closed and not sigctl.interrupted_sig
         _publish_sidecar("hyper", "finished" if rc == 0 else "error")
@@ -457,12 +462,12 @@ def main(entry_script: str | None = None) -> int:
     except OSError as exc:
         if sidecar_doc:
             _publish_sidecar(sidecar_doc.get("kind", "error"), "error")
-        sys.stderr.write(f"hifi-pipeline: playback failed: {exc}\n")
+        constants.tell(f"playback failed: {exc}")
         return 1
     except ValueError as exc:
         if sidecar_doc:
             _publish_sidecar(sidecar_doc.get("kind", "error"), "error")
-        sys.stderr.write(f"hifi-pipeline: invalid DSP configuration: {exc}\n")
+        constants.tell(f"invalid DSP configuration: {exc}")
         return 2
     except PipelineInterrupted:
         if sidecar_doc:

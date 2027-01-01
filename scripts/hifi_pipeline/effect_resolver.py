@@ -5,9 +5,11 @@ import math
 import os
 import shlex
 
-from . import constants
+from . import camilla, constants
 from .config_routing import load_player_caps, norm_client_id
+from .filter_styles import file_of, is_style
 from .field_effects import FIELD_EFFECTS, check_field_conflicts, field_cli, is_field_noop, read_field_params, take_chamber
+from .room_file import why_not
 from .validators import (
     fmt_exact_float,
     strict_bool,
@@ -15,6 +17,7 @@ from .validators import (
     strict_float,
     strict_int_choice,
     strict_int_range,
+    upsampler_window,
     validate_builtin_params,
 )
 
@@ -36,6 +39,7 @@ class ResolvedEffects:
     up_mode: str = "bypass"
     up_taps: int = 4194304
     up_window: str = "wta"
+    up_style: str = ""  # the file, when the window is one of the styles that are files
     up_shaper: str = "auto"
     up_beta: float = 22.0
     dsd_modulator: str = "clans-7"
@@ -47,6 +51,7 @@ class ResolvedEffects:
     peq_file: str = ""
     peq_mode: str = "linear"
     conv_wav: str = ""
+    camilla_yml: str = ""  # instead of it
     xfeed_lvl: str = "off"
     mojo2_eq: str | None = None
     mojo2_fit: int = 2
@@ -104,6 +109,10 @@ class ResolvedEffects:
             self.quartet_hf = "off"
         if not self.quartet_eq and self.quartet_hf == "off":
             self.quartet_strict = False
+        if self.camilla_yml:
+            self.conv_wav, why = camilla.room_of(self.camilla_yml, dec_rate_cand)
+            if why:
+                constants.tell(f"the CamillaDSP configuration {self.camilla_yml} {why}, playing without it")
 
     def needs_auto_headroom(self) -> bool:
         return any([
@@ -155,6 +164,7 @@ def resolve_active_effects(
     room_fir_enabled = False
     ext_pre_enabled = False
     otl_r_out, otl_load = 0.0, ""
+    camilla_yml = ""
 
     catalog_ids = {item.get("id", "") for item in catalog if isinstance(item, dict) and item.get("id")}
     for fx_id, raw_st in preset_fx.items():
@@ -184,7 +194,11 @@ def resolve_active_effects(
             res.up_on = True
             res.up_mode = strict_enum(st, "mode", "pcm192", constants.VALID_UP_MODES, "wta_upsampler")
             res.up_taps = strict_int_range(st, "taps", 4194304, 26368, 33554432, "wta_upsampler")
-            res.up_window = strict_enum(st, "window", "wta", constants.VALID_WINDOWS, "wta_upsampler")
+            res.up_window = upsampler_window(st)
+            res.up_style = file_of(res.up_window)
+            if is_style(res.up_window) and not res.up_style:
+                constants.tell(f"no file for the filter {res.up_window}, playing with the automatic one")
+                res.up_window = "wta"
             res.up_shaper = strict_enum(st, "shaper", "auto", constants.VALID_SHAPERS, "wta_upsampler")
             res.up_beta = strict_float(st, "beta", 22.0, 0.0, 40.0, "wta_upsampler")
             res.dsd_modulator = strict_enum(st, "dsd_modulator", "clans-7", constants.VALID_DSD_MODULATORS, "wta_upsampler")
@@ -195,7 +209,7 @@ def resolve_active_effects(
             res.dsd_plus_mode = strict_enum(st, "mode", "dsd-30k", constants.VALID_DSD_MODES, "dsd_plus")
         elif eng == "builtin_declip":
             res.declip_enabled = True
-        elif eng in ("camilladsp", "sox", "cmd"):
+        elif eng in ("sox", "cmd"):
             ext_pre_enabled = True
         active_fx.append((item, st))
 
@@ -206,14 +220,19 @@ def resolve_active_effects(
             cand = str(cfg.get("file", "") or "")
             pm_def = str((item.get("options") or {}).get("default", "minimum") or "minimum")
             pm = strict_enum(st, "mode", pm_def, constants.VALID_PEQ_MODES, "peq")
-            if cand and os.path.exists(cand):
+            if os.path.isfile(cand) and os.access(cand, os.R_OK):
                 res.peq_file = cand
                 res.peq_mode = pm
+            elif cand:
+                constants.tell(f"the PEQ file {cand} cannot be read, playing without it")
         elif eng == "builtin_fir":
             room_fir_enabled = True
             cand = str(cfg.get("wav", "") or "")
-            if cand and os.path.exists(cand):
+            why = why_not(cand) if cand else "is not set"
+            if not why:
                 res.conv_wav = cand
+            elif cand:
+                constants.tell(f"the room-correction file {cand} {why}, playing without it")
         elif eng == "builtin_crossfeed":
             cf_def = str((item.get("options") or {}).get("default", "low") or "low")
             res.xfeed_lvl = strict_enum(st, "level", cf_def, constants.VALID_CROSSFEED, "crossfeed")
@@ -254,6 +273,7 @@ def resolve_active_effects(
             res.quartet_hf = q_hf
             res.quartet_lf = q_lf
         elif eng == "builtin_rme_loudness":
+            iso226 = strict_enum(st, "style", "rme", constants.VALID_RME_STYLES, "rme_loudness") == "iso226"
             bass_db = strict_float(st, "bass_db", 7.0, 0.0, 10.0, "rme_loudness")
             treble_db = strict_float(st, "treble_db", 7.0, 0.0, 10.0, "rme_loudness")
             ref_db = strict_float(st, "ref_db", -30.0, -90.0, -20.0, "rme_loudness")
@@ -261,8 +281,9 @@ def resolve_active_effects(
             src_mode = strict_enum(st, "source", "auto", ("auto", "manual"), "rme_loudness")
             is_live_auto = (src_mode == "auto" and bool(client_id))
             fixed_zero_weight = (not is_live_auto) and (manual_vol_db >= ref_db + 20.0 - 1e-9)
-            if (bass_db > 1e-9 or treble_db > 1e-9) and not fixed_zero_weight:
-                res.rme_arg = f"{bass_db:.2f},{treble_db:.2f},{ref_db:.2f},{manual_vol_db:.2f}"
+            if (iso226 or bass_db > 1e-9 or treble_db > 1e-9) and not fixed_zero_weight:
+                curve = "iso226" if iso226 else f"{bass_db:.2f},{treble_db:.2f}"
+                res.rme_arg = f"{curve},{ref_db:.2f},{manual_vol_db:.2f}"
                 if is_live_auto:
                     target_norm = norm_client_id(client_id)
                     caps = load_player_caps()
@@ -428,10 +449,8 @@ def resolve_active_effects(
                 res.loudness_track_mode = l_mode
                 res.loudness_target_lufs = l_tgt
                 res.loudness_prevent_clipping = l_clip
-        elif eng == "camilladsp" and os.path.exists(constants.CAMILLADSP):
-            src_yml = str(cfg.get("config_yml", "") or "")
-            if src_yml and os.path.exists(src_yml):
-                res.pre_stages_spec.append(("camilladsp", src_yml))
+        elif eng == "camilladsp":
+            camilla_yml = str(cfg.get("config_yml", "") or "")
         elif eng == "sox":
             raw_args = str(cfg.get("args") or "").strip()
             if raw_args:
@@ -455,6 +474,11 @@ def resolve_active_effects(
         if res.r2r_mode == "nos" and res.mojo2_eq:
             raise ValueError("r2r_dac nos mode conflicts with active mojo2_uhd_dsp")
 
+    if camilla_yml and (res.brir_arg or room_fir_enabled):
+        constants.tell("CamillaDSP does not go together with a room correction or a binaural room, playing without it")
+    else:
+        res.camilla_yml = camilla_yml
+
     if res.brir_arg:
         if res.xfeed_lvl != "off":
             raise ValueError("brir cannot be combined with active crossfeed")
@@ -472,7 +496,7 @@ def resolve_active_effects(
         res.otl_hd820_arg = f"{fmt_exact_float(otl_r_out)},{fmt_exact_float(res.hd820_chamber_pct)}{otl_load}"
 
     if res.declip_enabled and ext_pre_enabled:
-        raise ValueError("declip_restore cannot be combined with external S32 pre-stages (camilladsp/sox/cmd)")
+        raise ValueError("declip_restore cannot be combined with external S32 pre-stages (sox/cmd)")
 
     return res
 
@@ -523,6 +547,8 @@ def build_hyper_sinc_cmd(
         "--cache-dir", constants.CACHE_DIR,
         "--telemetry", tel_path,
     ]
+    if fx.up_style:
+        hs_cmd.extend(["--style-file", fx.up_style])
     if fx.peq_file:
         hs_cmd.extend(["--peq", fx.peq_file])
     if fx.conv_wav:

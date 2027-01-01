@@ -17,8 +17,8 @@ from .i18n import Text
 from .lms import Lms, LmsError
 from .transport import Transport, pending, recover
 
-TAKEN = Text("The test was ended because the player changed tracks or joined a sync group.")
-INVALID = Text("The request is not valid.")
+TAKEN = Text("The test was ended because the player changed tracks or joined a sync group")
+INVALID = Text("The request is not valid")
 WATCH_SEC = 2.0
 RECOVER_SEC = 15.0
 
@@ -107,21 +107,21 @@ class Manager:
         if seconds not in config.CLIP_SECONDS or trials not in config.TRIAL_COUNTS:
             raise NotReady(INVALID)
         if a == b:
-            raise NotReady("Please choose two different presets.")
+            raise NotReady("Please choose two different presets")
         profiles = catalog.read_json(config.PROFILES_FILE)
         known = {p["id"]: p for p in catalog.list_presets(profiles)}
         if a not in known or b not in known:
-            raise NotReady("The selected preset no longer exists. Please choose again.")
+            raise NotReady("The selected preset no longer exists. Please choose again")
         if known[a]["why"] or known[b]["why"]:
-            raise NotReady("Presets with DSD output cannot be tested.")
+            raise NotReady("Presets with DSD output cannot be tested")
         with self._op:
             with self._lock:
                 if self._test and self._test.phase != "done":
-                    raise NotReady("A test is already in progress.")
+                    raise NotReady("A test is already in progress")
             if any(o.player == player for o in pending()):
                 recover(self.lms)
             if any(o.player == player for o in pending()):
-                raise NotReady("The previous test is still being cleaned up. Please try again shortly.")
+                raise NotReady("The previous test is still being cleaned up. Please try again shortly")
             row = next((p for p in catalog.list_players(self.lms) if p["id"] == player), None)
             if row is None or row["why"]:
                 raise NotReady(row["why"] if row else catalog.NOT_CONNECTED)
@@ -130,7 +130,7 @@ class Manager:
             latest = max(0.0, row["track"]["duration"] - seconds - 0.6)
             begin = min(latest, max(0.0, row["track"]["position"] if start is None else start))
             if any(catalog.plays_native_dsd(profiles["presets"][pid], row["job"]) for pid in (a, b)):
-                raise NotReady("This track requires upsampling in both presets. Please choose another track or preset.")
+                raise NotReady("This track requires upsampling in both presets. Please choose another track or preset")
             job = dict(row["job"], start=round(begin, 2), seconds=seconds, presets={
                 side: {"id": pid, "container": catalog.container_for(profiles["presets"][pid], row["job"]["max_rate"])}
                 for side, pid in (("a", a), ("b", b))
@@ -148,7 +148,7 @@ class Manager:
     def _prepare_files(self, job: dict, profiles: dict) -> None:
         clear_cache()
         if shutil.disk_usage(config.CACHE_ROOT).free < config.MIN_FREE_BYTES:
-            raise NotReady("Not enough free disk space. At least {size} GiB is required.", size=config.MIN_FREE_BYTES // 1024**3)
+            raise NotReady("Not enough free disk space. At least {size} GiB is required", size=config.MIN_FREE_BYTES // 1024**3)
         config.WORK_DIR.mkdir(parents=True, exist_ok=True)
         config.PLAY_DIR.mkdir(parents=True, exist_ok=True)
         # A frozen copy without device bindings: edits made during the test change nothing, and --preset decides.
@@ -173,7 +173,7 @@ class Manager:
                     if self._test is not test:
                         return
                     self._render = self._test = None
-                    self._notice = Text("The clips could not be prepared. Please try again later.")
+                    self._notice = Text("The clips could not be prepared. Please try again later")
                 clear_cache()
 
     def _render_clips(self, test: Test) -> None:
@@ -212,9 +212,9 @@ class Manager:
                     return
                 self._test = None
                 if result.get("error") == "silent":
-                    self._notice = Text("The selected clip is silent or too quiet. Please choose another start position.")
+                    self._notice = Text("The selected clip is silent or too quiet. Please choose another start position")
                 else:
-                    self._notice = Text("The clips could not be prepared. Please choose another track or preset.")
+                    self._notice = Text("The clips could not be prepared. Please choose another track or preset")
             clear_cache()
 
     @staticmethod
@@ -226,7 +226,7 @@ class Manager:
     def _active(self) -> Test:
         with self._lock:
             if self._test is None or self._test.phase != "testing":
-                raise NotReady("The test has ended.")
+                raise NotReady("The test has ended")
             return self._test
 
     def play(self, which: str) -> None:
@@ -248,7 +248,7 @@ class Manager:
                 print(f"hifi-abx: play failed: {exc}", file=sys.stderr)
                 with self._lock:
                     test.now = ""
-                raise NotReady("The clip could not be played. Please try again.") from exc
+                raise NotReady("The clip could not be played. Please try again") from exc
             for old in config.PLAY_DIR.iterdir():
                 if old.name != name:
                     old.unlink(missing_ok=True)
@@ -264,9 +264,9 @@ class Manager:
             test = self._active()
             with self._lock:
                 if trial != len(test.answers) + 1:
-                    raise NotReady("This question has already been answered.")
+                    raise NotReady("This question has already been answered")
                 if not test.heard_x or time.monotonic() - test.heard_at < config.MIN_LISTEN_SEC:
-                    raise NotReady("Please listen to X before answering.")
+                    raise NotReady("Please listen to X before answering")
                 test.answers.append(choice == test.truth)
                 last = len(test.answers) >= test.trials
                 if not last:
@@ -335,7 +335,7 @@ class Manager:
                 if self._test is not test or test.phase != "testing":
                     return
                 if time.monotonic() - self._acted > config.SESSION_IDLE_SEC:
-                    self._end(Text("The test was ended after a long period of inactivity."))
+                    self._end(Text("The test was ended after a long period of inactivity"))
                     return
                 if not self.transport.playing:
                     return

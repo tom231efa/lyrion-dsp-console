@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rate_plan.hpp"
 #include "spatial_eq.hpp"
 #include "turntable_addon.hpp"
 #include "telemetry.hpp"
@@ -94,6 +95,7 @@ inline int parse_and_validate_cli(int argc, char** argv, UpsamplerConfig& cfg, b
     std::string brir_wav_raw;
     std::string brir_head_raw;
     std::string loudness_raw;
+    std::string style_path;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         auto next = [&]() -> std::string {
@@ -104,6 +106,8 @@ inline int parse_and_validate_cli(int argc, char** argv, UpsamplerConfig& cfg, b
         else if (a == "--ratio") cfg.ratio = parse_strict_int(next(), a);
         else if (a == "--taps") cfg.taps = parse_strict_u64(next(), a);
         else if (a == "--window") cfg.window = next();
+        else if (a == "--style-file") style_path = next();
+        else if (a == "--style-response") cfg.style_response = true;
         else if (a == "--voicing") cfg.voicing = parse_voicing(next());
         else if (a == "--shaper") cfg.shaper = next();
         else if (a == "--peq") cfg.peq_file = next();
@@ -210,11 +214,14 @@ inline int parse_and_validate_cli(int argc, char** argv, UpsamplerConfig& cfg, b
             std::stringstream ss(s);
             std::string item;
             while (std::getline(ss, item, ',')) toks.push_back(item);
-            if (toks.size() != 4) throw std::invalid_argument("Invalid --rme-loudness (expected 4 comma-separated floats): " + s);
-            cfg.rme_bass_db   = parse_strict_double(toks[0], a);
-            cfg.rme_treble_db = parse_strict_double(toks[1], a);
-            cfg.rme_ref_db    = parse_strict_double(toks[2], a);
-            cfg.rme_vol_db    = parse_strict_double(toks[3], a);
+            cfg.rme_iso226 = toks.size() == 3 && toks[0] == "iso226";
+            if (toks.size() != 4 && !cfg.rme_iso226) throw std::invalid_argument("Invalid --rme-loudness (expected 4 comma-separated floats, or iso226,ref_db,vol_db): " + s);
+            if (!cfg.rme_iso226) {
+                cfg.rme_bass_db   = parse_strict_double(toks[0], a);
+                cfg.rme_treble_db = parse_strict_double(toks[1], a);
+            }
+            cfg.rme_ref_db    = parse_strict_double(toks[toks.size() - 2], a);
+            cfg.rme_vol_db    = parse_strict_double(toks.back(), a);
             cfg.rme_loudness_on = true;
         }
         else if (a == "--volume-file") cfg.volume_file = next();
@@ -498,7 +505,14 @@ inline int parse_and_validate_cli(int argc, char** argv, UpsamplerConfig& cfg, b
     }
     if (cfg.window != "wta" && cfg.window != "p20" && cfg.window != "q20" && cfg.window != "kaiser" &&
         !PolyphaseUltraSincWTA::is_special_window(cfg.window)) {
-        std::cerr << "Invalid --window (must be wta, p20, q20, kaiser, fluency, apodizing, gauss150, gauss180, or nos)\n"; return 2;
+        std::cerr << "Invalid --window (must be wta, p20, q20, kaiser, fluency, apodizing, gauss150, gauss180, nos, or style:<id>)\n"; return 2;
+    }
+    const bool style = PolyphaseUltraSincWTA::is_style(cfg.window);
+    if (style && !is_style_id(std::string_view(cfg.window).substr(6))) {
+        std::cerr << "Invalid --window style (its id is 1..32 of a-z, 0-9 and -, not beginning with -)\n"; return 2;
+    }
+    if (style == style_path.empty() || (cfg.style_response && !style)) {
+        std::cerr << "Invalid --window, --style-file or --style-response (a style needs its file, and they need a style)\n"; return 2;
     }
     if (cfg.shaper != "auto" && cfg.shaper != "ns192" && cfg.shaper != "ns768" &&
         cfg.shaper != "tpdf" && cfg.shaper != "none") {
@@ -568,6 +582,15 @@ inline int parse_and_validate_cli(int argc, char** argv, UpsamplerConfig& cfg, b
             std::cerr << "Invalid --brir-preview custom without --brir-wav\n"; return 2;
         }
         return 0;
+    }
+    if (style && !cfg.tail_query) { // which does not depend on it
+        try {
+            cfg.style = StyleFilter::load(style_path, cfg.in_rate, plan_rates(cfg).r1);
+        } catch (const std::exception& e) { // no reason to stop the music
+            std::cerr << e.what() << "\n";
+            cfg.style_error = e.what();
+            cfg.window = "wta";
+        }
     }
     return 0;
 }

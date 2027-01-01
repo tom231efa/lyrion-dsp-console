@@ -2,6 +2,7 @@
 
 #include "cache_store.hpp"
 #include "config_cache.hpp"
+#include "style_design.hpp"
 #include "wta_spectra.hpp"
 
 class PolyphaseUltraSincWTA {
@@ -20,6 +21,7 @@ public:
     size_t tail_in_samples = 0;       // causal impulse tail beyond pure delay (for --no-trim-delay)
     double src_peak_l1 = 1.0;         // exact max polyphase branch L1
     bool p0_identity = false;
+    double style_stopband_db = 0.0;   // of a filter style, see style_response.hpp
     std::string resolved_window = "p20";
 
     static constexpr int flu_taps = 2 * brand_dsp::kFluencyRadius;
@@ -55,9 +57,10 @@ public:
         }
     }
 
+    static bool is_style(const std::string& w) noexcept { return w.starts_with("style:"); }
     static bool is_special_window(const std::string& w) noexcept {
         return w == "fluency" || w == "apodizing" || w == "gauss" ||
-               w == "gauss150" || w == "gauss180" || w == "nos";
+               w == "gauss150" || w == "gauss180" || w == "nos" || is_style(w);
     }
 
     uint32_t resolve_window_id(const UpsamplerConfig& cfg, size_t actual_N) {
@@ -66,6 +69,7 @@ public:
         if (cfg.window == "gauss" || cfg.window == "gauss150") { resolved_window = "gauss150"; return 6; }
         if (cfg.window == "nos")       { resolved_window = "nos";       return 7; }
         if (cfg.window == "gauss180")  { resolved_window = "gauss180";  return 8; }
+        if (is_style(cfg.window))      { resolved_window = cfg.window;  return 9; }
         if (cfg.window == "kaiser")    { resolved_window = "kaiser";    return 3; }
         if (cfg.window == "q20")       { resolved_window = "q20";       return 2; }
         if (cfg.window == "p20")       { resolved_window = "p20";       return 1; }
@@ -82,7 +86,7 @@ public:
         return CACHE_DESIGN_REV + (win_id == 4 || win_id == 5 ? 3u : 0u);
     }
 
-    std::string cache_path(const UpsamplerConfig& cfg, uint32_t win_id, uint32_t fir_voicing_id) const {
+    std::string cache_path(const UpsamplerConfig& cfg, uint32_t win_id, uint32_t fir_voicing_id, const std::array<uint64_t, 2>& design) const {
         std::ostringstream oss;
         oss << cfg.cache_dir << "/hsinc_v" << CACHE_VERSION << "_w" << win_id << "_v" << fir_voicing_id
             << "_r" << cfg.in_rate << "_L" << L << "_N" << N
@@ -90,6 +94,7 @@ public:
             << "_c" << static_cast<int64_t>(std::llround(cfg.cutoff_frac * 1000000.0))
             << "_B" << B;
         if (design_revision(win_id) != CACHE_DESIGN_REV) oss << "_d" << design_revision(win_id);
+        if (win_id == 9) oss << "_s" << std::hex << std::setfill('0') << std::setw(16) << design[0] << std::setw(16) << design[1];
         oss << ".bin";
         return oss.str();
     }
@@ -199,8 +204,8 @@ public:
             win_id = resolve_window_id(cfg, 0);
         }
 
-        // Fast bypass for L == 1 EXCEPT Craven Apodizing (win_id == 5), which actively filters at 1x!
-        if (L <= 1 && win_id != 5) {
+        // Fast bypass for L == 1 EXCEPT Craven Apodizing (win_id == 5), which actively filters at 1x, and styles that ask for it
+        if (L <= 1 && win_id != 5 && !(win_id == 9 && !cfg.style->taps.empty())) {
             if (!special) (void)resolve_window_id(cfg, 0);
             fast_mode = FastMode::Bypass;
             N = 1; M = 1; P = 0;
@@ -267,6 +272,11 @@ public:
                 N = static_cast<size_t>(512) * static_cast<size_t>(L) + 1 + voicing_extra;
                 delay_in_samples = 256 + (apply_fir_voicing_here ? 512 : 0);
                 tail_in_samples = delay_in_samples;
+            } else if (win_id == 9) { // from a file
+                if (cfg.style->ratio != L) throw std::runtime_error("Internal ratio mismatch between filter style and Stage 1 engine");
+                N = cfg.style->taps.size() + voicing_extra;
+                delay_in_samples = static_cast<size_t>(cfg.style->delay) + (apply_fir_voicing_here ? 512 : 0);
+                tail_in_samples = static_cast<size_t>(cfg.style->tail) + (apply_fir_voicing_here ? 512 : 0);
             } else if (win_id == 4) { // Fluency + FIR voicing
                 N = static_cast<size_t>(flu_taps * L) + voicing_extra;
                 delay_in_samples = tail_in_samples = brand_dsp::kFluencyRadius + 512;
@@ -299,7 +309,8 @@ public:
         const size_t expected_file_bytes = sizeof(CacheHeader) + total_doubles * sizeof(double);
 
         // Zero-copy mmap cache hit with strict 128-bit payload + header integrity verification
-        std::string cpath = cache_path(cfg, win_id, fir_voicing_id);
+        const std::array<uint64_t, 2> design = win_id == 9 ? cfg.style->digest() : std::array<uint64_t, 2>{};
+        std::string cpath = cache_path(cfg, win_id, fir_voicing_id, design);
         if (!cfg.cache_dir.empty()) {
             int fd = ::open(cpath.c_str(), O_RDONLY);
             if (fd >= 0) {
@@ -326,7 +337,7 @@ public:
                         if (hdr_match) {
                             ::madvise(mapped, expected_file_bytes, MADV_WILLNEED);
                             uint64_t calc_lo = 0, calc_hi = 0;
-                            digest_ok = compute_cache_digest128(*hdr, payload_ptr, total_doubles, calc_lo, calc_hi)
+                            digest_ok = compute_cache_digest128(*hdr, design, payload_ptr, total_doubles, calc_lo, calc_hi)
                                      && calc_lo == hdr->hash_lo && calc_hi == hdr->hash_hi;
                         }
                         if (hdr_match && digest_ok) {
@@ -405,6 +416,8 @@ public:
                     proto = brand_dsp::build_gaussian_proto(L, 224, 0.9175, 2.8 * PI, false);
                 } else if (win_id == 8) {
                     proto = brand_dsp::build_gaussian_proto(L, 256, 0.9175, 8.8, false);
+                } else if (win_id == 9) {
+                    proto = cfg.style->taps;
                 } else if (win_id == 4) {
                     proto.resize(static_cast<size_t>(flu_taps * L));
                     for (int n = 0; n < flu_taps * L; ++n)
@@ -557,7 +570,7 @@ public:
                     cfg.beta, cfg.cutoff_frac, src_peak_l1, 0ULL, 0ULL
                 };
                 try {
-                    if (compute_cache_digest128(hdr, H_poly_ptr, total_doubles, hdr.hash_lo, hdr.hash_hi)) {
+                    if (compute_cache_digest128(hdr, design, H_poly_ptr, total_doubles, hdr.hash_lo, hdr.hash_hi)) {
                         auto save = [dir = cfg.cache_dir, cpath, hdr, data = H_poly_ptr, total_doubles] {
                             cache_store::write(dir, cpath, "hsinc_v", cache_store::kFilterBytes, [&](const auto& write) {
                                 return write(&hdr, sizeof hdr) && write(data, total_doubles * sizeof(double));

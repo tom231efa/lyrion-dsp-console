@@ -44,75 +44,69 @@ function liveEnsureMount() {
   if (!mount) return null;
   if (mount.dataset.built === '1') return mount;
   mount.dataset.built = '1';
-  const row = (id, label) => `
-    <div class="live-row" id="${id}-row"><dt>${label}</dt><dd class="num" id="${id}">—</dd></div>`;
-  const metric = (id, label) => `
-    <div class="metric"><dt>${label}</dt><dd class="num" id="${id}">—</dd></div>`;
+  const level = (id, label) => `
+          <div class="live-level"><dt>${label}</dt><dd class="num" id="${id}"></dd></div>`;
   mount.innerHTML = `
-    <section class="side-section live-panel" id="live-panel">
-      <div class="section-head">
-        <h2 class="section-title">${tr('Live output')}</h2>
-        <span class="badge" id="live-state">${tr('Idle')}</span>
-        <span class="section-note num" id="live-vol">${tr('Volume {volume}', { volume: '—' })}</span>
+    <section class="panel live-panel" aria-label="${tr('Live output')}">
+      <div class="live-top">
+        <div class="live-player-tabs" id="live-player-tabs"></div>
+        <span class="badge" id="live-state" data-room="${tr('Paused')}"></span>
       </div>
-      <div class="live-player-tabs" id="live-player-tabs"></div>
-      <div class="live-track-title" id="live-track-title">${tr('No track playing')}</div>
-      <div class="live-track-sub" id="live-track-sub"></div>
-      <div class="live-playhead">
-        <div class="live-progress"><div class="live-progress-fill" id="live-progress-fill" style="width:0%"></div></div>
-        <div class="live-time num" id="live-time">—:— / —:—</div>
+      <div class="live-track">
+        <img class="live-cover" id="live-cover" alt="" hidden>
+        <div class="live-names">
+          <div class="live-track-title" id="live-track-title"></div>
+          <div class="live-track-sub" id="live-track-sub"></div>
+        </div>
       </div>
-      <dl class="live-rows">
-        ${row('live-preset', tr('Preset'))}
-        ${row('live-in-spec', tr('Input'))}
-        ${row('live-out-spec', tr('Output'))}
-        ${row('live-fx-spec', tr('Processing'))}
-        ${row('live-gain-spec', tr('Gain'))}
-        ${row('live-loud-spec', tr('Loudness'))}
-      </dl>
-      <dl class="metrics metrics-live">
-        ${metric('live-gain', tr('Total gain'))}
-        ${metric('live-peak', tr('Peak'))}
-        ${metric('live-clips', tr('Clipped samples'))}
-        ${metric('live-limiter', tr('Max. limiting'))}
-        ${metric('live-first', tr('First output'))}
-        ${metric('live-rt', tr('Processing speed'))}
-      </dl>
+      <div class="live-playhead" id="live-playhead" hidden>
+        <div class="live-progress"><div class="live-progress-fill" id="live-progress-fill"></div></div>
+        <span class="num" id="live-time"></span>
+      </div>
+      <div class="live-path num" id="live-path"></div>
+      <div class="live-levels" id="live-levels" hidden>
+        <dl>${level('live-gain', tr('Gain'))}${level('live-peak', tr('Peak'))}${level('live-rt', tr('Speed'))}
+        </dl>
+        <span class="live-notes" id="live-notes"></span>
+      </div>
     </section>
   `;
+  document.getElementById('live-cover').onerror = ev => { ev.target.hidden = true; };
   return mount;
 }
 
-function liveSetText(id, val) {
+/* What has nothing to say takes no room. */
+function liveSetHtml(id, html, hint = '') {
   const el = document.getElementById(id);
-  if (el && el.textContent !== val) el.textContent = val;
+  if (!el) return;
+  if (el.dataset.shown !== html) el.innerHTML = el.dataset.shown = html;
+  if (el.title !== hint) el.title = hint;
+  el.hidden = !html;
 }
 
-/* A detail row disappears when it has nothing to say. */
-function liveSetRow(id, val, badges = '') {
-  const el = document.getElementById(id), html = [esc(val), badges].filter(Boolean).join(' ');
-  if (el && el.dataset.shown !== html) {
-    el.dataset.shown = html;
-    el.innerHTML = html;
-  }
-  const row = document.getElementById(`${id}-row`);
-  if (row) row.classList.toggle('hidden', !html);
-}
+const liveSetText = (id, text, hint) => liveSetHtml(id, esc(text), hint);
 
-function liveSetMetric(id, val, warn = false) {
-  liveSetText(id, val);
+function liveSetLevel(id, val, { warn = false, hint = '' } = {}) {
+  liveSetText(id, val, hint);
   const el = document.getElementById(id);
-  if (el) el.classList.toggle('is-warn', warn);
+  if (!el) return;
+  el.classList.toggle('is-warn', warn);
+  if (el.parentElement) el.parentElement.hidden = !val;
 }
 
 function liveSetState(text, kind = '', full = '') {
   setBadge(document.getElementById('live-state'), text, kind, full);
 }
 
-function liveClearMetrics() {
-  for (const id of ['live-gain', 'live-peak', 'live-clips', 'live-limiter', 'live-first', 'live-rt']) {
-    liveSetMetric(id, '—');
-  }
+/* LMS has a number for the cover of a track and an address for that of a stream. The console is beside LMS, unless it runs by itself. */
+function liveSetCover(pl) {
+  const el = document.getElementById('live-cover'), [root, inLms] = (window.location.pathname || '').split('/plugins/'), cover = pl?.track?.cover || '';
+  const path = /^-?\w+$/.test(cover) ? `music/${cover}/cover.jpg` : /^https?:/.test(cover) ? `imageproxy/${encodeURIComponent(cover)}/image.jpg` : cover.replace(/^\/+/, '');
+  const src = inLms && /^[^?#]+$/.test(path) ? `${root}/${path.replace(/(\.\w+)$/, '_150x150_o$1')}` : ''; // a station cannot send a command this way
+  if (!el || (el.dataset.src || '') === src) return;
+  el.dataset.src = src;
+  el.hidden = !src;
+  if (src) el.src = src;
 }
 
 /* Dot on the preset the monitored player is running, which is not always the one being edited. */
@@ -122,6 +116,9 @@ function markPlayingPreset() {
     row.classList.toggle('is-live', on);
     if (on) row.title = tr('Now playing');
     else row.removeAttribute('title');
+    // The dot and the badges stand beside the button with the name.
+    const states = [...row.querySelectorAll('.badge')].map(b => b.title || b.textContent).concat(on ? tr('Now playing') : []);
+    row.querySelector('.preset-pick')?.setAttribute('aria-description', states.join(', '));
   });
 }
 
@@ -153,58 +150,54 @@ function liveSetSource(source) {
   renderCurveSvg();
 }
 
-function liveClearUi(pillText, titleText, subText = '', kind = '') {
+/* Nothing but a word on why there is nothing to show. */
+function liveClearUi(why, sub = '', isFault = false) {
   if (!liveEnsureMount()) return;
-  liveSetState(pillText, kind);
-  liveSetText('live-vol', tr('Volume {volume}', { volume: '—' }));
-  liveSetText('live-track-title', titleText);
-  liveSetText('live-track-sub', subText);
-  liveSetRow('live-preset', '');
-  liveSetRow('live-in-spec', '—');
-  liveSetRow('live-out-spec', '—');
-  liveSetRow('live-fx-spec', '');
-  liveSetRow('live-gain-spec', '');
-  liveSetRow('live-loud-spec', '');
+  liveSetState('');
+  liveSetText('live-track-title', '');
+  liveSetHtml('live-track-sub', isFault ? `<span class="is-warn">${esc(why)}</span>` : esc([why, sub].filter(Boolean).join(' · ')));
+  liveSetHtml('live-path', '');
+  for (const id of ['live-playhead', 'live-levels']) document.getElementById(id).hidden = true;
+  liveSetCover(null);
   LIVE_PRESET = '';
   liveSetSource(null);
   markPlayingPreset();
-  liveClearMetrics();
-  liveSetText('live-time', '—:— / —:—');
-  const bar = document.getElementById('live-progress-fill');
-  if (bar) bar.style.width = '0%';
 }
 
-function liveInputText(pl, active) {
-  const track = pl.track || {};
-  if (!active || !(track.samplerate > 0 || track.type)) return '—';
+const LIVE_LOSSLESS = new Set(['flc', 'wav', 'aif', 'alc', 'alcx', 'wvp', 'ape', 'pcm', 'dsf', 'dff']);
+
+/* `brief` leaves out what goes without saying. */
+function liveInputText(pl, brief = false) {
+  const track = pl.track || {}, isDsd = track.type === 'dsf' || track.type === 'dff';
   const parts = [];
-  const isDsd = track.type === 'dsf' || track.type === 'dff';
-  if (track.type) parts.push(liveFmtType(track.type));
+  if (track.type && !(brief && LIVE_LOSSLESS.has(track.type))) parts.push(liveFmtType(track.type));
   if (track.samplerate > 0) parts.push(liveFmtRate(track.samplerate));
-  if (isDsd) parts.push('1-bit');
-  else if (track.samplesize > 0) parts.push(`${track.samplesize}-bit`);
-  if (track.channels > 0) parts.push(`${track.channels}ch`);
+  if (isDsd && !brief) parts.push('1-bit');
+  else if (!isDsd && track.samplesize > 0) parts.push(`${track.samplesize}-bit`);
+  if (track.channels > 0 && !(brief && track.channels === 2)) parts.push(`${track.channels}ch`);
   return parts.join(' · ');
 }
 
 const LIVE_SHAPERS = { ns192: tr('11th-order noise shaper'), ns768: tr('15th-order noise shaper'), tpdf: tr('Standard dither') };
 
 /* No bogus 24-bit on MP3 or PCM DSD64 on DSF slice. */
-function liveOutputText(route, tel) {
-  if (route.native_passthrough) {
-    return [route.format && liveFmtType(route.format), liveFmtRate(route.out_rate), tr('Bit-perfect')].filter(Boolean).join(' · ');
+function liveOutputText(route, tel, brief = false) {
+  if (route.native_passthrough) { // the badge says so
+    return brief ? '' : [route.format && liveFmtType(route.format), liveFmtRate(route.out_rate), tr('Bit-perfect')].filter(Boolean).join(' · ');
   }
   if (route.dsd_out_rate > 0) {
+    if (brief) return liveFmtRate(route.dsd_out_rate);
     const isRealPcmMid = route.out_rate > 0 && route.out_rate < 2000000 && route.out_rate !== route.dsd_out_rate;
     const modPart = (route.kind !== 'slice_dsf' && route.dsd_modulator) ? ` · ${String(route.dsd_modulator).toUpperCase()}` : '';
     const output = `${liveFmtRate(route.dsd_out_rate)} ${route.kind === 'slice_dsf' ? tr('DSF slice passthrough') : 'DSF'}${modPart}`;
     return isRealPcmMid ? tr('{output} (PCM {rate})', { output, rate: liveFmtRate(route.out_rate) }) : output;
   }
   if (route.out_rate > 0) {
-    const fmtLow = String(route.format || 'flc').toLowerCase();
-    const parts = [liveFmtType(fmtLow), liveFmtRate(route.out_rate)];
-    if (fmtLow !== 'mp3' && Number(route.out_bits) > 0) parts.push(`${route.out_bits}-bit`);
-    if (fmtLow !== 'mp3' && LIVE_SHAPERS[tel?.shaper]) parts.push(LIVE_SHAPERS[tel.shaper]);
+    const fmtLow = String(route.format || 'flc').toLowerCase(), isMp3 = fmtLow === 'mp3';
+    const parts = [liveFmtRate(route.out_rate)];
+    if (isMp3 || !brief) parts.unshift(liveFmtType(fmtLow));
+    if (!isMp3 && Number(route.out_bits) > 0) parts.push(`${route.out_bits}-bit`);
+    if (!isMp3 && !brief && LIVE_SHAPERS[tel?.shaper]) parts.push(LIVE_SHAPERS[tel.shaper]);
     return parts.join(' · ');
   }
   return tr('Awaiting output confirmation…');
@@ -214,8 +207,8 @@ function liveOutputText(route, tel) {
    it is off. Those without one are named by the pipeline in `unreported_effects`. */
 const LIVE_FX = [
   ['declip_restore'], ['dsd_plus'], ['external'], ['deemphasis'], ['linkwitz_transform', 'linkwitz_active', false],
-  ['rme_loudness', 'rme_loudness_active', false], ['peq', 'peq_bands', 0], ['room_fir', 'room_conv_active', false], ['quartet_eq'],
-  ['field', 'field_active', false], ['r2r_dac', 'r2r_active', false], ['filter', 'actual_taps', 1],
+  ['rme_loudness', 'rme_loudness_active', false], ['peq', 'peq_bands', 0], ['quartet_eq'],
+  ['field', 'field_active', false], ['room_fir', 'room_conv_active', false], ['camilladsp'], ['r2r_dac', 'r2r_active', false], ['filter', 'actual_taps', 1],
   ['mojo2_uhd_dsp'], ['chord_voicing', 'voicing', 'wta-ref'], ['analog_tape', 'tape_active', false], ['turntable_vinyl', 'turntable_active', false], ['shellac_78', 'shellac_active', false],
   ['neve_1073', 'neve_1073_active', false], ['pultec_eqp1a', 'pultec_active', false], ['tube_300b', 'tube_300b_active', false],
   ['pass_h2', 'pass_h2_active', false], ['crossfeed', 'crossfeed', 'off'], ['brir', 'brir_active', false],
@@ -229,7 +222,7 @@ const LIVE_FX_TEXT = {
   field: () => tr('Soundstage effect'),
   r2r_dac: tel => `R-2R ${(R2R_MODELS.find(x => x.id === tel.r2r_model) || {}).short || tel.r2r_model} ${(tel.r2r_mode || '').toUpperCase()}`,
   // Not `actual_taps`, which is the length of the first stage when there are two.
-  filter: tel => (tel.r2r_active ? '' : filterLabel(tel.window, tel.requested_taps)),
+  filter: tel => (tel.r2r_active ? '' : filterLabel(tel.window, tel.requested_taps, tel.window_name)),
   turntable_vinyl: tel => turntableLabel(tel.turntable_model),
   shellac_78: tel => shellacLabel(tel.shellac_model),
   otl_hd820: tel => (tel.otl_hd820_h2_pct_fs > 0 ? fxDisplayName('otl_hd820') : ''), // without it only the HD 820 correction runs there
@@ -241,7 +234,7 @@ const LIVE_FX_TEXT = {
 
 function liveEffectNames(route, tel) {
   const more = route?.unreported_effects || [];
-  const on = ([id, key, off]) => (id === 'declip_restore' ? Boolean(route?.declip_active) : key ? (tel[key] ?? off) !== off : more.includes(id));
+  const on = ([id, key, off]) => (id === 'declip_restore' ? Boolean(route?.declip_active) : id === 'room_fir' && more.includes('camilladsp') ? false : key ? (tel[key] ?? off) !== off : more.includes(id));
   return LIVE_FX.filter(on).map(([id]) => (LIVE_FX_TEXT[id] ? LIVE_FX_TEXT[id](tel) : fxDisplayName(id))).filter(Boolean);
 }
 
@@ -287,8 +280,10 @@ function liveGainText(tel) {
 function liveGainBadges(tel) {
   if (!tel.loudness_match_active || !tel.loudness_track_mode || tel.loudness_track_mode === 'off') return '';
   const badges = [];
-  if (tel.loudness_cache === 'miss') badges.push(tel.loudness_miss_reason === 'declip_unmeasured' ? badge(tr('Unmeasured after repair')) : badge(tr('Not cached'), '', tr('The loudness of this track has not been measured')));
-  else if (tel.loudness_cache === 'unavailable') badges.push(badge(tr('Invalid measurement'), 'warn'));
+  if (tel.loudness_cache === 'miss') {
+    const why = /^album_/.test(tel.loudness_miss_reason) ? tr('The loudness data of this album is incomplete') : tr('The loudness of this track has not been measured');
+    badges.push(tel.loudness_miss_reason === 'declip_unmeasured' ? badge(tr('Unmeasured after repair')) : badge(tr('Not cached'), '', why));
+  } else if (tel.loudness_cache === 'unavailable') badges.push(badge(tr('Invalid measurement'), 'warn'));
   if (tel.loudness_clip_capped) badges.push(badge(tr('Peak-limited'), 'on', tr('Gain reduced to prevent clipping')));
   return badges.join(' ');
 }
@@ -308,20 +303,20 @@ function liveTotalGain(tel) {
   return tel.headroom_db + (tel.shellac_makeup_db ?? 0) + (tel.loudness_match_active ? Number(tel.loudness_total_gain_db ?? 0) : 0);
 }
 
-function livePatchMetrics(tel, route) {
+function livePatchLevels(pl, tel, route, none = '') {
   const num = v => (typeof v === 'number' && Number.isFinite(v) ? v : null);
-  const peak = num(tel.peak_dbfs);
-  const clips = Number(tel.clipped_samples || 0);
-  const first = num(tel.first_output_ms);
-  const limited = num(tel.limiter_peak_reduction_db);
-  /* DSD output is paced by the modulator after the engine, which this figure cannot see. */
-  const rt = route && route.dsd_out_rate > 0 ? 0 : (num(tel.dsp_realtime_factor) || 0);
-  liveSetMetric('live-gain', liveFmtDb(liveTotalGain(tel), 1));
-  liveSetMetric('live-peak', peak !== null ? `${peak.toFixed(1)}\u00a0dBFS` : '—');
-  liveSetMetric('live-clips', String(clips), clips > 0);
-  liveSetMetric('live-limiter', limited === null ? '—' : (limited < 0.05 ? tr('None') : liveFmtDb(-limited, 1)));
-  liveSetMetric('live-first', first > 0 ? `${Math.round(first)} ms` : '—');
-  liveSetMetric('live-rt', rt > 0 ? `${rt.toFixed(rt < 2 ? 2 : 1)}×` : '—', rt > 0 && rt < 1.5);
+  const peak = num(tel.peak_dbfs), gain = liveTotalGain(tel), clips = Number(tel.clipped_samples || 0), limited = num(tel.limiter_peak_reduction_db);
+  // Before DSD output, the modulator follows the engine. The slower of the two sets the pace.
+  const rt = Math.min(num(tel.dsp_realtime_factor) || 0, route && route.dsd_out_rate > 0 ? num(route.dsd_speed) || 0 : Infinity);
+  liveSetLevel('live-gain', gain === null ? none : liveFmtDb(gain, 1), { hint: [liveGainText(tel), liveLufsText(tel)].filter(Boolean).join('\n') });
+  liveSetLevel('live-peak', peak === null ? none : `${peak.toFixed(1)}\u00a0dBFS`);
+  liveSetLevel('live-rt', rt > 0 ? `${rt.toFixed(rt < 2 ? 2 : 1)}×` : none, { warn: rt > 0 && rt < 1.5, hint: tr('Processing speed') });
+  // What is not always so.
+  const notes = [liveGainBadges(tel)];
+  if (clips > 0) notes.push(badge(tr('Clipped {count}', { count: clips }), 'warn', tr('Clipped samples')));
+  if (limited >= 0.05) notes.push(badge(tr('Limited {level}', { level: liveFmtDb(-limited, 1) }), 'on', tr('Max. limiting')));
+  if (num(pl.volume) !== null && pl.volume < 100) notes.push(badge(pl.volume < 0 ? tr('Muted') : tr('Volume {volume}', { volume: `${pl.volume}%` })));
+  liveSetHtml('live-notes', notes.filter(Boolean).join(' '));
 }
 
 function liveUpdatePlayhead() {
@@ -335,12 +330,10 @@ function liveUpdatePlayhead() {
     const dt = Math.max(0, (performance.now() - LIVE_SNAPSHOT_AT) / 1000);
     cur = dur > 0 ? Math.min(dur, cur + dt) : (cur + dt);
   }
-  liveSetText('live-time', cur !== null ? `${liveFmtTime(cur)} / ${dur > 0 ? liveFmtTime(dur) : '—:—'}` : '—:— / —:—');
+  document.getElementById('live-playhead').hidden = cur === null || !['play', 'pause'].includes(pl.mode);
+  if (cur !== null) liveSetText('live-time', (dur > 0 ? [cur, dur] : [cur]).map(liveFmtTime).join(' / '));
   const bar = document.getElementById('live-progress-fill');
-  if (bar) {
-    const pct = (cur !== null && dur > 0) ? Math.max(0, Math.min(100, (cur / dur) * 100)) : 0;
-    bar.style.width = `${pct.toFixed(1)}%`;
-  }
+  if (bar) bar.style.width = `${cur !== null && dur > 0 ? Math.max(0, Math.min(100, (cur / dur) * 100)).toFixed(1) : 0}%`;
 }
 
 function patchLiveDom(data) {
@@ -368,22 +361,19 @@ function patchLiveDom(data) {
       tabsEl.innerHTML = players.map(p => {
         const act = pl && p.id === pl.id;
         const dotCls = p.mode === 'play' ? 'is-ok' : (p.mode === 'pause' ? 'is-paused' : '');
-        return `<button type="button" class="live-ptab ${act ? 'active' : ''}" aria-pressed="${Boolean(act)}" data-action="live-select-player" data-mac="${esc(p.id)}"><span class="dot ${dotCls}" aria-hidden="true"></span>${esc(p.name)}</button>`;
+        return `<button type="button" class="live-ptab ${act ? 'active' : ''}" aria-pressed="${Boolean(act)}" data-action="live-select-player" data-mac="${esc(p.id)}"><span class="dot ${dotCls}" aria-hidden="true"></span><span>${esc(p.name)}</span></button>`;
       }).join('');
       restoreFocusWithin(tabsEl, focusKey);
     }
   }
 
   if (!pl && data && data.partial && !players.length) {
-    liveClearUi(tr('Disconnected'), tr('Cannot connect to the music server; retrying'), '', 'warn');
+    liveClearUi(tr('Cannot connect to the music server; retrying'), '', true);
     return;
   }
   if (!pl) {
-    liveClearUi(
-      picked.missingSelected ? tr('Not online') : tr('No players'),
-      picked.missingSelected ? tr('Selected player is not online') : tr('No players online'),
-      picked.missingSelected ? (LIVE_SELECTED_MAC || (params.get('mac') || '').trim().toLowerCase()) : ''
-    );
+    if (picked.missingSelected) liveClearUi(tr('Selected player is not online'), LIVE_SELECTED_MAC || (params.get('mac') || '').trim().toLowerCase());
+    else liveClearUi(tr('No players online'));
     return;
   }
 
@@ -397,23 +387,24 @@ function patchLiveDom(data) {
   // MP3 files, radio and streams go to the player without the pipeline.
   const unprocessed = active && pl.freshness_reason === 'no_live_route';
 
+  // Playing is the usual state, which the dot and the progress show.
   if (!pl.connected) liveSetState(tr('Offline'));
+  else if (pl.mode === 'unknown') liveSetState(tr('Live output unavailable'));
   else if (!active) liveSetState(tr('Idle'));
-  else if (unprocessed) liveSetState(tr('Unprocessed'), '', tr('This track does not pass through the DSP, so no preset applies to it.'));
+  else if (unprocessed) liveSetState(tr('Unprocessed'), '', tr('This track does not pass through the DSP, so no preset applies to it'));
   else if (pl.freshness_reason === 'switching') liveSetState(tr('Switching…'));
   else if (isPaused) liveSetState(tr('Paused'));
-  else liveSetState(route && route.native_passthrough ? tr('Bit-perfect') : tel ? tr('Live DSP') : tr('Playing'), 'ok');
+  else liveSetState(route && route.native_passthrough ? tr('Bit-perfect') : '', 'ok');
 
-  liveSetText('live-vol', tr('Volume {volume}', { volume: (typeof pl.volume === 'number' && Number.isFinite(pl.volume)) ? `${pl.volume}%` : '—' }));
-
-  liveSetText('live-track-title', active && track.title ? track.title
-    : (pl.connected ? tr('{player} is idle', { player: pl.name }) : tr('{player} is offline', { player: pl.name })));
-  liveSetText('live-track-sub', active ? [track.artist, track.album].filter(Boolean).join(' · ') : '');
-
-  liveSetRow('live-preset', unprocessed ? '' : pl.preset_name || '', syncBadge(syncLeader(pl, players)));
-  liveSetRow('live-in-spec', liveInputText(pl, active));
-  const idleOut = !active && pl.effective_max_rate ? tr('Max. {rate}', { rate: liveFmtRate(pl.effective_max_rate) }) : '—';
-  liveSetRow('live-out-spec', route && active ? liveOutputText(route, tel) : idleOut);
+  const title = active ? track.title || '—' : '', sub = active ? [track.artist, track.album].filter(Boolean).join(' · ') : '';
+  liveSetText('live-track-title', title, title);
+  liveSetText('live-track-sub', sub, sub);
+  liveSetCover(active ? pl : null);
+  // What goes in and comes out, and by which preset. The hint has the rest.
+  const ends = brief => (active ? [liveInputText(pl, brief), route ? liveOutputText(route, tel, brief) : ''].filter(Boolean) : []);
+  const path = [ends(true).map(esc).join('<span class="arrow">→</span>')].filter(Boolean).map(text => `<span>${text}</span>`);
+  if (active && !unprocessed && pl.preset_name) path.push(`<span class="live-preset">${esc(pl.preset_name)}${syncBadge(syncLeader(pl, players))}</span>`);
+  liveSetHtml('live-path', path.join(''), [ends(false).join(' → '), tel && active ? liveProcessingText(route, tel) : ''].filter(Boolean).join('\n'));
   LIVE_PRESET = active && !unprocessed ? pl.preset_id || '' : '';
   markPlayingPreset();
   const rate = route ? route.dec_rate || (route.native_passthrough ? route.out_rate : 0) : 0;
@@ -430,17 +421,11 @@ function patchLiveDom(data) {
              unprocessed || (route && route.preset_id !== PLAYING_SOURCE.preset))) {
     liveSetSource(null);
   }
-  if (tel) {
-    liveSetRow('live-fx-spec', liveProcessingText(route, tel));
-    liveSetRow('live-gain-spec', liveGainText(tel), liveGainBadges(tel));
-    liveSetRow('live-loud-spec', liveLufsText(tel));
-    livePatchMetrics(tel, route);
-  } else {
-    liveSetRow('live-fx-spec', '');
-    liveSetRow('live-gain-spec', '');
-    liveSetRow('live-loud-spec', '');
-    liveClearMetrics();
-  }
+  // A dash stands for a figure of the engine that is still to come, so that nothing moves when it does. Without the engine, only the volume can be told.
+  const processed = active && !unprocessed && (!route || ['hyper', 'starting'].includes(route.kind));
+  const levels = processed || (active && typeof pl.volume === 'number' && pl.volume < 100);
+  document.getElementById('live-levels').hidden = !levels;
+  if (levels) livePatchLevels(pl, tel || {}, route, processed ? '—' : '');
 
   liveUpdatePlayhead();
 }
@@ -468,7 +453,7 @@ async function pollLiveOnce() {
     if (seq !== LIVE_REQ_SEQ || (ctrl && ctrl.signal.aborted)) return;
     if (!r.ok) {
       LIVE_SNAPSHOT = null;
-      liveClearUi(tr('Connection error'), tr('Live output unavailable (HTTP {status})', { status: r.status }), '', 'warn');
+      liveClearUi(tr('Live output unavailable (HTTP {status})', { status: r.status }), '', true);
       return;
     }
     const data = await r.json();
@@ -480,7 +465,7 @@ async function pollLiveOnce() {
     if (ctrl && ctrl._superseded) return;
     if (seq !== LIVE_REQ_SEQ) return;
     LIVE_SNAPSHOT = null;
-    liveClearUi(tr('Unavailable'), (ctrl && ctrl._timedOut) ? tr('Live output request timed out') : tr('Live output unavailable'), '', 'warn');
+    liveClearUi((ctrl && ctrl._timedOut) ? tr('Live output request timed out') : tr('Live output unavailable'), '', true);
   } finally {
     if (timer) clearTimeout(timer);
     if (LIVE_ABORT === ctrl) LIVE_ABORT = null;
@@ -490,7 +475,7 @@ async function pollLiveOnce() {
 function selectLivePlayer(mac) {
   LIVE_SELECTED_MAC = (mac || '').trim().toLowerCase();
   if (LIVE_SNAPSHOT) patchLiveDom(LIVE_SNAPSHOT);
-  else liveClearUi(tr('Switching…'), tr('Loading selected player status…'));
+  else liveClearUi(tr('Switching…'));
   pollLiveOnce();
 }
 

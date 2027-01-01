@@ -22,8 +22,8 @@ function showSaveState() {
   const said = document.getElementById('dirty-text'), el = document.getElementById('save-note');
   if (said.textContent !== text) said.textContent = text;
   const note = RECOVERY_MODE ? null
-    : DIRTY && ELSEWHERE ? [tr('Changed elsewhere'), 'warn', tr('The settings were changed elsewhere. Click “Reset” to load them; your unsaved changes will be discarded.')]
-      : pending ? [tr('Not applied'), 'on', tr('The music server did not confirm the settings. Save again; if that fails, restart the music server.')] : null;
+    : DIRTY && ELSEWHERE ? [tr('Changed elsewhere'), 'warn', tr('The settings were changed elsewhere. Click “Reset” to load them; your unsaved changes will be discarded')]
+      : pending ? [tr('Not applied'), 'on', tr('The music server did not confirm the settings. Save again; if that fails, restart the music server')] : null;
   if (note) setBadge(el, ...note);
   el.classList.toggle('hidden', !note);
   document.body.classList.toggle('is-dirty', !RECOVERY_MODE && (DIRTY || pending)); // fills the save button
@@ -72,7 +72,7 @@ function restoreDraft(draft) {
   if (!draft?.config?.presets) return;
   const own = ownSave(draft.sent, STATE);
   if (own && own.rev === draft.rev) return;
-  if (!own && draft.digest !== STATE.config_digest) return toast(tr('The settings have changed in the meantime. Your unsaved changes could not be restored.'), true);
+  if (!own && draft.digest !== STATE.config_digest) return toast(tr('The settings have changed in the meantime. Your unsaved changes could not be restored'), true);
   STATE.config = draft.config;
   ACTIVE_PRESET = draft.preset;
   PRESET_HEADROOM_MODE.clear();
@@ -80,17 +80,17 @@ function restoreDraft(draft) {
   setDirty(true);
 }
 
-/* A field takes a number over when it is left. The dialog can close before that. */
+/* A number or a name is taken over when its field is left. The dialog can close before that. */
 let TYPED = null;
-document.addEventListener('input', ev => { if (ev.target.type === 'number' && ev.target.dataset.change) TYPED = ev.target; });
+document.addEventListener('input', ev => { if (ev.target.dataset.change && (ev.target.type === 'number' || ev.target.dataset.change === 'preset-name')) TYPED = ev.target; });
 for (const done of ['change', 'focusout']) document.addEventListener(done, () => { TYPED = null; });
 
 window.addEventListener('pagehide', () => {
-  if (TYPED?.isConnected && TYPED.value.trim() && Number.isFinite(Number(TYPED.value))) TYPED.dispatchEvent(new Event('change', { bubbles: true }));
+  if (TYPED?.isConnected && TYPED.value.trim() && (TYPED.type !== 'number' || Number.isFinite(Number(TYPED.value)))) TYPED.dispatchEvent(new Event('change', { bubbles: true }));
   if (DRAFT_TIMER !== null) storeDraft();
 });
 // The copy is gone when the tab is closed.
-window.addEventListener('beforeunload', (ev) => { if (hasEdits()) ev.preventDefault(); });
+window.addEventListener('beforeunload', (ev) => { if (hasEdits() || (TYPED?.isConnected && TYPED.value !== TYPED.defaultValue)) ev.preventDefault(); });
 
 /* Notices from an answer of the live monitor that the settings were saved by another page or program. One answer can be older
    than a save of this page, so it takes two. Without edits the page loads the new settings by itself. */

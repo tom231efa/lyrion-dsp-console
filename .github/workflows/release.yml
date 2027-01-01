@@ -20,6 +20,12 @@ jobs:
       - name: The tag names the version of the plug-in
         run: grep -qF "<version>${GITHUB_REF_NAME#v}</version>" lms-plugin/HiFiDSPCaps/install.xml
 
+      - name: Libraries from the workflow "Libraries", if they are ready
+        uses: actions/cache/restore@v6
+        with:
+          path: packaging/cache
+          key: libraries-${{ hashFiles('packaging/build.sh', 'packaging/sources.tsv', 'packaging/python-requirements.txt', 'packaging/steps/*', 'packaging/notices/**') }}
+
       - name: Build
         run: packaging/build.sh "$(nproc)"
 

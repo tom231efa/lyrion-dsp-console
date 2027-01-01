@@ -5,7 +5,6 @@ import os
 import sys
 
 from . import constants
-from .config_routing import build_camilla_stdin_yml
 from .constants import SignalController
 from .dsd_slices import _has_nonzero_slice
 from .effect_resolver import ResolvedEffects
@@ -16,7 +15,7 @@ from .route_plan import RoutePlan
 _SCRIPTS_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if _SCRIPTS_ROOT not in sys.path:
     sys.path.insert(0, _SCRIPTS_ROOT)
-from hifi_lufs.measure import decode_method_tag
+from hifi_lufs.method import decode_method_tag
 
 
 def read_part(path: str, rate: int, start_sec: str, end_sec: str) -> tuple[list[str], list[str]]:
@@ -121,7 +120,6 @@ def build_decode_and_pre_stages(
     start_sec: str,
     end_sec: str,
     sigctl: SignalController,
-    temp_files: list[str],
     prev_path: str = "",
     next_path: str = "",
     plain_channels: int = 0,
@@ -166,11 +164,7 @@ def build_decode_and_pre_stages(
 
     for kind, payload in fx.pre_stages_spec:
         sigctl.check()
-        if kind == "camilladsp":
-            tmp_yml = build_camilla_stdin_yml(str(payload), dec_rate, temp_files)
-            if tmp_yml:
-                stages.append([constants.CAMILLADSP, "-l", "off", tmp_yml])
-        elif kind == "sox":
+        if kind == "sox":
             sox_bin = constants.SOX_DSD if os.path.exists(constants.SOX_DSD) else "sox"
             stages.append([
                 sox_bin, "-q",

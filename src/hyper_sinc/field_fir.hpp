@@ -241,6 +241,7 @@ public:
         delay = p.needs_lookahead() ? n / 2 : 0;
         CVec spec[2] = {CVec(bins), CVec(bins)};
         double peak = 0.0;
+        #pragma omp parallel for schedule(static) reduction(max:peak) // tens of thousands of bins, 2 us each
         for (size_t k = 0; k < bins; ++k) {
             auto [m, s] = response(params, fs, static_cast<double>(k) * fs / static_cast<double>(n));
             // Headroom for the loudest hard-panned tone. With crosstalk cancellation, full-scale tones equal in both

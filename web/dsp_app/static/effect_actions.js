@@ -158,6 +158,8 @@ function formatFxValue(val, fmt, st = {}) {
   }
 }
 
+const rmeRangeText = ref => tr('Full boost below {full} dB; off above {none} dB', { full: ref.toFixed(0), none: (ref + 20).toFixed(0) });
+
 function onFxFloatSlide(fx, key, val, fmt) {
   if (!isEditableState() || !Number.isFinite(val)) return;
   const preset = STATE.config.presets[ACTIVE_PRESET];
@@ -192,8 +194,8 @@ function onFxFloatSlide(fx, key, val, fmt) {
     btn.classList.toggle('active', Number(btn.dataset.val) === val);
   });
   if (fx === 'rme_loudness' && key === 'ref_db') {
-    const note = document.getElementById('rme-ref-note');
-    if (note) note.textContent = tr('Full boost below {full} dB; off above {none} dB.', { full: val.toFixed(0), none: (val + 20).toFixed(0) });
+    const label = document.getElementById(`fl-${fx}-${key}`);
+    if (label) label.title = rmeRangeText(val);
   }
   if (fx === 'turntable_vinyl' && key === 'groove') {
     const angle = document.getElementById(`fv-${fx}-tracking`);

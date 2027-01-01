@@ -1,15 +1,19 @@
 """Subprocess pipeline runner and streaming DSF header patcher."""
 
 from collections.abc import Callable
+import contextlib
 import json
+import math
 import os
 import select
 import signal
 import struct
 import subprocess
 import sys
+import threading
 import time
 
+from . import constants
 from .constants import SignalController, _unblock_child_signals, defer_signals
 from .dsd_splice import SPLICE_BYTES, keep_start_of_next, splice_start
 
@@ -56,6 +60,36 @@ def normalize_rc(rc: int) -> int:
     if rc == 0:
         return 0
     return rc if rc > 0 else (128 + abs(rc))
+
+
+def _work_of(pid: int) -> tuple[float, int]:
+    """For how many seconds the busiest thread of a process has worked or waited for a processor, and how many bytes the process
+    has put out. Raises OSError or ValueError once it has ended, and where the system does not tell."""
+    longest = 0
+    for tid in os.listdir(f"/proc/{pid}/task"):
+        with open(f"/proc/{pid}/task/{tid}/schedstat", "rb") as f:
+            running, waiting, _slices = map(int, f.read().split())
+        longest = max(longest, running + waiting)
+    with open(f"/proc/{pid}/io", "rb") as f:
+        _, _, _, made, *_ = f.read().split()
+    return longest / 1e9, int(made)
+
+
+def _watch_modulator(pid: int, dsd_rate: int, tell: Callable[[float], None]) -> None:
+    """Tells how many seconds of DSD sox-dsd makes in a second of work, again after each second of it, until it ends. Waiting for
+    the engine or the player is no work. Its two threads make a channel each, so that the busiest one counts; what they wait for
+    each other is not in it: 3 to 5 percent, up to 40 where they have to share a processor."""
+    worked = made = audio = work = 0.0  # the last two fade out over about 20 s of audio, as in the engine
+    with contextlib.suppress(OSError, ValueError):
+        while True:
+            time.sleep(0.5)
+            now_worked, now_made = _work_of(pid)
+            if now_worked - worked >= 1.0:
+                new = (now_made - made) / (dsd_rate / 4)
+                keep = math.exp(-new / 20)
+                audio, work = audio * keep + new, work * keep + now_worked - worked
+                worked, made = now_worked, now_made
+                tell(audio / work)
 
 
 def _wait_for_file(writer: subprocess.Popen, sigctl: SignalController, out: int = 1) -> bool:
@@ -492,18 +526,21 @@ def run_stages(
     expected_stream_id: str = "",
     engine_out_rate: int = 0,
     stage_fds: dict[int, tuple[int, ...]] | None = None,
+    last_env: dict[str, str] | None = None,
     dsf_edge_bits: tuple[int, int] = (0, 0),
     dsf_before: bytes = b"",
     dsf_hiss: bool = False,
     dsf_keep: str = "",
+    tell_dsd_speed: Callable[[float], None] | None = None,
 ) -> int:
     """Launch chained stages with signal-safe registration, unblocked children, and error propagation.
 
     `patch_dsf_bits` may take its time to find out: the stages are running already.
-    `stage_fds` are pipe ends that single stages inherit. `dsf_edge_bits` is what the engine puts out of the tracks before
-    and after; sox-dsd drops the first part itself, the second one is cut off here. Its beginning is kept in the file
-    `dsf_keep` for the next conversion, and `dsf_before` is what the previous one has kept that way;
-    `dsf_hiss` tells that both add random noise of their own.
+    `stage_fds` are pipe ends that single stages inherit; `last_env` is added to the environment of the last one.
+    `dsf_edge_bits` is what the engine puts out of the tracks before and after; sox-dsd drops the first part itself, the
+    second one is cut off here. Its beginning is kept in the file `dsf_keep` for the next conversion, and `dsf_before` is
+    what the previous one has kept that way; `dsf_hiss` tells that both add random noise of their own.
+    `tell_dsd_speed` hears how fast sox-dsd works, in a thread of its own, so that it holds up neither the music nor a stop.
     """
     prev_out = None
     preexec = _unblock_child_signals if os.name == "posix" else None
@@ -526,6 +563,7 @@ def run_stages(
                     stdout=out_dst,
                     preexec_fn=preexec,
                     pass_fds=(stage_fds or {}).get(idx, ()),
+                    env=os.environ | last_env if is_last and last_env else None,
                 )
                 procs.append(p)
                 if prev_out is not None:
@@ -543,6 +581,11 @@ def run_stages(
         for fds in (stage_fds or {}).values():
             for fd in fds:
                 os.close(fd)
+
+    if tell_dsd_speed and expected_dsd_rate:
+        watch = threading.Thread(target=_watch_modulator, args=(procs[-1].pid, expected_dsd_rate, tell_dsd_speed), daemon=True)
+        with contextlib.suppress(RuntimeError), defer_signals():  # which the thread never gets: they are for this one
+            watch.start()
 
     dsf_ok = True
     deferred_tail: list[bytes] = []
@@ -567,7 +610,7 @@ def run_stages(
         except BrokenPipeError:
             stdout_broken[0] = True
         except ValueError as exc:
-            sys.stderr.write(f"hifi-pipeline: {exc}\n")
+            constants.tell(str(exc))
             terminate_and_reap(procs)
             return 1
         finally:

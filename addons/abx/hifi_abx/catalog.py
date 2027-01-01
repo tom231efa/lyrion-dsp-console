@@ -14,8 +14,8 @@ LOSSLESS = {"flc", "wav", "aif", "alc", "alcx", "wvp", "dsf", "dff"}
 DSD = {"dsf", "dff"}
 MAX_JSON_BYTES = 8 * 1024 * 1024
 WAV_MIN_RATE = 705600
-NOT_CONNECTED = Text("The player is not connected.")
-TOO_SHORT = Text("The current track is too short.")
+NOT_CONNECTED = Text("The player is not connected")
+TOO_SHORT = Text("The current track is too short")
 
 
 class NotReady(Exception):
@@ -70,7 +70,7 @@ def bound_preset(profiles: dict, player: str) -> str:
 def local_file(url: str, folders: list[str]) -> tuple[Path, float, float]:
     """Resolve an LMS file URL to (path, cue start, cue end); cue end is 0 for a whole file."""
     if not url.startswith("file:///"):
-        raise NotReady("The current track is not a local file.")
+        raise NotReady("The current track is not a local file")
     raw, _, span = url[len("file://"):].partition("#")
     path = Path(unquote_to_bytes(raw).decode("utf-8", "surrogateescape"))
     try:
@@ -78,9 +78,9 @@ def local_file(url: str, folders: list[str]) -> tuple[Path, float, float]:
         with open(real, "rb"):
             pass
     except OSError as exc:
-        raise NotReady("The file of the current track cannot be read.") from exc
+        raise NotReady("The file of the current track cannot be read") from exc
     if not any(Path(folder).resolve() in real.parents for folder in folders):
-        raise NotReady("The current track is not in the music library folder.")
+        raise NotReady("The current track is not in the music library folder")
     start, _, end = span.partition("-")
     return real, as_float(start), as_float(end)
 
@@ -103,20 +103,20 @@ def _inspect(lms: Lms, item: dict, caps: dict, limit: int, row: dict) -> dict:
     cap = caps.get(pid.lower())
     max_rate = as_int(cap.get("max_rate")) if isinstance(cap, dict) else 0
     if max_rate < 44100:
-        raise NotReady("The formats supported by the player are not known yet.")
+        raise NotReady("The formats supported by the player are not known yet")
     if "ogf" not in (cap.get("formats") or ()):
-        raise NotReady("The player does not support the format used for the test.")
+        raise NotReady("The player does not support the format used for the test")
     st = lms.status(pid)
     track = st["track"]
     if not as_int(st.get("power"), 1):
-        raise NotReady("The player is switched off.")
+        raise NotReady("The player is switched off")
     if is_synced(st):
-        raise NotReady("The player is in a sync group. Please remove it from the group first.")
+        raise NotReady("The player is in a sync group. Please remove it from the group first")
     if not track.get("url"):
-        raise NotReady("The play queue is empty.")
+        raise NotReady("The play queue is empty")
     # A test needs two slots for a moment; past the limit LMS would drop tracks from the user's queue.
     if limit and as_int(st.get("playlist_tracks")) + 2 > limit:
-        raise NotReady("The play queue is full. Please remove some tracks first.")
+        raise NotReady("The play queue needs two free places. Please remove some tracks first")
     duration = as_float(track.get("duration") or st.get("duration"))
     row["track"] = {
         "title": str(track.get("title") or ""),
@@ -127,7 +127,7 @@ def _inspect(lms: Lms, item: dict, caps: dict, limit: int, row: dict) -> dict:
     kind = str(track.get("type") or "").lower()
     path, cue_start, cue_end = local_file(str(track["url"]), lms.music_folders())
     if kind not in LOSSLESS:
-        raise NotReady("The format of the current track is not supported.")
+        raise NotReady("The format of the current track is not supported")
     if cue_end > cue_start:
         duration = min(duration, cue_end - cue_start) if duration else cue_end - cue_start
     if duration < min(config.CLIP_SECONDS) + 1:

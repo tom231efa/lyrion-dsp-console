@@ -95,7 +95,7 @@ async def convert_sofa_bytes_to_brir_wav(
 ) -> tuple[str, bytes, dict]:
     """Run isolated sofa_worker subprocess and return (derived_wav_name, wav_bytes, sofa_meta)."""
     if not is_safe_sofa_name(sofa_name):
-        raise ValueError(tr("The filename is not valid. Use letters, digits, dots, underscores and hyphens, starting with a letter or digit and ending in .sofa."))
+        raise ValueError(tr("The filename is not valid. Use letters, digits, dots, underscores and hyphens, starting with a letter or digit and ending in .sofa"))
     if len(sofa_bytes) <= 0 or len(sofa_bytes) > _MAX_SOFA_BYTES:
         raise ValueError(tr("Invalid SOFA file size (maximum 64 MiB)"))
     if not math.isfinite(angle_deg) or not (15.0 <= angle_deg <= 45.0):

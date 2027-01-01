@@ -19,7 +19,7 @@
   <p id="notice" role="status" hidden></p>
 
   <form id="setup" hidden>
-    <p class="lead">{{Choose two presets to compare blind on one clip of the current track.}}</p>
+    <p class="lead">{{Choose two presets to compare blind on one clip of the current track}}</p>
     <div class="field">
       <label for="player">{{Player}}</label>
       <select id="player" aria-describedby="track"></select>
@@ -29,7 +29,7 @@
       <div class="field"><label for="a">{{Preset A}}</label><select id="a"></select></div>
       <div class="field"><label for="b">{{Preset B}}</label><select id="b"></select></div>
     </div>
-    <p class="hint stop" id="same" hidden>{{Please choose two different presets.}}</p>
+    <p class="hint stop" id="same" hidden>{{Please choose two different presets}}</p>
     <div class="field" id="start-field">
       <label for="start">{{Clip start}} <output id="start-out" for="start"></output></label>
       <input type="range" id="start" min="0" step="1">
@@ -42,7 +42,7 @@
   <section id="preparing" hidden>
     <h2 id="step" tabindex="-1" aria-live="polite"></h2>
     <div class="count"><progress id="step-bar" max="3" aria-label="{{Progress}}"></progress><span class="badge" id="step-count"></span></div>
-    <p class="lead">{{Current playback is not affected.}}</p>
+    <p class="lead">{{Current playback is not affected}}</p>
     <button type="button" class="quiet" data-post="finish">{{Cancel}}</button>
   </section>
 
@@ -61,7 +61,7 @@
       <button type="button" class="main" data-answer="a">{{X is A}}</button>
       <button type="button" class="main" data-answer="b">{{X is B}}</button>
     </div>
-    <p class="hint" id="rates" hidden>{{The output sample rates differ, so the result is for reference only.}}</p>
+    <p class="hint" id="rates" hidden>{{The output sample rates differ, so the result is for reference only}}</p>
     <button type="button" class="quiet" data-post="finish">{{End test}}</button>
   </section>
 

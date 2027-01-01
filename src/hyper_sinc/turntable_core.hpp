@@ -34,11 +34,11 @@ inline void run_sections(SectionD* f, double* y, size_t n) noexcept {
     }
     std::copy_n(g.begin(), K, f);
 }
-inline void run_sections(std::vector<SectionD>& f, double* y, size_t n) noexcept {
-    size_t k = 0;
-    for (; k + 4 <= f.size(); k += 4) run_sections<4>(f.data() + k, y, n);
-    if (f.size() - k >= 2) { run_sections<2>(f.data() + k, y, n); k += 2; }
-    if (k < f.size()) run_sections<1>(f.data() + k, y, n);
+// All in one loop, or eight at a time if there are more.
+template<size_t K = 8>
+inline void run_sections(std::span<SectionD> f, double* y, size_t n) noexcept {
+    for (; f.size() >= K; f = f.subspan(K)) run_sections<K>(f.data(), y, n);
+    if constexpr (K > 1) run_sections<K - 1>(f, y, n);
 }
 
 // ============================================================
@@ -575,7 +575,8 @@ private:
             for (int j = 0; j < count; ++j) {
                 const int p = base + j;
                 const double v = mirror * (8.0 * (s[p + 1] - s[p - 1]) - (s[p + 2] - s[p - 2])) / 12.0;
-                const double w = slope * v, bow = 1.0 / std::sqrt(1.0 + w * w);
+                // The sum is positive anyway. `abs` tells the compiler so, which would not vectorise the loop otherwise.
+                const double w = slope * v, bow = 1.0 / std::sqrt(std::abs(1.0 + w * w));
                 speed[j] = v;
                 time[j] = static_cast<double>(p) - lead * v * bow;
                 level[j] = mirror * s[p] + rise * (bow - 1.0);

@@ -55,7 +55,7 @@ class PageStateTest(unittest.TestCase):
             seen.push(Boolean(draft())); await refreshState(false); seen.push(draft(), own(STATE), DIRTY);
             return seen;
         }"""
-        edited, plain, lost = [True, -4.5, 2], [False, 0, 1], "设置在此期间已更改，未保存的更改无法恢复。"
+        edited, plain, lost = [True, -4.5, 2], [False, 0, 1], "设置在此期间已更改，未保存的更改无法恢复"
         gone = [None, plain, False]
         for change, wanted in (
                 ("server => {}", [edited, "p", "auto", True, [], True, *gone]),
@@ -88,7 +88,7 @@ class PageStateTest(unittest.TestCase):
             seen.push([draft().digest, draft().config.device_max_rates, bar()]);
             return seen;
         }""", CONFIG, {})
-        self.assertEqual(got, ["one", None, "已同步", ["three", {A: 96000}, "有未保存更改"]])
+        self.assertEqual(got, ["one", None, "已同步", ["three", {A: 96000}, "有未保存的更改"]])
 
     def test_page_closed_while_it_saved(self):
         """Only the number of the save tells whether the settings on the server are the page's own. What they hold does not: the server
@@ -109,7 +109,7 @@ class PageStateTest(unittest.TestCase):
         config = json.loads(json.dumps(CONFIG))
         config["presets"]["p"]["effects"]["otl_hd820"] = {"enabled": True, "r_out": 43, "load": "custom", "load_ohms": 32, "peak_ohms": 60, "peak_hz": 80}
         done = "(server, otl, id) => { for (const key of ['load', 'load_ohms', 'peak_ohms', 'peak_hz']) delete otl[key]; Object.assign(server.state, {config_digest: 'two', last_save: {id, digest: 'two'}}); "
-        lost = "设置在此期间已更改，未保存的更改无法恢复。"
+        lost = "设置在此期间已更改，未保存的更改无法恢复"
         for later, pause in ((False, 0), (True, 0), (False, 330)):  # the draft may have been written before the save began
             kept, rate = page(close, config, {}, later, pause), {A: 96000} if later else {}
             for change, wanted in (
@@ -142,15 +142,15 @@ class PageStateTest(unittest.TestCase):
             return [...seen, server.state.config.default_preset, server.state.config.device_max_rates, bar(), kept, server.state];
         }"""
         reopen = "async (config, stored, state) => {" + OPEN + "server.state = state; load('app_controller.js'); await wait(10); return [STATE.config.default_preset, STATE.config.device_max_rates, DIRTY, said.map(x => x[0])]; }"
-        rate, lost = {A: 96000}, "设置在此期间已更改，未保存的更改无法恢复。"
+        rate, lost = {A: 96000}, "设置在此期间已更改，未保存的更改无法恢复"
         for other, again, server, reopened in (
                 (False, True, ["q", rate, "已同步"], ["q", rate, False, []]),
-                (False, False, ["q", {}, "有未保存更改"], ["q", rate, True, []]),
-                (True, True, ["p", {}, "有未保存更改"], ["p", {}, False, [lost]]),
-                (True, False, ["p", {}, "有未保存更改"], ["p", {}, False, [lost]])):
+                (False, False, ["q", {}, "有未保存的更改"], ["q", rate, True, []]),
+                (True, True, ["p", {}, "有未保存的更改"], ["p", {}, False, [lost]]),
+                (True, False, ["p", {}, "有未保存的更改"], ["p", {}, False, [lost]])):
             with self.subTest(other=other, again=again):
                 first, *got, kept, state = page(lose, CONFIG, {}, other, again)
-                self.assertEqual((first, got[:2], got[2][:6]), ("有未保存更改", server[:2], server[2][:6]))
+                self.assertEqual((first, got[:2], got[2][:6]), ("有未保存的更改", server[:2], server[2][:6]))
                 self.assertEqual(page(reopen, CONFIG, kept, state), reopened)
         # The second save is refused before the page finds out about the first, and the page is closed.
         kept = page("async (config, stored) => {" + OPEN + """
@@ -198,6 +198,42 @@ class PageStateTest(unittest.TestCase):
         }""", CONFIG, {})
         self.assertEqual(got, [[None, False], [None, False], [5, True]])
 
+    def test_a_preset_is_renamed_in_the_list(self):
+        config = json.loads(json.dumps(CONFIG))
+        config["presets"]["q"]["name"] = "Bit-perfect"
+        got = page("async (config, stored) => {" + OPEN + """
+            const tell = (name, target, more) => { for (const f of [...(heard[name] ?? []), ...(on[name] ?? [])]) f({target, preventDefault() {}, ...more}); };
+            load('app_controller.js'); await wait(10); ACTIVE_PRESET = 'p'; STATE.shipped_names = {'Bit-perfect': '原码直通'}; document.querySelector = () => null;
+            const field = value => ({type: 'text', value, defaultValue: '原码直通', left: 0, isConnected: true, dataset: {change: 'preset-name', id: 'q'}, matches: s => s === '.preset-field',
+                closest(s) { return s === '[data-change]' ? this : null; }, dispatchEvent(ev) { tell(ev.type, this); }, blur() { this.left++; }});
+            const seen = [], see = () => seen.push([STATE.config.presets.q.name, DIRTY, ACTIVE_PRESET, said.splice(0).map(x => x[0])]);
+            for (const typed of ['原码直通', '  ', ' Evening ', '夜'.repeat(90)]) { tell('change', field(typed)); see(); }
+            // Enter of an input method ends a word; Escape puts the old name back, and both keys leave the field
+            for (const key of [{key: 'Enter', isComposing: true}, {key: 'Enter', keyCode: 229}, {key: 'a'}, {key: 'Enter'}, {key: 'Escape'}]) { const el = field('Other'); tell('keydown', el, key); seen.push([el.value, el.left]); }
+            RENAMING = 'q'; tell('focusout', field('')); seen.push([RENAMING, RENDER_QUEUE.has(renderPresetBar)]);
+            tell('input', field('Night')); tell('pagehide'); see(); seen.push(draft().config.presets.q.name);
+            return seen;
+        }""", config, {})
+        self.assertEqual(got[:4], [["Bit-perfect", False, "p", []], ["Bit-perfect", False, "p", ["方案名称不能为空"]], ["Evening", True, "p", []], ["夜" * 80, True, "p", []]])
+        self.assertEqual(got[4:], [["Other", 0], ["Other", 0], ["Other", 0], ["Other", 1], ["原码直通", 1], ["", True], ["Night", True, "p", []], "Night"])
+
+    def test_the_name_becomes_a_field_in_its_row(self):
+        rows, field, focused = page("""config => {
+            STATE = {config, shipped_names: {}}; ACTIVE_PRESET = 'p'; config.presets.q.name = '<b>"Q"</b>';
+            const bar = document.getElementById('preset-bar'), el = {focus() { this.focused = true; }, select() { this.selected = true; }};
+            bar.querySelector = s => (s === '.preset-field' ? el : null); CSS = {escape: x => x};
+            renderPresetBar(); const rows = bar.innerHTML;
+            globalThis.isEditableState = () => true; renamePreset('gone'); const none = RENAMING; renamePreset('q');
+            return [rows, bar.innerHTML, [none, el.focused, el.selected, TYPING_EL === el]];
+        }""", CONFIG)
+        name = "&lt;b&gt;&quot;Q&quot;&lt;/b&gt;"
+        self.assertEqual(rows.count('data-action="rename-preset"'), 2)
+        self.assertIn(f'aria-label="重命名 {name}"', rows)
+        self.assertNotIn("<input", rows)
+        self.assertEqual((field.count('data-action="rename-preset"'), field.count('data-action="select-preset"')), (1, 1))  # a click into the field opens nothing
+        self.assertRegex(field, f'<input type="text" class="preset-field"[^>]* value="{name}" data-change="preset-name" enterkeyhint="done" data-id="q">')
+        self.assertEqual(focused, ["", True, True, True])
+
     def test_save_bar_says_when_lms_did_not_take_the_settings(self):
         got = page("async (config, stored) => {" + OPEN + """
             load('app_controller.js'); await wait(10); const seen = [];
@@ -209,7 +245,7 @@ class PageStateTest(unittest.TestCase):
             for (const restart_pending of [true, false]) { followSettings({...live, restart_pending}); seen.push(bar()); }
             return seen;
         }""", CONFIG, {})
-        self.assertEqual(got, ["有未保存更改", "设置已保存 [未生效]", "有未保存更改", "已同步", "设置已保存 [未生效]", "已同步"])
+        self.assertEqual(got, ["有未保存的更改", "设置已保存 [未生效]", "有未保存的更改", "已同步", "设置已保存 [未生效]", "已同步"])
 
     def test_settings_saved_elsewhere(self):
         """A page without edits follows them; one with edits is told, and loses none."""
@@ -226,7 +262,7 @@ class PageStateTest(unittest.TestCase):
             seen.push(await at(10)); return seen;
         }""", CONFIG, {})
         self.assertEqual(got[:8], [["p", False, "已同步"]] * 7 + [["q", False, "已同步"]])
-        self.assertEqual(got[8:], [["q", True, "有未保存更改"], ["q", True, "有未保存更改 [已在别处更改]"], {B: 96000}, ["q", True, "有未保存更改"]])
+        self.assertEqual(got[8:], [["q", True, "有未保存的更改"], ["q", True, "有未保存的更改 [已在其他位置修改]"], {B: 96000}, ["q", True, "有未保存的更改"]])
 
     def test_list_of_players_follows_and_leaves_the_draft_alone(self):
         got = page("async (config, stored) => {" + OPEN + """
@@ -246,7 +282,7 @@ class PageStateTest(unittest.TestCase):
         self.assertEqual(got[:7], [[0, f"{A},false,,0"], [1, "Study,true,,768000"], [1, "Study,true,,768000"], [2, "Study,true,Room,768000", "Room,true,,0"],
                                    [2, "Study,true,Room,768000", "Room,true,,0"], [3, "Study,false,,0"], [4, "Study,false,,0"]])
         self.assertEqual(got[7][:4:1][:2] + [json.loads(got[7][2]), got[7][4]], [{A: 96000}, True, {A: "Study", B: "Room"}, ""])
-        self.assertRegex(got[7][3], r'title="使用 Room 的方案播放".*>同步 · Room<')
+        self.assertRegex(got[7][3], r'title="使用「Room」的方案播放".*>同步 · Room<')
         self.assertEqual(got[8][1:], ["Room,false,,192000", "Study,false,,0"])
 
     def test_scrolling_with_the_finger_on_a_slider_changes_nothing(self):
@@ -279,24 +315,36 @@ class PageStateTest(unittest.TestCase):
             STATE = {config: {presets: {p: {effects: {}}}}}; ACTIVE_PRESET = 'p'; updateSignalChainDom = renderCurveSvg = () => {};
             const pl = {id: 'a', name: 'A', connected: true, mode: 'play', preset_id: 'p', preset_name: 'P', track: {id: '1', title: 'T', type: 'mp3'}, fresh: true, freshness_reason: 'live'};
             const wet = {route: {kind: 'hyper', format: 'wav', out_rate: 96000, dec_rate: 48000, preset_id: 'p'}, telemetry: {}}, dry = {route: {native_passthrough: true, format: 'flc', out_rate: 44100}};
+            const at = id => elements[id].innerHTML;
             const see = more => { patchLiveDom({players: [{...pl, ...more}, {id: 'b', name: 'B', connected: true, mode: 'stop'}]});
-                const at = id => elements[id].innerHTML; return [elements['live-state'].textContent, elements['live-state'].className, at('live-preset'), at('live-fx-spec'), LIVE_PRESET]; };
+                return [elements['live-state'].textContent, elements['live-state'].className, (at('live-path').match(/live-preset">(.*)<\\/span>/) || [])[1] ?? '', LIVE_PRESET]; };
             const paused = {mode: 'pause', freshness_reason: 'paused'};
             const seen = [see(wet), see({...wet, freshness_reason: 'buffered_final'}), see({...wet, ...paused}), see(dry), see({...dry, ...paused, fresh: false}),
                 see({fresh: false, freshness_reason: 'no_live_route'}), see({mode: 'pause', fresh: false, freshness_reason: 'no_live_route'}), see({mode: 'stop', freshness_reason: 'stopped'})];
-            seen.push(see({...wet, sync_master: 'a'})[2], see({...wet, sync_master: 'b'})[2].replace(/<[^>]+>/g, ''), elements['live-vol'].textContent);
-            patchLiveDom({players: [], partial: true}); seen.push(elements['live-state'].className);
+            seen.push(see({...wet, sync_master: 'a'})[2], see({...wet, sync_master: 'b'})[2].replace(/<[^>]+>/g, ' ').trim());
+            for (const volume of [null, 100, 62, -40]) { see({...wet, volume}); seen.push(at('live-notes').replace(/<[^>]+>/g, '')); }
+            for (const volume of [100, 55, -55]) { see({...dry, volume}); seen.push([elements['live-levels'].hidden, at('live-notes').replace(/<[^>]+>/g, '')]); }
+            // Nothing below moves when the figures of a new track arrive a moment after its name.
+            const figures = more => { see(more); return [elements['live-levels'].hidden, ...['gain', 'peak', 'rt'].map(k => at('live-' + k))]; };
+            const waits = {fresh: false, telemetry: null};
+            const figured = [figures({...wet, telemetry: {headroom_db: -3, peak_dbfs: -1, dsp_realtime_factor: 9}}), figures({...wet, ...waits, freshness_reason: 'awaiting_sidecar'}),
+                figures({...waits, route: null, freshness_reason: 'switching'}), figures({...waits, route: {...wet.route, kind: 'starting'}, freshness_reason: 'starting'}), figures(dry), figures({...waits, freshness_reason: 'no_live_route'}),
+                figures({...wet, telemetry: null, route: {...wet.route, kind: 'transcode_external'}, freshness_reason: 'transcode_external'})]; // a part of a track without effects
+            patchLiveDom({players: [], partial: true}); seen.push(elements['live-state'].textContent + at('live-track-sub'));
             const tel = {loudness_match_active: true, loudness_track_mode: 'album', loudness_track_gain_db: -3};
             for (const more of [{loudness_cache: 'hit'}, {loudness_cache: 'miss', loudness_clip_capped: true}, {loudness_cache: 'unavailable'}, {loudness_track_mode: 'off', loudness_cache: 'miss'}])
                 seen.push([liveGainText({...tel, ...more}).replace('\\u00a0', ' '), liveGainBadges({...tel, ...more})]);
-            return seen;
+            return [...seen, figured];
         }""")
-        self.assertEqual([x[:2] + x[4:] for x in got[:8]], [["DSP 实时", "badge ok", "p"]] * 2 + [["已暂停", "badge ", "p"], ["原码直通", "badge ok", "p"], ["已暂停", "badge ", "p"]]
+        self.assertEqual([figures[:1] if figures[0] else figures for figures in got.pop()], [[False, "-3.0\u00a0dB", "-1.0\u00a0dBFS", "9.0×"], *[[False, "—", "—", "—"]] * 3, *[[True]] * 3])
+        # Playing through the DSP is the usual state, of which nothing is said.
+        self.assertEqual([x[:2] + x[3:] for x in got[:8]], [["", "badge ok", "p"]] * 2 + [["已暂停", "badge ", "p"], ["原码直通", "badge ok", "p"], ["已暂停", "badge ", "p"]]
                          + [["未处理", "badge ", ""]] * 2 + [["待机", "badge ", ""]])
-        self.assertEqual([x[2] for x in got[:8]], ["P"] * 5 + ["", "", "P"])
-        self.assertEqual([got[3][3], got[8], got[9], got[10], got[11]], ["", "P", "P 同步 · B", "音量 —", "badge warn"])
-        self.assertEqual([[text, re.sub(r'<span class="badge (\w*)"[^>]*>([^<]+)</span>', r"\1:\2", badges)] for text, badges in got[12:]],
-                         [["专辑 -3.0 dB", ""], ["", ":未缓存 on:已限峰"], ["", "warn:测量无效"], ["", ""]])
+        self.assertEqual([x[2] for x in got[:8]], ["P"] * 5 + [""] * 3)
+        self.assertEqual(got[8:14], ["P", "P 同步 · B", "", "", "音量 62%", "已静音"])
+        self.assertEqual([got[14][0], *got[15:18]], [True, [False, "音量 55%"], [False, "已静音"], '<span class="is-warn">无法连接音乐服务，正在重试</span>'])
+        self.assertEqual([[text, re.sub(r'<span class="badge (\w*)"[^>]*>([^<]+)</span>', r"\1:\2", badges)] for text, badges in got[18:]],
+                         [["专辑 -3.0 dB", ""], ["", ":缺少响度数据 on:增益受限"], ["", "warn:测量无效"], ["", ""]])
 
 
 if __name__ == "__main__":

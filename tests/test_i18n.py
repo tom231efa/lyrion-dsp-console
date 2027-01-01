@@ -27,6 +27,10 @@ def slots(text):
     return sorted(re.findall(r"\{\w+\}", text))
 
 
+def button_table():
+    return dict(re.findall(r'^    "([^"]+)": "([^"]+)",?$', BUTTON.read_text(encoding="utf-8"), re.M))
+
+
 class TextTest(unittest.TestCase):
     def test_sources_are_english(self):
         files = [p for p in (*texts.APP.rglob("*.py"), *texts.APP.glob("static/*.*"), *(texts.REPO / "scripts/hifi_pipeline").glob("*.py"),
@@ -59,6 +63,17 @@ class TextTest(unittest.TestCase):
         for text in texts.frame():
             self.assertNotRegex(text, r"""["'<>&]""", "goes into a script of the page as well")
 
+    def test_messages_and_hints_end_without_a_full_stop(self):
+        def stops(text):
+            return re.sub(r"(?<=[^}][.。])\{\w+\}$", "", text).removesuffix("freq.").endswith((".", "。"))  # what is put in at the end may be nothing
+
+        listening = json.loads((texts.REPO / "addons/abx/hifi_abx/locale/zh_CN.json").read_text(encoding="utf-8"))
+        plugin = {text["EN"]: text["ZH_CN"] for key, text in texts.plugin_strings().items() if not key.endswith("_DESC")}
+        ends = [text for table in (PAGE, i18n.table("zh_CN"), button_table(), listening, plugin) for text, shown in table.items()
+                if text not in texts.shipped() and (stops(text) or stops(shown))]
+        # Only what an effect does, and the two that another sentence follows.
+        self.assertEqual([text.split(";")[0].split(" first")[0] for text in ends], ["Save failed", "Click “Recheck”"])
+
     def test_names_are_shown_in_the_language_of_the_page_whichever_is_stored(self):
         table = i18n.table("zh_CN")
         self.addCleanup(i18n.use, "en")
@@ -68,6 +83,9 @@ class TextTest(unittest.TestCase):
                 i18n.use(lang)
                 self.assertEqual([i18n.shipped(name, what), i18n.shipped(table.get(name, name), what)], [meant] * 2)
         i18n.use("zh_CN")
+        for name, once in i18n.table("zh_CN.stored").items():  # the Chinese of earlier releases
+            self.assertNotEqual(once, table[name])
+            self.assertEqual(i18n.shipped(once), table[name])
         for name in ("mine", "Players", "Room correction", "Linear phase"):  # the user's own, of which the page uses some for other things
             self.assertEqual(i18n.shipped(name, "preset"), name)
         self.assertEqual(i18n.shipped("Players"), "Players")
@@ -94,7 +112,7 @@ class TextTest(unittest.TestCase):
 
     def test_button_of_the_toolbar(self):
         source = BUTTON.read_text(encoding="utf-8")
-        table = dict(re.findall(r'^    "([^"]+)": "([^"]+)",?$', source, re.M))
+        table = button_table()
         body = source[source.index("function say("):]
         self.assertGreater(len(table), 30)
         for text, shown in table.items():
@@ -105,12 +123,12 @@ class TextTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "needs Node")
     def test_page_takes_the_table(self):
-        code = "globalThis.window = {}; const fs = require('fs'); const run = f => (0, eval)(fs.readFileSync(process.argv[1] + '/' + f, 'utf8') + '; globalThis.tr = tr; globalThis.term = term;');" \
-               "if (process.argv[2]) (0, eval)(fs.readFileSync(process.argv[1] + '/zh_CN.js', 'utf8')); run('i18n.js'); console.log(JSON.stringify([tr(process.argv[3], {file: 'x'}), term('Drive')]))"
+        code = "globalThis.window = {}; const fs = require('fs'); const run = f => (0, eval)(fs.readFileSync(process.argv[1] + '/' + f, 'utf8') + '; globalThis.tr = tr;');" \
+               "if (process.argv[2]) (0, eval)(fs.readFileSync(process.argv[1] + '/zh_CN.js', 'utf8')); run('i18n.js'); console.log(JSON.stringify(tr(process.argv[3], {file: 'x'})))"
         text, shown = next((t, s) for t, s in PAGE.items() if slots(t) == ["{file}"])
-        for lang, meant in (("", [text, ""]), ("zh_CN", [shown, "Drive"])):
+        for lang, meant in (("", text), ("zh_CN", shown)):
             out = subprocess.run(["node", "-e", code, str(texts.APP / "static"), lang, text], capture_output=True, text=True, check=True).stdout
-            self.assertEqual(json.loads(out), [meant[0].replace("{file}", "x"), meant[1]])
+            self.assertEqual(json.loads(out), meant.replace("{file}", "x"))
 
 
 if __name__ == "__main__":

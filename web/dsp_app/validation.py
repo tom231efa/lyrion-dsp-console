@@ -3,8 +3,9 @@
 import math
 
 from . import constants
-from .effect_defaults import drop_unused_load
+from .effect_defaults import drop_unused_load, drop_usual_style
 from .field_effects import FIELD_RANGES, SPEAKER_FIELD_FX, clean_field_params, is_noop_field
+from .filter_styles import is_style, title
 from .i18n import shipped, tr
 from .effective_rules import (  # noqa: F401
     _canonicalize_active_effect_for_sig,
@@ -102,8 +103,8 @@ def _validate_preset_switch_rules(
         up = eff.get("wta_upsampler") or {}
         if not is_on("wta_upsampler"):
             raise ValueError(tr("Preset “{name}” ({preset}): WTA filter voicing requires Long-tap upsampling to be enabled", **where))
-        if up.get("window") in constants.NON_CHORD_WINDOWS:
-            raise ValueError(tr("Preset “{name}” ({preset}): WTA filter voicing cannot be used with the {window} filter style", **where, window=up.get("window")))
+        if up.get("window") in constants.NON_CHORD_WINDOWS or is_style(up.get("window")):
+            raise ValueError(tr("Preset “{name}” ({preset}): WTA filter voicing cannot be used with the {window} filter style", **where, window=title(up["window"])))
 
     # Rules B/C/D/F: mutual-exclusion slots
     for group in SWITCH_MUTEX_GROUPS:
@@ -166,16 +167,16 @@ def _validate_preset_switch_rules(
             abs(float(lt_st.get("f0", 80.0)) - float(lt_st.get("fp", 40.0))) > 1e-6
             or abs(float(lt_st.get("q0", 0.707)) - float(lt_st.get("qp", 0.707))) > 1e-6
         )
-        sp_bad = [n for n, flag in (("linkwitz_transform", lt_eff), ("room_fir", is_on("room_fir"))) if flag]
+        sp_bad = [n for n, flag in (("linkwitz_transform", lt_eff), ("room_fir", is_on("room_fir")), ("camilladsp", is_on("camilladsp"))) if flag]
         sp_bad += [fid for fid in SPEAKER_FIELD_FX if is_on(fid) and not is_noop_field(fid, eff[fid])]
         if sp_bad:
             raise ValueError(tr("Preset “{name}” ({preset}): Binaural room (BRIR) cannot be active with {effects}", **where, effects=_names(sp_bad)))
 
     # Rule J: De-clipper requires float32 pipe to hyper-sinc and cannot combine with S32 external pre-stages
     if is_on("declip_restore"):
-        ext_pre_ids = {"camilladsp", "sox_chain"}
+        ext_pre_ids = {"sox_chain"}
         for item in (catalog or []):
-            if isinstance(item, dict) and item.get("engine") in ("camilladsp", "sox", "cmd"):
+            if isinstance(item, dict) and item.get("engine") in ("sox", "cmd"):
                 fid_ext = item.get("id")
                 if isinstance(fid_ext, str) and fid_ext:
                     ext_pre_ids.add(fid_ext)
@@ -279,7 +280,9 @@ def validate_and_sanitize_config(
             elif eng == "builtin_upsampler":
                 mode = _require_enum(st.get("mode", "pcm192"), constants.VALID_UP_MODES, f"presets.{pid}.wta_upsampler.mode")
                 taps = _require_int(st.get("taps", 4194304), f"presets.{pid}.wta_upsampler.taps", 26368, 33554432)
-                window = _require_enum(st.get("window", "wta"), constants.VALID_WINDOWS, f"presets.{pid}.wta_upsampler.window")
+                window = st.get("window", "wta")
+                if not is_style(window):  # whether there is such a file shows when it plays
+                    window = _require_enum(window, constants.VALID_WINDOWS, f"presets.{pid}.wta_upsampler.window")
                 shaper = _require_enum(st.get("shaper", "auto"), constants.VALID_SHAPERS, f"presets.{pid}.wta_upsampler.shaper")
                 dsd_mod = _require_enum(
                     st.get("dsd_modulator", "clans-7"),
@@ -316,6 +319,7 @@ def validate_and_sanitize_config(
                     out_st[bk] = _require_int(st.get(bk, 0), f"presets.{pid}.mojo2_uhd_dsp.{bk}", -9, 9)
                 out_st["fit"] = _require_int(st.get("fit", 2), f"presets.{pid}.mojo2_uhd_dsp.fit", 0, 2)
             elif eng == "builtin_rme_loudness":
+                out_st["style"] = _require_enum(st.get("style", "rme"), constants.VALID_RME_STYLES, f"presets.{pid}.rme_loudness.style")
                 out_st["bass_db"] = _require_float(st.get("bass_db", 7.0), f"presets.{pid}.rme_loudness.bass_db", 0.0, 10.0)
                 out_st["treble_db"] = _require_float(st.get("treble_db", 7.0), f"presets.{pid}.rme_loudness.treble_db", 0.0, 10.0)
                 out_st["ref_db"] = _require_float(st.get("ref_db", -30.0), f"presets.{pid}.rme_loudness.ref_db", -90.0, -20.0)
@@ -460,6 +464,8 @@ def validate_and_sanitize_config(
 
             if eng == "builtin_otl_hd820":
                 drop_unused_load(out_st)
+            elif eng == "builtin_rme_loudness":
+                drop_usual_style(out_st)
             clean_eff[fid] = out_st
 
         if enforce_mutex:

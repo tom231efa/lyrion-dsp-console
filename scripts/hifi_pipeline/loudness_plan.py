@@ -13,7 +13,6 @@ from .validators import fmt_exact_float
 _SCRIPTS_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if _SCRIPTS_ROOT not in sys.path:
     sys.path.insert(0, _SCRIPTS_ROOT)
-from hifi_lufs.store import lookup_fast
 
 
 def build_loudness_plan(
@@ -81,6 +80,8 @@ def build_loudness_plan(
     require_std_brir = bool(
         plan.custom_brir_configured and out_fmt != "pcm" and not plan.is_dsd_input
     )
+    from hifi_lufs.store import lookup_fast  # with SQLite, 5 ms that other tracks need not wait
+
     try:
         fst = os.stat(file_path)
         lres = lookup_fast(

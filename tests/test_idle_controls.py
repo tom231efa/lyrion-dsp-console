@@ -42,9 +42,10 @@ def options(fid: str, p: dict) -> list[str]:
     if fid == "speaker_phase":  # the engine has no crossover or box that is off
         xo = [f"{p[f'xo{n}_hz']}:{p[f'xo{n}_order']}" for n in (1, 2) if p[f"xo{n}_order"]]
         return [*(["--xo-phase", ",".join(xo)] if xo else []), *(["--box-phase", listed("box", "box_hz", "box_q")] if p["box"] != "none" else [])]
+    if fid == "rme_loudness":  # which has no option for the boosts in its second style
+        return ["--rme-loudness", ("iso226," if p["style"] == "iso226" else listed("bass_db", "treble_db") + ",") + listed("ref_db", "manual_vol_db")]
     option, *keys = {
         "chord_voicing": ("--voicing", "voicing"), "linkwitz_transform": ("--linkwitz", "f0", "q0", "fp", "qp"),
-        "rme_loudness": ("--rme-loudness", "bass_db", "treble_db", "ref_db", "manual_vol_db"),
         "speaker_xtc": ("--xtc", "mode", "span_deg", "strength"),
         "analog_tape": ("--tape", "drive", "sat", "width", "mix", "asym", "speed"),
         "neve_1073": ("--neve-1073", "drive", "mix"), "tube_300b": ("--tube-300b", "drive", "mix"), "pass_h2": ("--pass-h2", "level_pct", "polarity"),
@@ -79,6 +80,8 @@ IDLE = [
     ("linkwitz_transform", {"f0": 40.0}, {"f0": 60.0, "fp": 60.0}, {}),
     ("rme_loudness", {"source": "manual", "bass_db": 0.0, "treble_db": 0.0}, {"ref_db": -20.0, "manual_vol_db": -60.0}, {}),
     ("rme_loudness", {"source": "manual", "manual_vol_db": -10.0}, {"bass_db": 10.0, "treble_db": 1.0}, {}),
+    ("rme_loudness", {"style": "iso226", "source": "manual"}, {"bass_db": 0.0, "treble_db": 1.0}, {}),
+    ("rme_loudness", {"style": "iso226", "source": "manual", "manual_vol_db": -10.0}, {"style": "rme", "bass_db": 3.0}, {}),
     ("speaker_xtc", {"strength": 0.0}, {"mode": "race", "span_deg": 60.0}, {}),
     ("speaker_phase", {"xo2_order": 0}, {"xo2_hz": 900.0, "box_hz": 80.0, "box_q": 1.5}, {}),
     ("speaker_phase", {"xo1_order": 0, "box": "vented"}, {"xo1_hz": 900.0, "box_q": 1.5}, {}),
@@ -99,6 +102,7 @@ IDLE = [
 ]
 HEARD = [("pultec_eqp1a", {**treble, "lf_freq": 60}, {"lf_freq": lf_freq}, {})
          for treble in ({"hf_atten": 4.0}, {"hf_boost": 4.0}) for lf_freq in (20, 30, 100)]
+HEARD += [("rme_loudness", {"source": "manual"}, {"style": "iso226"}, {})]
 HEARD += [("shellac_78", {}, {key: value}, {}) for key, value in (
     ("model", "acoustic_1910"), ("needle", "soft"), ("level_db", 3.0), ("noise", 0.0), ("crackle", 0.0), ("wow", 0.0),
 )]

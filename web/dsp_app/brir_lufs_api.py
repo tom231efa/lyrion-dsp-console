@@ -207,7 +207,7 @@ async def api_brir_upload(request: web.Request) -> web.Response:
     if is_sofa:
         if not sofa_import.is_safe_sofa_name(raw_filename):
             return web.json_response(
-                {"ok": False, "message": tr("The filename is not valid. Use letters, digits, dots, underscores and hyphens, starting with a letter or digit and ending in .sofa.")},
+                {"ok": False, "message": tr("The filename is not valid. Use letters, digits, dots, underscores and hyphens, starting with a letter or digit and ending in .sofa")},
                 status=400,
             )
         angle_deg = 30.0
@@ -230,7 +230,7 @@ async def api_brir_upload(request: web.Request) -> web.Response:
     else:
         if not raw_filename or not _is_safe_brir_wav(raw_filename):
             return web.json_response(
-                {"ok": False, "message": tr("The filename is not valid. Use letters, digits, dots, underscores and hyphens, starting with a letter or digit and ending in .wav or .sofa.")},
+                {"ok": False, "message": tr("The filename is not valid. Use letters, digits, dots, underscores and hyphens, starting with a letter or digit and ending in .wav or .sofa")},
                 status=400,
             )
         filename = raw_filename
@@ -281,7 +281,7 @@ async def api_brir_delete(request: web.Request) -> web.Response:
             if refs:
                 users = tr(", ").join(shipped(name, "preset") for name in refs)
                 return web.json_response(
-                    {"ok": False, "message": tr("This file is used by saved presets ({presets}). Choose another room or disable BRIR there first.", presets=users)},
+                    {"ok": False, "message": tr("This file is used by saved presets ({presets}). Choose another room or disable BRIR there first", presets=users)},
                     status=409,
                 )
             target = constants.BRIR_DIR / name

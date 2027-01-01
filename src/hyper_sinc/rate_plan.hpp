@@ -67,11 +67,11 @@ inline RatePlan plan_rates(const UpsamplerConfig& cfg) {
 
 // Input frames a room correction keeps ringing after the last one.
 inline size_t correction_tail_frames(const std::string& wav, int target_fs) {
-    if (wav.empty() || !std::filesystem::exists(wav)) return 0;
+    std::error_code unknown;
+    if (wav.empty() || !std::filesystem::exists(wav, unknown)) return 0;
     SF_INFO info{};
-    SNDFILE* sf = sf_open(wav.c_str(), SFM_READ, &info);
-    if (sf) sf_close(sf);
-    if (!sf || info.frames <= 0) throw std::runtime_error("Cannot read room-correction WAV: " + wav);
+    std::vector<double> raw;
+    if (!StereoInputConvolver::read_room(wav, info, raw).empty()) return 0; // init() ignores the file
     const size_t frames = static_cast<size_t>(info.frames);
     if (info.samplerate == target_fs) return frames - 1;
     const auto r = StereoInputConvolver::resampled_length(frames, info.samplerate, target_fs);

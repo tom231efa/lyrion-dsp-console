@@ -67,12 +67,12 @@ class Handler(BaseHTTPRequestHandler):
             self._json(409, {"error": exc.text})
         except LmsError as exc:
             print(f"hifi-abx: LMS: {exc}", file=sys.stderr)
-            self._json(502, {"error": Text("The music server is not responding. Please try again later.")})
+            self._json(502, {"error": Text("The music server is not responding. Please try again later")})
         except (ConnectionError, TimeoutError):
             raise
         except Exception:
             traceback.print_exc()
-            self._json(500, {"error": Text("An internal error occurred. Please start again.")})
+            self._json(500, {"error": Text("An internal error occurred. Please start again")})
 
     def do_GET(self) -> None:
         self.manager.seen(acted=False)
@@ -87,7 +87,7 @@ class Handler(BaseHTTPRequestHandler):
             name, kind = FILES[path]
             self._send(200, (STATIC / name).read_bytes(), kind)
         else:
-            self._json(404, {"error": Text("The page does not exist.")})
+            self._json(404, {"error": Text("The page does not exist")})
 
     do_HEAD = do_GET
 
@@ -117,7 +117,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/finish": self.manager.finish,
         }.get(self.path)
         if action is None:
-            self._json(404, {"error": Text("This action is not supported.")})
+            self._json(404, {"error": Text("This action is not supported")})
             return
         self.manager.seen(acted=True)
         self._guard(lambda: (action(), self._view())[1])

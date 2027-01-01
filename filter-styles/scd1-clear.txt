@@ -1,0 +1,19 @@
+fir 1
+# Position 1. 223 taps. Falls slowly from about 8 kHz, -2.7 dB at 20 kHz. Source samples stay as they are.
+# Frequencies are for 44.1 kHz input. Worked out from the structure of the chip VC24 that Sony published and from measured curves (Stereophile). Not the coefficients of the factory.
+name SCD-1 Clear
+group Sony SCD-1
+order 120
+stage 8 223 16384
+16384 15912 14552 12462 9880 7085 4356 1936 0 -1356
+-2123 -2361 -2184 -1729 -1138 -531 0 398 641 735
+702 576 395 193 0 -162 -277 -337 -342 -298
+-215 -111 0 100 176 219 226 199 146 75
+0 -70 -124 -157 -165 -149 -112 -59 0 57
+105 135 143 130 98 52 0 -49 -88 -111
+-115 -102 -74 -38 0 35 60 75 77 68
+49 26 0 -24 -42 -53 -56 -51 -38 -20
+0 19 33 42 43 37 27 13 0 -11
+-18 -21 -20 -16 -10 -4 0 3 4 3
+2 1 0 0 0 0 1 1 1 1
+0 0

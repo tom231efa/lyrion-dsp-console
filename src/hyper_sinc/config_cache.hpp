@@ -14,11 +14,16 @@ struct ShellacParams {
     double level_db = 0.0, noise = 1.0, crackle = 1.0, wow = 1.0;
 };
 
+struct StyleFilter; // style_design.hpp
+
 struct UpsamplerConfig {
     int in_rate = 44100;
     int ratio = 4;
     size_t taps = 4194304;
-    std::string window = "wta";        // wta|p20|q20|kaiser|fluency|apodizing|gauss|gauss150|gauss180|nos
+    std::string window = "wta";        // wta|p20|q20|kaiser|fluency|apodizing|gauss|gauss150|gauss180|nos|style:<id>
+    std::shared_ptr<const StyleFilter> style; // the filter out of the file of style:<id>, which is read once
+    std::string style_error;           // or why it cannot be used; `window` is wta then
+    bool style_response = false;
     double beta = 22.0;                // used only when window == "kaiser"
     double cutoff_frac = 1.0;          // exact Nyquist 1.0 for WTA (0.995 legacy for kaiser)
     VoicingMode voicing = VoicingMode::WTA_REF;
@@ -37,7 +42,7 @@ struct UpsamplerConfig {
     bool linkwitz_on = false;
     double lt_f0 = 80.0, lt_q0 = 0.707, lt_fp = 40.0, lt_qp = 0.707;
     // RME ADI-2 Dynamic Loudness
-    bool rme_loudness_on = false;
+    bool rme_loudness_on = false, rme_iso226 = false;
     double rme_bass_db = 7.0, rme_treble_db = 7.0, rme_ref_db = -30.0, rme_vol_db = -25.0;
     std::string volume_file;
     bool volume_squeezeplay = true;
@@ -147,7 +152,7 @@ struct CacheHeader {
     uint32_t version;
     uint32_t ratio;
     uint32_t in_rate;
-    uint32_t window_id;   // 1=p20, 2=q20, 3=kaiser, 4=fluency, 5=apodizing, 6=gauss150, 7=nos, 8=gauss180
+    uint32_t window_id;   // 1=p20, 2=q20, 3=kaiser, 4=fluency, 5=apodizing, 6=gauss150, 7=nos, 8=gauss180, 9=style:<id>
     uint32_t voicing_id;
     uint32_t p0_identity;
     uint32_t design_rev;
@@ -216,13 +221,17 @@ static inline bool digest_samples(std::initializer_list<uint64_t> fields, const 
     return finite;
 }
 
-static inline bool compute_cache_digest128(const CacheHeader& hdr, const double* payload, size_t count,
-                                           uint64_t& out_lo, uint64_t& out_hi) {
+// `design` is the digest of a filter style, so that an entry of another one never passes, and 0 for the engine's own filters.
+static inline bool compute_cache_digest128(const CacheHeader& hdr, const std::array<uint64_t, 2>& design,
+                                           const double* payload, size_t count, uint64_t& out_lo, uint64_t& out_hi) {
     const auto pack = [](uint32_t a, uint32_t b) noexcept { return (static_cast<uint64_t>(a) << 32) | b; };
-    return digest_samples({
+    const bool finite = digest_samples({
         pack(hdr.magic, hdr.version), pack(hdr.ratio, hdr.in_rate), pack(hdr.window_id, hdr.voicing_id),
         pack(hdr.p0_identity, hdr.design_rev), hdr.taps, hdr.block_size, hdr.partitions,
         hdr.delay_in_samples, hdr.tail_in_samples, std::bit_cast<uint64_t>(hdr.beta),
         std::bit_cast<uint64_t>(hdr.cutoff_frac), std::bit_cast<uint64_t>(hdr.src_peak_l1)
     }, payload, count, out_lo, out_hi);
+    out_lo ^= design[0];
+    out_hi ^= design[1];
+    return finite;
 }

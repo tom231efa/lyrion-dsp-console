@@ -12,7 +12,8 @@ try:
 except ImportError:
     fcntl = None
 
-from .measure import _probe_dsd_family_and_dst, decode_method_tag, is_valid_method_tag, probe_binary_state
+from .measure import _probe_dsd_family_and_dst, is_valid_method_tag, probe_binary_state
+from .method import decode_method_tag
 
 AUDIO_EXTS = {".flac", ".flc", ".wav", ".aif", ".aiff", ".alac", ".m4a", ".mp4", ".wv", ".dsf", ".dff"}
 DSD_EXTS = {".dsf", ".dff"}

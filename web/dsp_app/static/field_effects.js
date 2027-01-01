@@ -169,65 +169,48 @@ function fieldChainLabel(p, fid) {
 function renderFieldBody(item, raw) {
   const fid = item.id;
   const st = fieldParams(fid, raw);
-  const attrs = key => `data-fx="${esc(fid)}" data-key="${key}"`;
-  const slider = (key, label, small, lo, hi, step, fmt) => `
-    <div class="mojo-row">
-      <div class="mojo-lbl">${label}${aside(small)}</div>
-      ${rangeSliderHtml(lo, hi, step, st[key], `aria-label="${label}" data-input="fx-float-slide" ${attrs(key)} data-fmt="${fmt}"`)}
-      <div class="mojo-ctrl num"><span class="mojo-val" id="fv-${esc(fid)}-${key}">${esc(formatFxValue(st[key], fmt))}</span></div>
-    </div>`;
-  const select = (key, label, choices, kind = 'str') => `
-    <label class="field">
-      <span class="fld-label">${label}</span>
-      <select data-change="set-fx-${kind}" ${attrs(key)}>
-        ${choices.map(([v, text]) => `<option value="${v}" ${st[key] === v ? 'selected' : ''}>${text}</option>`).join('')}
-      </select>
-    </label>`;
-  const number = (key, label, lo, hi, step) => `
-    <label class="field">
-      <span class="fld-label">${label}</span>
-      <input type="number" class="num" min="${lo}" max="${hi}" step="${step}" value="${esc(st[key])}" data-change="set-fx-float" ${attrs(key)} data-min="${lo}" data-max="${hi}">
-    </label>`;
+  const slider = (key, label, range, fmt, more) => sliderRowHtml(fid, key, label, range, st[key], fmt, more);
+  const list = (key, label, choices, kind) => listFieldHtml(fid, key, label, optionsHtml(choices, st[key]), { kind });
+  const number = (key, label, ...range) => numberFieldHtml(fid, key, label, st[key], ...range);
 
   if (fid === 'speaker_xtc') {
     return `
-      <div class="field-grid">${select('mode', tr('Style'), [['regularized', tr('Standard · flatter tone')], ['race', 'RACE']])}</div>
+      <div class="field-grid">${list('mode', tr('Style'), [['regularized', tr('Standard · flatter tone')], ['race', 'RACE']])}</div>
       <div class="mojo-grid">
-        ${slider('span_deg', tr('Speaker span angle'), term('Span'), 10, 70, 1, 'span')}
-        ${slider('strength', tr('Cancellation level'), term('Strength'), 0, 1, 0.01, 'pct')}
+        ${slider('span_deg', tr('Speaker span angle'), [10, 70, 1], 'span')}
+        ${slider('strength', tr('Cancellation level'), [0, 1, 0.01], 'pct')}
       </div>
-      <p class="fx-cfg fx-note">${tr('Enter the full L–R angle from the listening seat and stay centered.')}</p>`;
+      <p class="fx-cfg fx-note">${tr('Enter the full L–R angle from the listening seat and stay centered')}</p>`;
   }
   if (fid === 'stereo_field') {
     return `
       <div class="mojo-grid">
-        ${slider('width_db', tr('Bass widening'), tr('Below ~600 Hz'), 0, 8, 0.5, 'db1')}
-        ${slider('centre', tr('Center correction'), term('Centre'), 0, 1, 0.01, 'pct')}
+        ${slider('width_db', tr('Bass widening'), [0, 8, 0.5], 'db1', { small: tr('Below ~600 Hz') })}
+        ${slider('centre', tr('Center correction'), [0, 1, 0.01], 'pct')}
       </div>`;
   }
   if (fid === 'speaker_phase') {
     const orders = [[0, tr('Off')], [2, 'LR2 · 12 dB/oct'], [4, 'LR4 · 24 dB/oct'], [8, 'LR8 · 48 dB/oct']];
     const boxed = st.box !== 'none';
-    const boxNote = st.box === 'sealed' ? tr(' With Linkwitz transform, enter target fp and Qp.') : '';
+    const boxNote = st.box === 'sealed' ? tr('. With Linkwitz transform, enter target fp and Qp') : '';
     return `
       <div class="field-grid">
-        ${select('xo1_order', tr('Crossover 1'), orders, 'int')}${number('xo1_hz', tr('Crossover 1 freq. (Hz)'), 40, 12000, 10)}
-        ${select('xo2_order', tr('Crossover 2'), orders, 'int')}${number('xo2_hz', tr('Crossover 2 freq. (Hz)'), 40, 12000, 10)}
-        ${select('box', tr('Enclosure'), [['none', tr('No correction')], ['sealed', tr('Sealed')], ['vented', tr('Ported')]])}
+        ${list('xo1_order', tr('Crossover 1'), orders, 'int')}${number('xo1_hz', tr('Crossover 1 freq. (Hz)'), 40, 12000, 10)}
+        ${list('xo2_order', tr('Crossover 2'), orders, 'int')}${number('xo2_hz', tr('Crossover 2 freq. (Hz)'), 40, 12000, 10)}
+        ${list('box', tr('Enclosure'), [['none', tr('No correction')], ['sealed', tr('Sealed')], ['vented', tr('Ported')]])}
         ${boxed ? number('box_hz', st.box === 'sealed' ? tr('System resonance Fc (Hz)') : tr('Tuning frequency Fb (Hz)'), 20, 200, 1) : ''}
         ${st.box === 'sealed' ? number('box_q', tr('System Qtc'), 0.3, 2, 0.01) : ''}
       </div>
-      <p class="fx-cfg fx-note">${tr('Use speaker specs (Linkwitz-Riley only); wrong values degrade transients.{box_note}', { box_note: boxNote })}</p>`;
+      <p class="fx-cfg fx-note">${tr('Use speaker specs (Linkwitz-Riley only); wrong values degrade transients{box_note}', { box_note: boxNote })}</p>`;
   }
   return `
     <div class="field-grid">
-      ${select('model', tr('Headphone model'), Object.entries(HEADPHONE_MODELS).map(([id, name]) => [id, `Sennheiser ${name}`]))}
-      ${select('target', tr('Target curve'), [['auto', tr('Auto (recommended)')], ['harman', 'Harman'], ['diffuse', tr('Diffuse field')],
+      ${list('model', tr('Headphone model'), Object.entries(HEADPHONE_MODELS).map(([id, name]) => [id, `Sennheiser ${name}`]))}
+      ${list('target', tr('Target curve'), [['auto', tr('Auto (recommended)')], ['harman', 'Harman'], ['diffuse', tr('Diffuse field')],
         ...(st.model === 'hd820' ? [['chamber', tr('Dip correction only')]] : [])])}
     </div>
     <div class="mojo-grid">
-      ${slider('strength', tr('Correction level'), term('Strength'), 0, 1, 0.01, 'pct')}
-      ${slider('bass_db', tr('Extra bass'), '', 0, 6, 0.5, 'db1')}
-    </div>
-    <p class="fx-cfg fx-note">${tr('Auto uses diffuse field with an imported room, and Harman otherwise.')}</p>`;
+      ${slider('strength', tr('Correction level'), [0, 1, 0.01], 'pct')}
+      ${slider('bass_db', tr('Extra bass'), [0, 6, 0.5], 'db1')}
+    </div>`;
 }

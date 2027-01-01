@@ -29,12 +29,11 @@ button:disabled { cursor: not-allowed; }
 :focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 
 .num { font-variant-numeric: tabular-nums; }
-.hidden { display: none !important; }
+.hidden, [hidden] { display: none !important; }
 
 /* ---------- Shared pieces ---------- */
 .section-head { display: flex; align-items: center; gap: 10px; min-height: 28px; }
 .section-title { flex: none; font-size: 14px; font-weight: 600; line-height: 1.4; }
-.section-note { font-size: 12px; color: var(--faint); }
 
 .dot {
   flex: none; width: 7px; height: 7px; border-radius: 50%;
@@ -55,7 +54,7 @@ button:disabled { cursor: not-allowed; }
 .badge.on { background: var(--on-fill); color: var(--on-ink); }
 .badge.warn { background: var(--warn-fill); color: var(--warn-ink); }
 /* Those that can hold the name of a player give way where there is no room. */
-.live-row .badge, .device-title .badge { display: inline-block; max-width: 100%; overflow: hidden; line-height: 20px; text-overflow: ellipsis; vertical-align: bottom; }
+.live-preset .badge, .device-title .badge { display: inline-block; max-width: 100%; overflow: hidden; line-height: 20px; text-overflow: ellipsis; vertical-align: bottom; }
 .badge-list { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: 12.5px; color: var(--muted); }
 .badge-list > span { display: inline-flex; align-items: center; gap: 6px; }
 
@@ -157,9 +156,9 @@ main {
   height: calc(100dvh - var(--top-h) - var(--bottom-h) - env(safe-area-inset-bottom));
   scrollbar-width: thin;
 }
-.rail { grid-area: rail; display: flex; flex-direction: column; border-right: 1px solid var(--border); }
-.side { grid-area: side; overflow-y: auto; overscroll-behavior: contain; border-left: 1px solid var(--border); }
-.rack { grid-area: rack; min-width: 0; padding: 14px 28px 40px; }
+.rail { grid-area: rail; display: flex; flex-direction: column; }
+.side { grid-area: side; display: flex; flex-direction: column; gap: 12px; padding: 14px var(--gutter) 14px 0; overflow-y: auto; }
+.rack { grid-area: rack; min-width: 0; padding: 14px var(--gutter) 40px; }
 
 /* ---------- Preset rail ---------- */
 .rail-head { display: flex; align-items: center; gap: 8px; padding: 14px 10px 8px var(--gutter); }
@@ -169,26 +168,55 @@ main {
 
 .preset-bar {
   flex: 1 1 auto; min-height: 0; padding: 0 10px 16px;
-  overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+  overflow-y: auto; scrollbar-width: thin;
+  -webkit-user-select: none; user-select: none; /* else dragging a row selects the text on its way */
 }
 .preset-row {
+  --name-at: 22px;
   position: relative;
   display: flex; align-items: center; gap: 8px;
-  width: 100%; min-height: 34px; padding: 6px 10px 6px 22px;
-  border: 0; border-radius: var(--r-ctrl); background: none;
-  color: var(--muted); font-size: 13px; line-height: 1.4; text-align: left;
+  min-height: 34px; padding-right: 10px; border-radius: var(--r-ctrl);
+  color: var(--muted); font-size: 13px; line-height: 1.4; cursor: pointer;
   transition: background-color var(--t), color var(--t);
 }
 .preset-row:hover { background: var(--surface-2); color: var(--text); }
-.preset-row:focus-visible { outline-offset: -2px; }
+.preset-pick {
+  flex: 1 1 auto; align-self: stretch; display: flex; align-items: center; min-width: 0;
+  padding: 6px 0 6px var(--name-at); border: 0; border-radius: inherit; background: none; font-weight: inherit; text-align: left;
+}
+.preset-pick:focus-visible { outline-offset: -2px; }
+/* Around the whole row, as the name may fill its button. */
+.preset-row:has(> .preset-pick:focus-visible) { outline: 2px solid var(--text); outline-offset: -2px; }
+.preset-row:has(> .preset-pick:focus-visible) > .preset-pick { outline: none; }
 .preset-row.active { background: var(--surface-2); color: var(--text); font-weight: 500; }
 .preset-row.is-live::before {
   content: ""; position: absolute; left: 9px; top: 50%;
   width: 6px; height: 6px; margin-top: -3px; border-radius: 50%; background: var(--accent);
 }
-.preset-row:disabled { opacity: 0.55; }
-.preset-name { min-width: 0; margin-right: auto; overflow-wrap: anywhere; text-wrap: balance; }
+.preset-pick:disabled { opacity: 0.55; }
+.preset-name { min-width: 0; overflow-wrap: anywhere; text-wrap: balance; }
 .preset-row .badge { height: 18px; min-width: 18px; padding: 0 5px; border-radius: 4px; font-size: 11px; }
+
+/* A pencil over the end of the name while the pointer is on the row; a touch screen has it on the preset that is open. */
+.preset-rename {
+  flex: none; display: grid; place-items: center; width: 24px; height: 24px; margin-left: -32px; padding: 0;
+  border: 0; border-radius: var(--r-ctrl); background: var(--surface-2); box-shadow: -4px 0 6px var(--surface-2); color: var(--faint);
+  opacity: 0; transition: opacity var(--t), color var(--t);
+}
+.preset-rename svg { width: 14px; height: 14px; }
+.preset-row:hover .preset-rename, .preset-rename:focus-visible { opacity: 1; }
+.preset-rename:hover { color: var(--text); }
+.preset-rename:disabled { visibility: hidden; }
+.sorting .preset-rename { display: none; }
+@media (max-width: 1179px) { /* between two names of the strip */
+  .preset-rename { position: absolute; z-index: 1; right: -11px; width: 21px; margin: 0; background: none; box-shadow: none; }
+}
+@media (hover: none), (pointer: coarse) {
+  .preset-row:not(.active) .preset-rename { display: none; }
+  .preset-rename { position: static; width: 30px; height: 30px; margin: 0 -4px; background: none; box-shadow: none; opacity: 1; }
+}
+.preset-row .preset-field { width: auto; flex: 1 1 auto; height: 28px; margin: 0 -6px 0 calc(var(--name-at) - 6px); padding: 0 7px 0 5px; }
+.preset-field:focus-visible { outline-width: 1px; outline-offset: -1px; }
 
 /* Reordering with the mouse: the grip takes the place of the dot while the pointer is on the row. */
 .grip {
@@ -206,19 +234,20 @@ main {
 
 /* ---------- Devices ---------- */
 .devices { max-width: 1040px; margin: 0 auto; padding: 14px var(--gutter) 40px; }
-.devices .section-head { justify-content: space-between; margin-bottom: 6px; }
+.devices .panel { padding: 0 16px; }
 .device-row {
   display: grid; align-items: center; gap: 10px 12px;
   grid-template-columns: minmax(0, 1fr) minmax(0, 300px) minmax(160px, max-content) auto;
-  padding: 14px 0; border-top: 1px solid var(--border);
+  padding: 14px 0;
 }
+.device-row + .device-row { border-top: 1px solid var(--rule); }
 .devices .btn { margin-right: -10px; }
 .device-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-weight: 500; }
 .device-meta { margin-top: 2px; font-size: 12px; color: var(--faint); overflow-wrap: anywhere; }
-.about { margin: 28px 0 0; font-size: 12px; color: var(--faint); }
+.about { margin: 16px 0 0 2px; font-size: 12px; color: var(--faint); }
 .about a { color: inherit; }
 .about a:hover { color: var(--text); }
-.empty-box { padding: 24px 0; border-top: 1px solid var(--border); color: var(--muted); font-size: 13px; }
+.empty-box { padding: 24px 0; color: var(--muted); font-size: 13px; }
 
 /* ---------- Recovery ---------- */
 .recovery { margin: 0; padding: 16px var(--gutter); border-bottom: 1px solid var(--err-ink); background: var(--surface); }
@@ -255,16 +284,15 @@ main {
 @media (max-width: 1179px) {
   #pane-rack.active {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    grid-template-areas: "rail rail" "live monitor" "players settings" "rack rack";
+    grid-template-areas: "rail rail" "live preset" "rack rack"; gap: 0 12px;
   }
   .rail { position: static; height: auto; flex-direction: row; align-items: center; border-right: 0; border-bottom: 1px solid var(--border); padding: 8px 10px 8px var(--gutter); }
   .rail-head { display: contents; }
-  .rail .section-title + .badge { margin-left: 8px; }
   .rail-actions { order: 3; margin-left: 8px; }
   #toggle-presets-btn { display: inline-flex; }
   .preset-bar {
     display: flex; gap: 2px; margin-left: 6px; padding: 0 16px; scroll-padding-inline: 16px;
-    overflow: auto hidden; scrollbar-width: none;
+    overflow: auto hidden; overscroll-behavior-x: contain; scrollbar-width: none;
     /* Fades names that run past either end instead of cutting them mid-character. */
     mask-image: linear-gradient(90deg, transparent, #000 16px calc(100% - 16px), transparent);
   }
@@ -272,18 +300,18 @@ main {
   .preset-bar.expanded { min-width: 0; flex-wrap: wrap; overflow: visible; mask-image: none; }
   .preset-bar.expanded .preset-row { max-width: 100%; }
   .preset-bar.expanded .preset-name { white-space: normal; }
-  .preset-row { flex: none; width: auto; padding: 6px 10px; }
-  .preset-row.is-live { padding-left: 22px; }
+  .preset-row { --name-at: 10px; flex: none; }
+  .preset-row.is-live { --name-at: 22px; }
   .preset-name { white-space: nowrap; }
+  .grip { display: none; }
+  .preset-row:hover::before { opacity: 1; }
+  .preset-row .preset-field { position: relative; z-index: 2; min-width: 180px; max-width: 320px; field-sizing: content; } /* above the pencil of the row before */
 
   .side { display: contents; }
-  .side > * { min-width: 0; }
-  #live-monitor-mount { grid-area: live; }
-  #preset-players { grid-area: players; }
-  #preset-monitor { grid-area: monitor; }
-  #preset-settings { grid-area: settings; }
-  #preset-monitor, #preset-settings { align-self: stretch; border-left: 1px solid var(--border); }
-  .rack { padding: 16px var(--gutter) 32px; border-top: 1px solid var(--border); }
+  .side > * { display: grid; grid-template-columns: minmax(0, 1fr); align-self: stretch; min-width: 0; margin-top: 14px; }
+  #live-monitor-mount { grid-area: live; margin-left: var(--gutter); }
+  #preset-panel { grid-area: preset; margin-right: var(--gutter); }
+  .rack { padding: 14px var(--gutter) 32px; }
 }
 
 /* ---------- Phone ---------- */
@@ -294,14 +322,15 @@ main {
 
   #pane-rack.active {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: "rail" "live" "players" "rack" "monitor" "settings";
+    grid-template-areas: "rail" "live" "preset" "rack";
   }
   .rail { flex-wrap: wrap; padding: 8px 0 8px; row-gap: 4px; }
   .rail .section-title { padding-left: var(--gutter); }
   .rail-actions { order: 0; margin-left: auto; padding-right: 8px; }
   .preset-bar { flex: 1 1 100%; margin: 0; padding: 0 var(--gutter); }
   .preset-row { min-height: 36px; }
-  #preset-monitor, #preset-settings { border-left: 0; }
+  .preset-row .preset-field { height: 32px; }
+  .side > * { margin: 12px var(--gutter) 0; }
 
   .btn { height: 38px; }
   .btn-sm, a.btn-sm { height: 32px; }

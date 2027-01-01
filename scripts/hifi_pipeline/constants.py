@@ -1,7 +1,8 @@
 """Constants, fallback schemas, and POSIX signal lifecycle controller."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import os
+import select
 import signal
 
 PIPELINE_ENTRY = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "hifi-pipeline.py"))
@@ -100,6 +101,7 @@ VALID_PEQ_MODES = ("linear", "minimum")
 VALID_TURNTABLE_MODELS = ("lp12_mc", "sl1200_mm", "garrard_spu", "emt_927")
 VALID_R2R_MODELS = ("tda1541a", "pcm63k", "holo_may", "msb_select")
 VALID_R2R_MODES = ("nos", "os")
+VALID_RME_STYLES = ("rme", "iso226")
 VALID_OTL_LOADS = ("hd820", "hd800s", "hd650", "hd600", "hd660s", "t1", "dt880_250", "dt990_250", "dt990_600", "adx5000", "custom")
 VALID_SHELLAC_MODELS = ("acoustic_1910", "orthophonic_1926", "radiogram_1938")
 VALID_SHELLAC_NEEDLES = ("soft", "medium", "loud")
@@ -197,3 +199,30 @@ def _unblock_child_signals() -> None:
     """Restore default unblocked signal mask inside forked child right before exec()."""
     if hasattr(signal, "pthread_sigmask"):
         signal.pthread_sigmask(signal.SIG_UNBLOCK, MANAGED_SIGNALS)
+
+
+def drop_unread_log() -> None:
+    """Where nobody reads the log any more, the programs that the pipeline runs, for they write to it as well, would wait for ever, as
+    for a full pipe, or end with the track, as for one that is closed at the other end."""
+    with suppress(OSError, ValueError):
+        log = select.poll()
+        log.register(2, select.POLLOUT)
+        if [(2, select.POLLOUT)] != log.poll(0):
+            with open(os.devnull, "wb") as nowhere:
+                os.dup2(nowhere.fileno(), 2)
+
+
+_told: set[str] = set()
+
+
+def tell(text: str) -> None:
+    """A line for the log, once. One that cannot be written is left out: on a full disk or a closed terminal Python would end the
+    track over it, and where nobody reads any more, as from a full pipe, it would wait for ever."""
+    if text in _told:
+        return
+    _told.add(text)
+    try:
+        if select.select((), (2,), (), 0)[1]:  # then there is room for a page
+            os.write(2, f"hifi-pipeline: {text}".encode("utf-8", "backslashreplace")[:4095] + b"\n")
+    except OSError:
+        pass

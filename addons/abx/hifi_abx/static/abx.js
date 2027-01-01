@@ -54,7 +54,7 @@ document.addEventListener('DOMContentLoaded', () => {
       data = await resp.json();
       if (resp.ok) return data;
     } catch (_) {}
-    throw new Error((data && data.error) || tr('The test service is not responding. Please try again later.'));
+    throw new Error((data && data.error) || tr('The test service is not responding. Please try again later'));
   }
 
   // ---- setup ----
@@ -101,7 +101,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const track = p && p.track;
     const title = track ? [track.title, track.artist].filter(Boolean).join(' · ') : '';
-    put('track', !p ? tr('No player was found.') : p.why || tr('Current track: {title}', { title }));
+    put('track', !p ? tr('No player was found') : p.why || tr('Current track: {title}', { title }));
     $('track').classList.toggle('stop', !p || Boolean(p.why));
     $('start-field').hidden = !p || Boolean(p.why);
     if (track && !p.why) {
@@ -160,7 +160,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (s.heard_x && wait > 0) setTimeout(() => { if (state && state.phase === 'testing') drawTesting(state); }, wait + 20);
     put('now', busy && s.rates.a !== s.rates.b ? tr('Switching…')
       : s.now ? tr('Playing {clip} on repeat', { clip: s.now.toUpperCase() })
-        : tr('Select A, B or X, or press its key, to listen.'));
+        : tr('Select A, B or X, or press its key, to listen'));
     $('rates').hidden = s.rates.a === s.rates.b;
   }
 
@@ -177,10 +177,10 @@ document.addEventListener('DOMContentLoaded', () => {
     put('score-spoken', r.complete
       ? tr('{correct} of {total} answers correct', { correct: r.correct, total: s.trials })
       : tr('{answered} of {total} questions answered', { answered: r.answered, total: s.trials }));
-    put('verdict', !r.complete ? tr('This test is not scored.')
-      : !passed ? tr('No audible difference between the two presets was confirmed.')
-        : uneven ? tr('The output sample rates differ, so the result is for reference only.')
-          : tr('The difference between the two presets was audible.'));
+    put('verdict', !r.complete ? tr('This test is not scored')
+      : !passed ? tr('No audible difference between the two presets was confirmed')
+        : uneven ? tr('The output sample rates differ, so the result is for reference only')
+          : tr('The difference between the two presets was audible'));
     $('chance').hidden = !r.complete;
     if (r.complete) {
       put('chance', r.guess < 0.001 ? tr('Less than 0.1% chance of guessing this score')

@@ -1,4 +1,42 @@
-/* Order of the presets: dragged with the mouse, or moved with Alt and the arrow keys. Touch screens have no reordering. */
+/* The list of presets: their names, and their order, which is changed by dragging with the mouse or with Alt and the arrow keys. */
+
+/* A name is written in its row. Leaving the field or Enter takes it over; Escape leaves the old one. */
+let RENAMING = '';
+
+function renamePreset(id) {
+  if (!isEditableState() || !STATE.config.presets[id]) return;
+  RENAMING = id;
+  renderPresetBar();
+}
+
+function takePresetName(el) {
+  const preset = STATE?.config?.presets?.[el.dataset.id], name = Array.from(el.value.trim()).slice(0, 80).join('');
+  if (!preset || !isEditableState()) return;
+  if (!name) return toast(tr('Preset name cannot be empty'), true);
+  // A shipped name is shown in the language of the page. Unless it is changed, it stays as it was stored.
+  if (name === shippedName(preset.name)) return;
+  preset.name = name;
+  setDirty(true);
+  renderAll();
+}
+
+const isNameField = el => Boolean(el.matches && el.matches('.preset-field'));
+document.addEventListener('focusout', (ev) => {
+  if (!isNameField(ev.target)) return;
+  RENAMING = '';
+  RENDER_QUEUE.add(renderPresetBar); // runs as soon as it is settled where the focus goes
+});
+document.addEventListener('keydown', (ev) => {
+  const el = ev.target;
+  // Enter also ends the input of a Chinese or Japanese word.
+  if (!isNameField(el) || ev.isComposing || ev.keyCode === 229 || !['Enter', 'Escape'].includes(ev.key)) return;
+  ev.preventDefault();
+  if (ev.key === 'Escape') el.value = el.defaultValue;
+  el.blur();
+  setTimeout(() => document.querySelector(`#preset-bar .preset-pick[data-id="${CSS.escape(el.dataset.id)}"]`)?.focus(), 0);
+});
+
+/* Touch screens have no reordering. */
 
 const SORTS_WITH_MOUSE = typeof window.matchMedia === 'function' ? window.matchMedia('(hover: hover) and (pointer: fine)') : { matches: false };
 const canSortPresets = () => SORTS_WITH_MOUSE.matches && isEditableState();
@@ -80,7 +118,7 @@ function movePreset(id, step) {
   }
 
   bar.addEventListener('pointerdown', (ev) => {
-    const row = ev.target.closest('.preset-row');
+    const row = ev.target.closest('.preset-rename, .preset-field') ? null : ev.target.closest('.preset-row');
     if (!row || ev.button !== 0 || ev.pointerType !== 'mouse' || !canSortPresets()) return;
     const at = row.getBoundingClientRect();
     drag = { row, x: ev.clientX, y: ev.clientY, grabX: ev.clientX - at.left, grabY: ev.clientY - at.top, was: presetRows(bar), moving: false };
@@ -106,7 +144,7 @@ function movePreset(id, step) {
   bar.addEventListener('click', (ev) => { if (sorted) { ev.stopPropagation(); ev.preventDefault(); } }, true);
   document.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape' && drag) return end(false);
-    const row = ev.target.closest && ev.target.closest('#preset-bar .preset-row');
+    const row = ev.target.closest && ev.target.closest('#preset-bar button');
     if (!row || !ev.altKey || !['ArrowUp', 'ArrowDown'].includes(ev.key) || !canSortPresets()) return;
     ev.preventDefault();
     movePreset(row.dataset.id, ev.key === 'ArrowUp' ? -1 : 1);

@@ -73,7 +73,6 @@
     <aside class="rail" aria-label="{{Presets}}">
       <div class="rail-head">
         <h2 class="section-title">{{Presets}}</h2>
-        <span class="badge" id="preset-count-meta"></span>
         <div class="rail-actions">
           <button type="button" class="btn btn-sm btn-ghost" id="toggle-presets-btn" data-action="toggle-presets-expand">{{Expand all}}</button>
           <button type="button" class="btn btn-sm btn-ghost" data-action="create-preset">{{New}}</button>
@@ -85,9 +84,7 @@
 
     <aside class="side" aria-label="{{Live monitor}}">
       <div id="live-monitor-mount"></div>
-      <div id="preset-players"></div>
-      <div id="preset-monitor"></div>
-      <div id="preset-settings"></div>
+      <div id="preset-panel"></div>
     </aside>
 
     <div class="rack" id="preset-editor"></div>
@@ -95,10 +92,7 @@
 
   <section class="tab-pane" id="pane-devices">
     <div class="devices">
-      <div class="section-head">
-        <h2 class="section-title">{{All players}}</h2>
-      </div>
-      <div id="devices-binding-list"></div>
+      <div class="panel" id="devices-binding-list"></div>
       <p class="about"><a href="https://github.com/tom231efa/lyrion-dsp-console" target="_blank" rel="noopener">{{Source code}}</a> · AGPL-3.0</p>
     </div>
   </section>
@@ -122,6 +116,7 @@
 <script src="static/field_effects.js?v=__ASSET_VER__"></script>
 <script src="static/shellac.js?v=__ASSET_VER__"></script>
 <script src="static/models_rules.js?v=__ASSET_VER__"></script>
+<script src="static/filter_styles.js?v=__ASSET_VER__"></script>
 <script src="static/draft.js?v=__ASSET_VER__"></script>
 <script src="static/players.js?v=__ASSET_VER__"></script>
 <script src="static/dsp_preview_math.js?v=__ASSET_VER__"></script>

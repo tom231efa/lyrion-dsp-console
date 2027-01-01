@@ -1,0 +1,13 @@
+fir 1
+# Position 2. 111 taps, the shortest ringing. -2.1 dB at 20 kHz, strong images above 24 kHz. Source samples stay as they are.
+# Frequencies are for 44.1 kHz input. Worked out from the structure of the chip VC24 that Sony published and from measured curves (Stereophile). Not the coefficients of the factory.
+name SCD-1 Plain
+group Sony SCD-1
+order 130
+stage 8 111 16384
+16384 17564 16297 13232 9352 5451 2223 359 0 -1964
+-2600 -2175 -1266 -306 393 532 0 255 280 211
+117 18 -77 -127 0 -194 -208 -178 -137 -89
+-41 -2 0 85 124 136 127 99 54 5
+0 -76 -95 -96 -85 -65 -41 -18 0 38
+68 86 84 60 7 -73
