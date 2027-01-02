@@ -6,7 +6,6 @@
 """
 
 import json
-from pathlib import Path
 import shutil
 import subprocess
 import unittest
@@ -17,11 +16,9 @@ try:
 except ImportError:
     np = None
 
-from tests import test_engine
+from tests import test_engine, texts
 from tests.test_effect_schema import effect_resolver, pipe_constants, resolve
 from tests.test_engine import FULL
-
-PREVIEW = Path(__file__).resolve().parents[1] / "web/dsp_app/static/dsp_preview_math.js"
 
 # Pulse Techniques EQP-1A, Audio Precision plots 4 to 7 in Sound On Sound, December 2018: Hz and dB read off the curves.
 PULTEC_PLOTS = {
@@ -124,11 +121,11 @@ class ConsoleTest(test_engine.EngineTest):
     @staticmethod
     def drawn(rate, at, neve, pultec):
         """The curves of the panel for these settings."""
-        script = """const fs = require('fs'), vm = require('vm'); vm.runInThisContext(fs.readFileSync(process.argv[1], 'utf8'));
-            const [rate, at, neve, pultec] = JSON.parse(process.argv[2]);
-            const n = neve1073PreviewParams({enabled: true, ...neve}, rate), p = pultecPreviewParams({enabled: true, ...pultec}, rate);
+        script = texts.page_code("effect_rules", "dsp_preview_math") + """
+            const [rate, at, neve, pultec] = JSON.parse(process.argv[1]), all = (fid, st) => ({...usual(fid), enabled: true, ...st});
+            const n = neve1073PreviewParams(all('neve_1073', neve), rate), p = pultecPreviewParams(all('pultec_eqp1a', pultec), rate);
             console.log(JSON.stringify([at.map(f => neve1073MagDb(f, rate, n)), at.map(f => pultecMagDb(f, p))]));"""
-        return json.loads(subprocess.run(["node", "-e", script, str(PREVIEW), json.dumps([rate, at, neve, pultec])], capture_output=True, check=True).stdout)
+        return json.loads(subprocess.run(["node", "-e", script, json.dumps([rate, at, neve, pultec])], capture_output=True, check=True).stdout)
 
     @unittest.skipUnless(shutil.which("node"), "needs Node")
     def test_the_panel_draws_what_the_engine_does(self):

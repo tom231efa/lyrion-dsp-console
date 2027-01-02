@@ -9,11 +9,13 @@ import sqlite3
 import threading
 import time
 
+from .method import MIXED
 from .schema import (
     DEFAULT_LUFS_DB,
     DEFAULT_MISS_QUEUE,
     DEFAULT_SCAN_STATUS,
     LUFS_SCHEMA_VERSION,
+    PathConnection,
     SCHEMA_SQL,
     _brir_std_family,
     _ensure_column,
@@ -39,7 +41,7 @@ _LOOKUP_WORKERS_STARTED = False
 _LOOKUP_SEM = threading.Semaphore(4)
 
 
-class _GuardedRoConn(sqlite3.Connection):
+class _GuardedRoConn(PathConnection):
     """Synchronize C-level callback mutation with active query execution to avoid GIL/sqlite3_mutex deadlock."""
 
     def set_trace_callback(self, trace_callback):  # type: ignore[override]
@@ -72,11 +74,12 @@ def recompute_album_lufs(
     generation: int = 1,
     lacking_for_now: bool = False,
 ) -> tuple[float | None, float | None, bool]:
-    """Re-gate album loudness strictly via BS.1770-4 momentary blocks across ALL member tracks. If one lacks its measurement only
-    for now, the value stays for the tracks that it was computed from. Otherwise none of them has one, so that all are played alike."""
+    """Re-gate album loudness strictly via BS.1770-4 momentary blocks across ALL member tracks. One that is silent adds nothing to it.
+    If one lacks its measurement only for now, the value stays for the tracks that it was computed from. Otherwise none of them has
+    one, so that all are played alike."""
     ordered = sorted(member_stats, key=lambda x: x[0])
     manifest_src = json.dumps(ordered, separators=(",", ":"), ensure_ascii=False)
-    manifest_sha = hashlib.sha256(manifest_src.encode("utf-8")).hexdigest()[:32]
+    manifest_sha = hashlib.sha256(manifest_src.encode("utf-8", "surrogateescape")).hexdigest()[:32]
 
     all_energies: list[float] = []
     tps: list[float] = []
@@ -89,7 +92,7 @@ def recompute_album_lufs(
     cap_rate = 0
     if method.startswith("pcm_v2_ar"):
         try:
-            cap_rate = int(method[len("pcm_v2_ar") :])
+            cap_rate = int(method.removesuffix(MIXED)[len("pcm_v2_ar") :])
         except ValueError:
             cap_rate = 0
 
@@ -101,7 +104,13 @@ def recompute_album_lufs(
             "WHERE path=? AND method=? AND size=? AND mtime_ns=?",
             (path, method, size, mtime_ns),
         ).fetchone()
-        if not row or not valid_lufs_pair(row[0], row[1]):
+        brow = conn.execute(
+            "SELECT duration_frames, block_energy_f64le, ino FROM lufs_blocks "
+            "WHERE path=? AND method=? AND size=? AND mtime_ns=?",
+            (path, method, size, mtime_ns),
+        ).fetchone()
+        silent = bool(row and row[0] is None and brow)
+        if not row or not (silent or valid_lufs_pair(row[0], row[1])):
             complete = False
             # Record verified-identity rate from any other method so incomplete native rows still reflect member rates
             if exp_ino > 0:
@@ -138,20 +147,16 @@ def recompute_album_lufs(
             # PCM variant must carry its own verified raw_rate > 0 (never borrow across methods)
             complete = False
 
-        tps.append(float(row[1]))
-        brow = conn.execute(
-            "SELECT duration_frames, block_energy_f64le, ino FROM lufs_blocks "
-            "WHERE path=? AND method=? AND size=? AND mtime_ns=?",
-            (path, method, size, mtime_ns),
-        ).fetchone()
-        if not brow or not brow[1]:
+        if not silent:
+            tps.append(float(row[1]))
+        if not brow:
             complete = False
             continue
         if exp_ino > 0 and int(brow[2] or 0) != exp_ino:
             complete = False
             continue
         ev = unpack_block_energies(brow[1])
-        if not ev or int(brow[0] or 0) != len(ev):
+        if not (ev or silent) or int(brow[0] or 0) != len(ev):
             complete = False
             continue
         all_energies.extend(ev)
@@ -368,7 +373,7 @@ def _parse_member_rates(arow: tuple) -> list[int]:
 
 
 def _desired_pcm_album_method(
-    arow: tuple, pcm_rate_cap: int, player_max_rate: int, require_standard_rates: bool
+    arow: tuple, pcm_rate_cap: int, player_max_rate: int, require_standard_rates: bool, suffix: str
 ) -> tuple[str | None, str]:
     """Resolve the single canonical PCM album method across all members."""
     is_legacy = bool(len(arow) > 7 and arow[7])
@@ -376,14 +381,14 @@ def _desired_pcm_album_method(
     eff_cap = player_max_rate if player_max_rate > 0 else pcm_rate_cap
     if rates:
         tgt = resolve_album_method_for_rates(rates, eff_cap, require_standard_rates)
-        return (tgt, "") if tgt is not None else (None, "album_rate_strategy_mixed")
+        return (tgt + suffix, "") if tgt is not None else (None, "album_rate_strategy_mixed")
     # Pre-v6 or unmigrated complete PCM album rows must defer hit & allow enqueue!
     if is_legacy or int(arow[2] or 0) == 1:
         return None, "album_schema_upgrade_needed"
     return None, "album_incomplete"
 
 
-def _query_on_conn(
+def _query_way(
     conn: sqlite3.Connection,
     file_path: str,
     size: int,
@@ -398,6 +403,7 @@ def _query_on_conn(
     require_standard_rates: bool = False,
 ) -> LufsLookupResult:
     res = LufsLookupResult(method=method)
+    suffix = MIXED if method.endswith(MIXED) else ""
 
     def _check_deadline() -> int:
         return 1 if time.monotonic() >= deadline else 0
@@ -415,27 +421,27 @@ def _query_on_conn(
         if (
             not row_valid
             and track_mode == "album"
-            and method == "pcm_v2_native"
+            and method == "pcm_v2_native" + suffix
             and (pcm_rate_cap > 0 or player_max_rate > 0 or require_standard_rates)
             and time.monotonic() < deadline
         ):
             akey_cand = (str(row[2]) if (row is not None and row[2]) else "") or os.path.dirname(norm_path)
             cand_methods: list[str] = []
             if pcm_rate_cap > 0:
-                cand_methods.append(f"pcm_v2_ar{int(pcm_rate_cap)}")
+                cand_methods.append(f"pcm_v2_ar{int(pcm_rate_cap)}{suffix}")
             if require_standard_rates:
                 for (cm,) in conn.execute(
                     "SELECT method FROM albums_lufs WHERE album_key=? AND complete=1 AND method LIKE 'pcm_v2_ar%'",
                     (akey_cand,),
                 ).fetchall():
-                    if isinstance(cm, str) and cm not in cand_methods:
+                    if isinstance(cm, str) and cm not in cand_methods and cm.endswith(MIXED) == bool(suffix):
                         cand_methods.append(cm)
             for cap_method in cand_methods:
                 if time.monotonic() >= deadline:
                     break
                 arow_cap = _fetch_album_row(conn, akey_cand, cap_method)
                 if arow_cap is not None and int(arow_cap[2] or 0) == 1:
-                    tgt_m, _ = _desired_pcm_album_method(arow_cap, pcm_rate_cap, player_max_rate, require_standard_rates)
+                    tgt_m, _ = _desired_pcm_album_method(arow_cap, pcm_rate_cap, player_max_rate, require_standard_rates, suffix)
                     if tgt_m == cap_method:
                         row_cap, norm_path = _select_track_row(
                             conn, norm_path, file_path, cap_method, int(size), int(mtime_ns), dev, ino, deadline
@@ -488,7 +494,7 @@ def _query_on_conn(
                     return res
             has_cap_ctx = (pcm_rate_cap > 0 or player_max_rate > 0 or require_standard_rates)
             if arow is not None and has_cap_ctx:
-                tgt_m, mix_reason = _desired_pcm_album_method(arow, pcm_rate_cap, player_max_rate, require_standard_rates)
+                tgt_m, mix_reason = _desired_pcm_album_method(arow, pcm_rate_cap, player_max_rate, require_standard_rates, suffix)
                 if tgt_m is None:
                     res.reason = mix_reason
                     return res
@@ -503,11 +509,11 @@ def _query_on_conn(
                         res.reason = "budget_exceeded"
                         return res
                     arow = _fetch_album_row(conn, akey, eff_method)
-            if (arow is None or int(arow[2] or 0) != 1) and eff_method == "pcm_v2_native" and pcm_rate_cap > 0 and time.monotonic() < deadline:
-                cap_method = f"pcm_v2_ar{int(pcm_rate_cap)}"
+            if (arow is None or int(arow[2] or 0) != 1) and eff_method == "pcm_v2_native" + suffix and pcm_rate_cap > 0 and time.monotonic() < deadline:
+                cap_method = f"pcm_v2_ar{int(pcm_rate_cap)}{suffix}"
                 arow_cap = _fetch_album_row(conn, akey, cap_method)
                 if arow_cap is not None and int(arow_cap[2] or 0) == 1:
-                    tgt_m2, _ = _desired_pcm_album_method(arow_cap, pcm_rate_cap, player_max_rate, require_standard_rates)
+                    tgt_m2, _ = _desired_pcm_album_method(arow_cap, pcm_rate_cap, player_max_rate, require_standard_rates, suffix)
                     if tgt_m2 == cap_method:
                         row_cap2, _ = _select_track_row(
                             conn, norm_path, file_path, cap_method, int(size), int(mtime_ns), dev, ino, deadline
@@ -542,6 +548,16 @@ def _query_on_conn(
             conn.rollback()
         except Exception:
             pass
+
+
+def _query_on_conn(conn: sqlite3.Connection, file_path: str, size: int, mtime_ns: int, method: str, track_mode: str, *rest) -> LufsLookupResult:
+    """Beside tracks with more than two channels, one with two has the value of the album that is computed from mixes. If there is
+    none yet, the result names that way, so that the next scan measures in it, and not in one that the others cannot be measured in."""
+    res = _query_way(conn, file_path, size, mtime_ns, method, track_mode, *rest)
+    if res.hit or track_mode != "album" or method.endswith(MIXED):
+        return res
+    beside_mixes = conn.execute("SELECT 1 FROM albums_lufs WHERE album_key=? AND method LIKE ? LIMIT 1", (os.path.dirname(os.path.realpath(file_path)), "%" + MIXED))
+    return _query_way(conn, file_path, size, mtime_ns, method + MIXED, track_mode, *rest) if beside_mixes.fetchone() else res
 
 
 def _lookup_worker_loop() -> None:

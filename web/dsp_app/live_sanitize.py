@@ -4,7 +4,8 @@ import hashlib
 import math
 import re
 
-from .effective_rules import _is_safe_brir_wav
+from hifi_lufs.method import MIXED
+from hifi_pipeline.effect_rules import is_name
 
 _HEX32_RE = re.compile(r"\A[0-9a-f]{32}\Z")
 _MAC12_RE = re.compile(r"\A[0-9a-f]{12}\Z")
@@ -56,7 +57,6 @@ _VALID_IN_FMTS = {
 }
 # Effects that only the pipeline tells of, as in hifi_pipeline/route_plan.py.
 _VALID_UNREPORTED_EFFECTS = {"dsd_plus", "external", "camilladsp", "deemphasis", "quartet_eq", "mojo2_uhd_dsp", "headphone_target", "phase_invert"}
-_VALID_SCAN_STATES = {"idle", "discovering", "running", "done", "failed"}
 
 _VALID_SIDECAR_KINDS = {
     "hyper",
@@ -125,6 +125,8 @@ _TEL_INT_KEYS = (
     "clipped_samples",
     "pcm_clipped_samples",
     "shaper_overloads",
+    "dsd_rate",
+    "dsd_damped",
     "nonfinite_recoveries",
     "tel_seq",
 )
@@ -195,6 +197,7 @@ _TEL_STR_KEYS = (
     "voicing",
     "crossfeed",
     "shaper",
+    "modulator",
     "brir_room",
     "brir_head",
     "brir_wav",
@@ -216,6 +219,11 @@ def _mac12(raw: str) -> str:
     if _MAC12_RE.fullmatch(s):
         return s
     return ""
+
+
+def stream_owner(mac: str, live_route: dict) -> str:
+    """The twelve digits in the names of the files of a stream: of the player that it was begun for, which may have left it since."""
+    return _mac12(str(live_route.get("client") or "")) or _mac12(mac)
 
 
 def _safe_num(val) -> float | None:
@@ -288,10 +296,21 @@ def _sanitize_fmt(val: object, allowed: set[str] | None = None) -> str | None:
     return s
 
 
+def _surround_of(sidecar: dict) -> dict:
+    """How many channels the file has and how they are played, for more than two."""
+    channels, way, sent = (sidecar.get(key) for key in ("source_channels", "surround", "channels"))
+    if type(channels) is not int or not 3 <= channels <= 64:
+        return {}
+    if way == "discrete" and type(sent) is int and sent in (6, 8):
+        return {"source_channels": channels, "surround": way, "channels": sent}
+    return {"source_channels": channels, "surround": way} if way in ("mix", "room") else {}
+
+
 def _is_valid_lufs_method_tag(val: object) -> bool:
     """Exact parity with scripts/hifi_lufs/measure.py:is_valid_method_tag."""
     if not isinstance(val, str) or not val or len(val) > 64 or not val.isascii():
         return False
+    val = val.removesuffix(MIXED)
     if val == "pcm_v2_native":
         return True
     m_ar = _RE_PCM_AR_TAG.fullmatch(val)
@@ -367,7 +386,7 @@ def _validate_and_sanitize_telemetry(tel: dict, sidecar: dict) -> tuple[dict | N
             if k == "brir_wav":
                 if v is None or v == "":
                     out[k] = v
-                elif _is_safe_brir_wav(v):
+                elif is_name("room", v):
                     out[k] = v
                 else:
                     return None, "telemetry_invalid_wav"
@@ -400,6 +419,7 @@ def _validate_and_sanitize_telemetry(tel: dict, sidecar: dict) -> tuple[dict | N
         if is_dsd_in != sv_lm.startswith("dsd_"):
             return None, "sidecar_invalid_str"
     out["loudness_method"] = sv_lm
+    sv_lm = sv_lm.removesuffix(MIXED)  # the rates below are the same for a mix
     if "loudness_prevent_clipping" not in sidecar:
         return None, "sidecar_invalid_bool"
     pclip = sidecar.get("loudness_prevent_clipping")
@@ -472,18 +492,23 @@ def _validate_and_sanitize_telemetry(tel: dict, sidecar: dict) -> tuple[dict | N
     if tmode not in ("off", "track", "album"):
         return None, "telemetry_invalid_str"
     # Cross-check loudness_method rate against actual dec_rate & raw_rate
-    sc_dec_rate = _safe_nonneg_int(sidecar.get("dec_rate"), 0) or 0
     sc_raw_rate = _safe_nonneg_int(sidecar.get("raw_rate"), 0) or 0
+    sc_dec_rate = _safe_nonneg_int(sidecar.get("dec_rate"), 0) or 0
     sc_out_fmt_chk = _sanitize_fmt(sidecar.get("out_fmt"), _VALID_OUT_FMTS)
-    if sc_in_fmt and sc_dec_rate > 0:
+    sc_lm_rate = _safe_nonneg_int(sidecar.get("measured_rate"), sc_dec_rate)
+    # A file whose own rate FLAC cannot hold is decoded at another one, but measured at its own.
+    beyond_flac = sc_out_fmt_chk == "flc" and sc_raw_rate > 65535 and sc_raw_rate % 10 != 0
+    if sc_lm_rate != sc_dec_rate and not (beyond_flac and sc_lm_rate == sc_raw_rate):
+        return None, "sidecar_invalid_rate"
+    if sc_in_fmt and sc_lm_rate > 0:
         if sc_in_fmt in ("dsf", "dff"):
-            if _method_tag_rate(sv_lm) != sc_dec_rate:
+            if _method_tag_rate(sv_lm) != sc_lm_rate:
                 return None, "sidecar_invalid_str"
         else:
             if sc_raw_rate < 8000:
                 return None, "sidecar_invalid_rate"
-            if sc_dec_rate != sc_raw_rate:
-                if sv_lm != f"pcm_v2_ar{sc_dec_rate}":
+            if sc_lm_rate != sc_raw_rate:
+                if sv_lm != f"pcm_v2_ar{sc_lm_rate}":
                     return None, "sidecar_invalid_str"
             else:
                 mr_chk = out["loudness_miss_reason"]
@@ -492,10 +517,10 @@ def _validate_and_sanitize_telemetry(tel: dict, sidecar: dict) -> tuple[dict | N
                 # Custom BRIR + DSF still aligns mixed PCM albums onto standard validated BRIR rates (runner.py:536)
                 custom_brir_dsf = (
                     sc_out_fmt_chk == "dsf"
-                    and sc_dec_rate in _CUSTOM_BRIR_DSF_SWITCH_RATES
+                    and sc_lm_rate in _CUSTOM_BRIR_DSF_SWITCH_RATES
                     and isinstance(sc_brir_wav, str)
                     and bool(sc_brir_wav)
-                    and _is_safe_brir_wav(sc_brir_wav)
+                    and is_name("room", sc_brir_wav)
                     and bool(out.get("brir_active"))
                     and out.get("brir_room") == "custom"
                     and out.get("brir_wav") == sc_brir_wav
@@ -511,7 +536,7 @@ def _validate_and_sanitize_telemetry(tel: dict, sidecar: dict) -> tuple[dict | N
                     )
                 )
                 if can_album_switch:
-                    if sv_lm not in ("pcm_v2_native", f"pcm_v2_ar{sc_dec_rate}"):
+                    if sv_lm not in ("pcm_v2_native", f"pcm_v2_ar{sc_lm_rate}"):
                         return None, "sidecar_invalid_str"
                 elif sv_lm != "pcm_v2_native":
                     return None, "sidecar_invalid_str"
@@ -663,7 +688,7 @@ def _sanitize_telemetry(tel: dict, sidecar: dict) -> dict:
                 v = tel[k]
                 if v is None or v == "":
                     out[k] = v
-                elif _is_safe_brir_wav(v):
+                elif is_name("room", v):
                     out[k] = v
             else:
                 sv = _sanitize_str(tel[k], 64)

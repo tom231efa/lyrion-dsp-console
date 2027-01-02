@@ -12,14 +12,14 @@ struct BiquadSpec {
     double gain_db = 0.0;
     double q = 1.0;
     bool enabled = true;
-    int channels = 3; // 1 = left, 2 = right
+    int channels = 7; // 1 = left, 2 = right, 4 = those of other pairs of loudspeakers
 };
 
 // 80-bit extended-precision DF-II Transposed Biquad (prevents high-rate low-pole rounding drift)
 struct BiquadFilter {
     long double b0 = 1.0L, b1 = 0.0L, b2 = 0.0L;
     long double a1 = 0.0L, a2 = 0.0L;
-    int channels = 3;
+    int channels = 7;
     long double z1[2] = {0.0L, 0.0L};
     long double z2[2] = {0.0L, 0.0L};
 
@@ -105,17 +105,25 @@ struct BiquadFilter {
     }
 };
 
-// The channels that the rules after "Channel: ..." are for, as in Equalizer APO. This is stereo, so others have no signal.
+// The channels that the rules after "Channel: ..." are for, as in Equalizer APO. Of other pairs only "ALL" speaks.
 inline int parse_peq_channels(std::string names) {
     std::transform(names.begin(), names.end(), names.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
     std::istringstream in(names.substr(0, names.find('#')));
     int channels = 0;
     for (std::string name; in >> name;) {
-        if (name == "ALL") channels = 3;
+        if (name == "ALL") channels = 7;
         else if (name == "L" || name == "1") channels |= 1;
         else if (name == "R" || name == "2") channels |= 2;
     }
     return channels;
+}
+
+// A line with points in place of decimal commas. In "1,000 Hz" the comma may stand for thousands, and so may the point in "1.000 Hz"
+// where other numbers have a comma. Such a line stays as it is and is not understood.
+inline std::string with_decimal_points(const std::string& line) {
+    if (line.find(',') == std::string::npos) return line;
+    static const std::regex thousands(R"((?:Fc|^\w{1,5})\s+[-+]?[0-9]+[.,][0-9]{3})", std::regex::icase), comma(R"((\s[-+]?[0-9]+),([0-9]+)(?![0-9.,]))");
+    return std::regex_search(line, thousands) ? line : std::regex_replace(line, comma, "$1.$2");
 }
 
 inline std::vector<BiquadSpec> load_peq_file(const std::string& path, double fs) {
@@ -123,11 +131,11 @@ inline std::vector<BiquadSpec> load_peq_file(const std::string& path, double fs)
     std::ifstream in(path);
     if (!in) return specs;
     const std::regex rew_re(
-        R"((?:Filter\s+\d+:\s+|^Filter\s*:\s*)(ON|OFF)\s+(PK|PEQ|LS|HS|LSC|HSC|LP|HP|NOTCH)\s+Fc\s+([0-9.]+)\s*Hz\s*(?:Gain\s+([-+0-9.]+)\s*dB)?\s*(?:Q\s+([0-9.]+))?)",
+        R"((?:Filter\s+\d+:\s+|^Filter\s*:\s*)(ON|OFF)\s+(PK|PEQ|LS|HS|LSC|HSC|LP|HP|NOTCH|NO)\s+Fc\s+([0-9.]+)\s*Hz\s*(?:Gain\s+([-+0-9.]+)\s*dB)?\s*(?:Q\s+([0-9.]+))?)",
         std::regex::icase);
     const std::regex octaves_re(R"(^\s*BW\s+Oct\s+([0-9.]+))", std::regex::icase);
     const std::regex channel_re(R"(^Channel\s*:(.*))", std::regex::icase);
-    int channels = 3;
+    int channels = 7;
     std::string line;
     for (bool top = true; std::getline(in, line); top = false) {
         size_t first_non_ws = line.find_first_not_of(" \t\r\n");
@@ -140,7 +148,7 @@ inline std::vector<BiquadSpec> load_peq_file(const std::string& path, double fs)
         std::smatch m;
         if (std::regex_search(rule, m, channel_re)) {
             channels = parse_peq_channels(m[1].str());
-        } else if (std::regex_search(rule, m, rew_re)) {
+        } else if (rule = with_decimal_points(rule); std::regex_search(rule, m, rew_re)) {
             BiquadSpec s;
             std::string state = m[1].str();
             std::transform(state.begin(), state.end(), state.begin(),
@@ -154,7 +162,9 @@ inline std::vector<BiquadSpec> load_peq_file(const std::string& path, double fs)
             };
             s.type = m[2].str();
             std::transform(s.type.begin(), s.type.end(), s.type.begin(), ::toupper);
-            s.q = 0.7071;
+            const bool apo_notch = s.type == "NO"; // that of Equalizer APO, which has a Q of 30 unless the file says more
+            if (apo_notch) s.type = "NOTCH";
+            s.q = apo_notch ? 30.0 : 0.7071;
             if (!number(m[3].str(), s.freq) || (m[4].matched && !number(m[4].str(), s.gain_db))
                 || (m[5].matched && !number(m[5].str(), s.q))) {
                 std::cerr << "hyper-sinc: invalid number in PEQ rule, ignoring line\n";
@@ -162,7 +172,7 @@ inline std::vector<BiquadSpec> load_peq_file(const std::string& path, double fs)
             }
             s.channels = channels;
             std::string rest = m.suffix().str();
-            if (std::smatch bw; !m[5].matched && (s.type == "PK" || s.type == "PEQ") && std::regex_search(rest, bw, octaves_re)) {
+            if (std::smatch bw; !m[5].matched && (s.type == "PK" || s.type == "PEQ" || apo_notch) && std::regex_search(rest, bw, octaves_re)) {
                 double octaves;
                 const double w = 2.0 * PI * s.freq / fs;
                 if (number(bw[1].str(), octaves) && octaves > 0.0 && s.freq > 0.0 && w < PI) {
@@ -172,15 +182,16 @@ inline std::vector<BiquadSpec> load_peq_file(const std::string& path, double fs)
             }
             specs.push_back(s);
             const size_t extra = rest.find_first_not_of(" \t\r\n");
-            if (extra != std::string::npos && rest[extra] != '#') { // e.g. a decimal comma
+            if (extra != std::string::npos && rest[extra] != '#') {
                 std::cerr << "hyper-sinc: PEQ line only partly understood, ignored: " << rest.substr(extra, 80) << "\n";
             }
         } else {
-            std::istringstream iss(trimmed);
+            std::istringstream iss(with_decimal_points(trimmed));
             std::string t;
             double f = 0, g = 0, q = 0.7071;
             if (iss >> t >> f >> g >> q) {
                 std::transform(t.begin(), t.end(), t.begin(), ::toupper);
+                if (t == "NO") t = "NOTCH";
                 if (t == "PK" || t == "PEQ" || t == "LS" || t == "LSC" ||
                     t == "HS" || t == "HSC" || t == "LP" || t == "HP" || t == "NOTCH") {
                     if (channels) specs.push_back({t, f, g, q, true, channels});

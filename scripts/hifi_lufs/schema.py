@@ -1,5 +1,6 @@
 """SQLite WAL schema, migration, BS.1770-4 block gating, and rate-family helpers for hifi_lufs."""
 
+from collections.abc import Iterable
 import math
 import os
 from pathlib import Path
@@ -83,6 +84,15 @@ CREATE TABLE IF NOT EXISTS lufs_not_in_album (
 );
 
 
+-- Of each file, also of those that have not been measured.
+CREATE TABLE IF NOT EXISTS lufs_channels (
+  path TEXT PRIMARY KEY,
+  size INTEGER NOT NULL,
+  mtime_ns INTEGER NOT NULL,
+  ino INTEGER NOT NULL,
+  channels INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS lufs_pending_albums (
   album_key TEXT NOT NULL,
   method TEXT NOT NULL,
@@ -90,6 +100,38 @@ CREATE TABLE IF NOT EXISTS lufs_pending_albums (
   PRIMARY KEY (album_key, method)
 );
 """
+
+
+_BYTES = "bytes:"  # starts a path that is not UTF-8. All others start with a slash.
+
+
+def _stored(value: object) -> object:
+    if isinstance(value, str) and not value.isascii():
+        try:
+            value.encode()
+        except UnicodeEncodeError:
+            return _BYTES + value.encode("utf-8", "surrogateescape").decode("latin-1")
+    return value
+
+
+def _named(raw: bytes) -> str:
+    text = raw.decode()
+    return text.removeprefix(_BYTES).encode("latin-1").decode("utf-8", "surrogateescape") if text.startswith(_BYTES) else text
+
+
+class PathConnection(sqlite3.Connection):
+    """A file name need not be UTF-8, but text in SQLite must be. So a path that is not is stored with a character for each of its
+    bytes, and a mark before them."""
+
+    def __init__(self, *args, **options) -> None:
+        super().__init__(*args, **options)
+        self.text_factory = _named
+
+    def execute(self, sql: str, values: Iterable = ()) -> sqlite3.Cursor:
+        return super().execute(sql, tuple(map(_stored, values)))
+
+    def executemany(self, sql: str, rows: Iterable[Iterable]) -> sqlite3.Cursor:
+        return super().executemany(sql, (tuple(map(_stored, row)) for row in rows))
 
 
 def resolve_db_path(db_path: str | None = None) -> str:
@@ -191,7 +233,7 @@ def open_rw(db_path: str | None = None, timeout: float = 5.0) -> sqlite3.Connect
     parent = os.path.dirname(os.path.abspath(path))
     if parent:
         os.makedirs(parent, exist_ok=True)
-    conn = sqlite3.connect(path, timeout=timeout)
+    conn = sqlite3.connect(path, timeout=timeout, factory=PathConnection)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA foreign_keys=ON")
@@ -380,13 +422,17 @@ def upsert_track_lufs(
             conn.execute("DELETE FROM lufs_blocks WHERE path=? AND method=?", (path, method))
 
 
+# Of those in lufs_variants v. A silent track has no loudness, but its blocks are noted.
+MEASURED = "(track_lufs IS NOT NULL OR EXISTS (SELECT 1 FROM lufs_blocks b WHERE b.path=v.path AND b.method=v.method))"
+
+
 def count_cached_stats(db_path: str | None = None) -> dict:
     """The measured tracks and albums that are in the library now, for the console. Raises an error when they cannot be read."""
     path = resolve_db_path(db_path)
     try:
         os.stat(path)
     except FileNotFoundError:
-        return {"db_exists": False, "tracks": 0, "variants": 0, "albums": 0, "missing": 0}
+        return {"db_exists": False, "tracks": 0, "variants": 0, "albums": 0, "missing": 0, "median_lufs": None, "range_lufs": None}
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=0.2)
     try:
         conn.execute("BEGIN")
@@ -395,7 +441,7 @@ def count_cached_stats(db_path: str | None = None) -> dict:
         here = "path NOT IN (SELECT path FROM lufs_missing)" if noted else "1"
         t_all, t_cnt, v_cnt = conn.execute(
             f"SELECT COUNT(DISTINCT path), COUNT(DISTINCT CASE WHEN {here} THEN path END), COALESCE(SUM({here}), 0) "
-            "FROM lufs_variants WHERE track_lufs IS NOT NULL"
+            f"FROM lufs_variants v WHERE {MEASURED}"
         ).fetchone()
         albums = "SELECT COUNT(DISTINCT a.album_key) FROM lufs_variants v JOIN albums_lufs a ON a.album_key=v.album_key AND a.method=v.method "
         if noted:  # those of which a track is there that uses the value
@@ -404,6 +450,11 @@ def count_cached_stats(db_path: str | None = None) -> dict:
         if noted:
             albums += f" AND n.path IS NULL AND v.{here}"
         a_cnt = conn.execute(albums).fetchone()[0]
-        return {"db_exists": True, "tracks": t_cnt, "variants": v_cnt, "albums": a_cnt, "missing": t_all - t_cnt}
+        # Measured in two ways, a track is about as loud in both.
+        loudness = sorted(v for (v,) in conn.execute(f"SELECT AVG(track_lufs) FROM lufs_variants WHERE track_lufs IS NOT NULL AND {here} GROUP BY path"))
+        middle = loudness[(len(loudness) - 1) // 2:len(loudness) // 2 + 1]
+        return {"db_exists": True, "tracks": t_cnt, "variants": v_cnt, "albums": a_cnt, "missing": t_all - t_cnt,
+                "median_lufs": round(sum(middle) / len(middle), 1) if middle else None,
+                "range_lufs": [round(loudness[0], 1), round(loudness[-1], 1)] if loudness else None}
     finally:
         conn.close()

@@ -84,5 +84,11 @@ for kind in ("s8", "s16be", "s24be", "s32be", "s16le", "s24le"):
     both("ffmpeg", *raw, "-ac", "1", "-f", kind, "-", given=sound)
 for rate in (8000, 22050, 44100, 48000):
     both("ffmpeg", *raw, "-ar", str(rate), "-ac", "2", "-c:a", "libmp3lame", "-b:a", "320k", "-f", "mp3", "-", given=sound)
+(box / "pair").write_bytes(sound[:600000])
+one = ("-f", "s24le", "-ar", "192000", "-ac", "2", "-i", box / "pair")
+merged = "[0:a][1:a][2:a]amerge=inputs=3,pan=5.1|c0=1.0*c0|c1=1.0*c1|c2=1.0*c2|c3=0*c0|c4=1.0*c4|c5=1.0*c5"
+both("ffmpeg", *one, *one, *one, "-filter_complex", merged, "-c:a", "flac", "-compression_level", "0", "-f", "flac", "-")
+mixed = "aformat=sample_fmts=dblp,pan=stereo|c0=1.0*c4+0.7071067811865476*c2|c1=1.0*c5+0.7071067811865476*c2"
+both("ffmpeg", "-i", box / "flac-six.flac", "-af", mixed, "-ac", "2", "-f", "f32le", "-")
 print(f"{len(list(box.iterdir()))} files, {runs} runs of each, different: {bad or 'none'}")
 sys.exit(bool(bad))

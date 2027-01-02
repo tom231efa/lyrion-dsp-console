@@ -215,9 +215,11 @@ inline void spread_edges(Arrival& a, int count, double seconds, double share, ui
 // Mirror images of both loudspeakers up to `max_range`; the two direct sounds come first. Reflected images move by up
 // to 8 cm per axis, which breaks up the sweeping echoes of a perfect box (randomised image method). Both loudspeakers
 // share the pattern, mirrored: shifting them independently would leave a phantom centre less coherent at the two ears
-// than in any of the six measured listening rooms used as reference.
+// than in any of the six measured listening rooms used as reference. The console and the ceiling of the reference room
+// are known from loudspeakers in front only.
 inline std::vector<Arrival> mirror_images(const RoomModel& m, const Acoustics& ac, double angle_deg, double max_range, double max_late) {
     constexpr int kParts = 12;
+    const bool known = m.reference && angle_deg <= 45.0;
     const double az = angle_deg * kPi / 180.0;
     const double len[3] = {m.x, m.y, m.z};
     const double head[3] = {m.x * m.listener_x, m.ry, m.rz};
@@ -270,14 +272,14 @@ inline std::vector<Arrival> mirror_images(const RoomModel& m, const Acoustics& a
                     }
                     // CR7 array: overhead arrival at 4.06 ms, further energy above the
                     // monitors. Share and width inferred from the 4–20 ms peak statistics.
-                    if (m.reference && i == 0 && j == 0 && k == 1) spread_edges(im, 32, 0.00255, 0.46, 17347, 123, 124);
+                    if (known && i == 0 && j == 0 && k == 1) spread_edges(im, 32, 0.00255, 0.46, 17347, 123, 124);
                     if (direct) out.insert(out.begin() + (side ? 1 : 0), im);
                     else out.push_back(im);
                 }
             }
         }
     }
-    if (m.reference) {
+    if (known) {
         // CR7 array: a weak arrival from below the monitor at about 0.6 ms, strongest around 2–4 kHz.
         // Effective path gain already includes propagation and directivity. Roll off below the finite
         // reflector's transition (Christensen & Rindel 2005, Fig. 5), not a second infinite floor.

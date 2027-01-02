@@ -95,7 +95,6 @@ async function submitRecoveryConfig() {
     const { r, res } = saved;
     if (r.ok && (res.ok || res.saved === true)) {
       RECOVERY_DIGEST = '';
-      COMMITTED_HEADROOM_MODE.clear();
       toast(res.message || tr('Configuration repaired; normal editing has been restored'), !res.ok);
       await refreshState(true);
       return;

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
+from tests import texts
 from tests.test_engine import FULL, EngineTest
 
 STATIC = Path(__file__).resolve().parents[1] / "web/dsp_app/static"
@@ -226,18 +227,17 @@ class TurntableTest(EngineTest):
     @unittest.skipUnless(shutil.which("node"), "needs Node")
     def test_panel_reading_of_the_flutter_follows_the_groove_slider(self):
         code = """
-            const fs = require('fs'), vm = require('vm'), [root, catalog] = process.argv.slice(1), shown = {};
+            const fs = require('fs'), vm = require('vm'), [controller, catalog, page] = JSON.parse(fs.readFileSync(0)), shown = {};
             global.window = { location: { search: '', hostname: 'localhost', href: 'http://localhost/' } };
             global.document = {
                 getElementById: id => shown[id] ??= { style: {}, classList: { toggle() {}, add() {} }, setAttribute() {}, removeAttribute() {} },
                 querySelectorAll: () => [],
             };
-            const load = name => fs.readFileSync(`${root}/${name}.js`, 'utf8');
-            for (const name of ['zh_CN', 'i18n', 'field_effects', 'models_rules', 'dsp_preview_math', 'shellac', 'curve_view', 'effect_actions', 'effect_bodies']) vm.runInThisContext(load(name));
-            for (const name of ['syncAutoHeadroom', 'isEditableState']) vm.runInThisContext(load('app_controller').match(new RegExp(`^function ${name}\\\\(.*?^}`, 'ms'))[0]);
+            vm.runInThisContext(page);
+            for (const name of ['syncAutoHeadroom', 'isEditableState']) vm.runInThisContext(controller.match(new RegExp(`^function ${name}\\\\(.*?^}`, 'ms'))[0]);
             global.setDirty = () => {};
             global.st = { enabled: true, model: 'lp12_mc', groove: 0 };
-            global.effects_catalog = JSON.parse(fs.readFileSync(catalog, 'utf8')).effects;
+            global.effects_catalog = JSON.parse(catalog).effects;
             vm.runInThisContext("STATE = { effects_catalog, config: { presets: { [ACTIVE_PRESET]: { headroom_db: -4.5, effects: { turntable_vinyl: st } } } } }");
             const read = (wow, groove) => {
                 st.wow = wow;
@@ -246,7 +246,9 @@ class TurntableTest(EngineTest):
                         document.getElementById('fv-turntable_vinyl-tracking').textContent];
             };
             console.log(JSON.stringify([read(0.5, 1), read(0.5, 0), read(0, 0.4)]));"""
-        out = subprocess.run(["node", "-e", code, str(STATIC), str(STATIC.parents[2] / "configs/effects.json")], capture_output=True, text=True, check=True).stdout
+        read = [(STATIC / "app_controller.js").read_text(), (STATIC.parents[2] / "configs/effects.json").read_text(),
+                texts.page_code("zh_CN", "i18n", "effect_rules", "field_effects", "models_rules", "dsp_preview_math", "shellac", "brir_preview", "curve_view", "effect_actions", "effect_bodies")]
+        out = subprocess.run(["node", "-e", code], input=json.dumps(read), capture_output=True, text=True, check=True).stdout
         readings = json.loads(out)
         for shown, meant, _ in readings:
             self.assertEqual(shown, meant)

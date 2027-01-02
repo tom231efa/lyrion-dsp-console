@@ -78,9 +78,19 @@ inline size_t correction_tail_frames(const std::string& wav, int target_fs) {
     return r.len + r.pad - 1;
 }
 
+// The rate at which a stereo track would be in the room that more channels are in at the input.
+inline int stereo_room_rate(const UpsamplerConfig& cfg) {
+    UpsamplerConfig stereo = cfg;
+    stereo.brir = cfg.surround;
+    return plan_rates(stereo).F_ana;
+}
+
 // Output frames a room keeps ringing after the last input sample.
 inline uint64_t tail_output_frames(const UpsamplerConfig& cfg) {
     const RatePlan plan = plan_rates(cfg);
+    if (cfg.surround.active()) {
+        return static_cast<uint64_t>(brir::Surround::tail_length(cfg.surround, cfg.in_rate, stereo_room_rate(cfg), cfg.brir_dir)) * static_cast<uint64_t>(plan.L);
+    }
     if (!cfg.brir.active()) {
         return static_cast<uint64_t>(correction_tail_frames(cfg.conv_wav, cfg.in_rate)) * static_cast<uint64_t>(plan.L);
     }

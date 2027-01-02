@@ -50,6 +50,7 @@
 <link rel="stylesheet" href="static/console.css?v=__ASSET_VER__">
 <link rel="stylesheet" href="static/monitor.css?v=__ASSET_VER__">
 <link rel="stylesheet" href="static/effects.css?v=__ASSET_VER__">
+<link rel="stylesheet" href="static/loudness.css?v=__ASSET_VER__">
 </head>
 <body>
 
@@ -58,6 +59,7 @@
   <nav class="tabbar" id="main-tabbar" role="tablist" aria-label="{{Page navigation}}">
     <button type="button" class="tab active" role="tab" aria-selected="true" data-action="switch-tab" data-tab="rack">{{Sound}}</button>
     <button type="button" class="tab" role="tab" aria-selected="false" data-action="switch-tab" data-tab="devices">{{Players}}</button>
+    <button type="button" class="tab" role="tab" aria-selected="false" data-action="switch-tab" data-tab="scan">{{Loudness}}</button>
     <span class="tab-indicator" id="tab-indicator" aria-hidden="true"></span>
   </nav>
   <div class="topbar-actions">
@@ -96,6 +98,25 @@
       <p class="about"><a href="https://github.com/tom231efa/lyrion-dsp-console" target="_blank" rel="noopener">{{Source code}}</a> · AGPL-3.0</p>
     </div>
   </section>
+
+  <section class="tab-pane" id="pane-scan">
+    <div class="scan">
+      <div class="panel">
+        <div class="section-head">
+          <h2 class="section-title">{{Scan status}} <span class="badge" id="scan-state"></span></h2>
+          <div class="btn-row" id="scan-actions">
+            <button type="button" class="btn btn-sm btn-ghost" data-action="scan-start" data-scope="library" data-force="1" hidden>{{Rescan all}}</button>
+            <button type="button" class="btn btn-sm" data-action="scan-start" data-scope="missing" hidden>{{Scan new tracks}}</button>
+            <button type="button" class="btn btn-sm" data-action="scan-stop" hidden>{{Stop}}</button>
+          </div>
+        </div>
+        <div class="live-progress" id="scan-bar" hidden><div class="live-progress-fill" id="scan-bar-fill"></div></div>
+        <dl class="facts" id="scan-facts"></dl>
+      </div>
+      <div class="panel" id="scan-plan"></div>
+      <div class="panel" id="scan-failures" hidden></div>
+    </div>
+  </section>
 </main>
 
 <footer class="bottom-bar">
@@ -113,6 +134,7 @@
 <div id="toast" role="status" aria-live="polite"></div>
 
 <script src="static/i18n.js?v=__ASSET_VER__"></script>
+<script src="static/effect_rules.js?v=__ASSET_VER__"></script>
 <script src="static/field_effects.js?v=__ASSET_VER__"></script>
 <script src="static/shellac.js?v=__ASSET_VER__"></script>
 <script src="static/models_rules.js?v=__ASSET_VER__"></script>
@@ -129,6 +151,7 @@
 <script src="static/preset_order.js?v=__ASSET_VER__"></script>
 <script src="static/recovery.js?v=__ASSET_VER__"></script>
 <script src="static/live_monitor.js?v=__ASSET_VER__"></script>
+<script src="static/loudness.js?v=__ASSET_VER__"></script>
 <script src="static/effect_actions.js?v=__ASSET_VER__"></script>
 <script src="static/app_controller.js?v=__ASSET_VER__"></script>
 </body>

@@ -107,6 +107,36 @@ print encode_json([\@out, \@asked]);
 """)
         self.assertEqual(got, [["[hifi-pipeline] wav", "-", "[hifi-pipeline] mp3"], ["wav", None, "mp3"]])
 
+    def test_raw_samples_are_never_taken_for_more_channels_or_a_lower_rate(self):
+        """LMS tells the player the rate and the channels of the file, and raw samples say nothing else."""
+        got = run_perl("raw", code=PERL_PLUGIN + r"""
+our ($channels, $cap);
+sub Slim::Player::Song::master { $_[0] }
+sub Slim::Player::Song::currentTrack { $_[0] }
+sub Slim::Player::Song::samplerate { 96000 }
+sub Slim::Player::Song::channels { $channels }
+sub Slim::Player::CapabilitiesHelper::samplerateLimit { 0 }
+sub Slim::Player::CapabilitiesHelper::supportedFormats { qw(pcm mp3) }
+sub Slim::Player::TranscodingHelper::_rateLimit { 0 }
+sub Slim::Player::TranscodingHelper::getConvertCommand2 {
+    my $format = $_[5] // 'pcm';
+    return { command => "[hifi-pipeline] $format", streamformat => $format };
+}
+%OURS = (x => '[hifi-pipeline]');
+local *Plugins::HiFiDSPCaps::Plugin::_loadProfiles = sub { {} };
+local *Plugins::HiFiDSPCaps::Plugin::_effectiveGroupMaxRate = sub { $cap };
+local *Plugins::HiFiDSPCaps::Plugin::_recordLiveRoute = sub { $_[2] };
+local *Plugins::HiFiDSPCaps::Plugin::_clearLiveRoute = sub {};
+local *Plugins::HiFiDSPCaps::Plugin::_desiredContainerForClient = sub { ('wav', 0, 'p', 1) };
+my $song = bless {}, 'Slim::Player::Song';
+$p->initPlugin;
+my @out = map { ($channels, $cap, my $format) = @$_; (Slim::Player::TranscodingHelper::getConvertCommand2($song, 'flc', ['I', 'F'], [], [], $format) || {})->{command} }
+    [2, 0], [undef, 0], [6, 0], [2, 48000], [2, 0, 'pcm'], [6, 0, 'pcm'], [6, 0, 'mp3'];
+print encode_json(\@out);
+""")
+        pcm, mp3 = "[hifi-pipeline] pcm", "[hifi-pipeline] mp3"
+        self.assertEqual(got, [pcm, pcm, mp3, mp3, pcm, None, mp3])
+
     def test_lms_keeps_its_own_rules_for_what_is_not_ours(self):
         """LMS numbers rules of one kind as it reads them, and looks at no further one after a rule that is switched off."""
         got = run_perl("lms", code=PERL_PLUGIN + r"""
@@ -201,7 +231,7 @@ local *Plugins::HiFiDSPCaps::Plugin::_lrOnPlaylistEvent = sub { push @said, $_[1
 for (1, 0) { $stopped = $_; Plugins::HiFiDSPCaps::Plugin::_onPlaylistEvent(Request->new) }
 print encode_json(\@said);
 """)
-        self.assertEqual(got, ["forgotten", 1, 0])
+        self.assertEqual(got, [1, "forgotten", 0])
 
     def test_rules_change_without_a_restart_and_partial_loads_are_refused(self):
         result = run_perl("rules", code=r"""

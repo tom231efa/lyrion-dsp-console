@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+from typing import BinaryIO
 
 from . import constants
 from .constants import SignalController, _unblock_child_signals, defer_signals
@@ -77,8 +78,8 @@ def _work_of(pid: int) -> tuple[float, int]:
 
 def _watch_modulator(pid: int, dsd_rate: int, tell: Callable[[float], None]) -> None:
     """Tells how many seconds of DSD sox-dsd makes in a second of work, again after each second of it, until it ends. Waiting for
-    the engine or the player is no work. Its two threads make a channel each, so that the busiest one counts; what they wait for
-    each other is not in it: 3 to 5 percent, up to 40 where they have to share a processor."""
+    the engine or the player is no work. Its threads all work at the same time, each at one step for one channel, so that the busiest
+    one counts; what they wait for each other is not in it: about 5 percent, up to 15 with fewer than four processors."""
     worked = made = audio = work = 0.0  # the last two fade out over about 20 s of audio, as in the engine
     with contextlib.suppress(OSError, ValueError):
         while True:
@@ -104,8 +105,8 @@ def _wait_for_file(writer: subprocess.Popen, sigctl: SignalController, out: int 
     return True
 
 
-def count_frames(decoder: subprocess.Popen, sigctl: SignalController, out: int = 1) -> int:
-    """How many stereo frames of 32 bits a decoder puts out. Raises BrokenPipeError when nobody waits for them any more,
+def count_frames(decoder: subprocess.Popen, sigctl: SignalController, out: int = 1, channels: int = 2) -> int:
+    """How many frames of 32-bit samples a decoder puts out. Raises BrokenPipeError when nobody waits for them any more,
     and ValueError when it fails."""
     size = 0
     with decoder.stdout as pipe:
@@ -122,9 +123,9 @@ def count_frames(decoder: subprocess.Popen, sigctl: SignalController, out: int =
             size += len(chunk)
     if not _wait_for_file(decoder, sigctl, out):
         raise BrokenPipeError
-    if decoder.returncode != 0 or not size or size % 8:
+    if decoder.returncode != 0 or not size or size % (4 * channels):
         raise ValueError("the length of the track cannot be told")
-    return size // 8
+    return size // (4 * channels)
 
 
 def _read_exact(stream, n: int) -> bytes:
@@ -186,7 +187,7 @@ def splice_dsf_start(path: str, before: bytes, hiss: bool = False) -> None:
 
 
 def crop_dsf_end(path: str, surplus_bits: int, keep: str = "") -> bool:
-    """Shorten a DSF file written by sox-dsd by `surplus_bits` bits per channel, whose beginning goes to `keep`."""
+    """Shorten a DSF file of a whole track by `surplus_bits` bits per channel, whose beginning goes to `keep`."""
     if not _validate_generated_dsf(path):
         return False
     with open(path, "r+b") as f:
@@ -225,11 +226,11 @@ def _stream_patched_dsf(
     _stdout_broken_flag: list[bool] | None = None,
 ) -> bool:
     """
-    Validate and patch sox-dsd's non-seekable stdout DSF header ONLY when exact est_dsd_bits > 0
+    Validate and patch the DSF header that a modulator wrote to a pipe ONLY when exact est_dsd_bits > 0
     is proven. Strictly rejects contradictory headers, emits 0 bytes on <=1-block truncation,
     and ALWAYS holds back the final audio block pair (8192 B) plus ALL trailing metadata until
     EOF + format/ID3 checks + upstream/downstream exit codes + engine frame-count proof succeed.
-    sox-dsd delivers `surplus_bits` more than est_dsd_bits; they belong to the next track and go to `_next_out` instead,
+    It delivers `surplus_bits` more than est_dsd_bits; they belong to the next track and go to `_next_out` instead,
     as arguments for keep_start_of_next.
     `before` is what the previous conversion has kept of this track.
     """
@@ -419,7 +420,7 @@ def _stream_patched_dsf(
 
 
 def _validate_generated_dsf(path: str, expected_dsd_rate: int = 0) -> bool:
-    """Verify seekable DSF temp file produced by sox-dsd has exact target header, samples, and metadata."""
+    """Verify that the temporary DSF file of a whole track has exact target header, samples, and metadata."""
     try:
         file_size = os.path.getsize(path)
         if file_size <= 92:
@@ -521,12 +522,12 @@ def run_stages(
     sigctl: SignalController,
     patch_dsf_bits: int | Callable[[], int] | None = None,
     seekable_dsf_tmp: str | None = None,
+    last_out: BinaryIO | None = None,
     expected_dsd_rate: int = 0,
     telemetry_path: str = "",
     expected_stream_id: str = "",
     engine_out_rate: int = 0,
     stage_fds: dict[int, tuple[int, ...]] | None = None,
-    last_env: dict[str, str] | None = None,
     dsf_edge_bits: tuple[int, int] = (0, 0),
     dsf_before: bytes = b"",
     dsf_hiss: bool = False,
@@ -536,8 +537,10 @@ def run_stages(
     """Launch chained stages with signal-safe registration, unblocked children, and error propagation.
 
     `patch_dsf_bits` may take its time to find out: the stages are running already.
-    `stage_fds` are pipe ends that single stages inherit; `last_env` is added to the environment of the last one.
-    `dsf_edge_bits` is what the engine puts out of the tracks before and after; sox-dsd drops the first part itself, the
+    `seekable_dsf_tmp` is the file that a whole track goes to first; the last stage has its name, or it is the standard output
+    `last_out` of that stage.
+    `stage_fds` are pipe ends that single stages inherit.
+    `dsf_edge_bits` is what the engine puts out of the tracks before and after; the modulator drops the first part itself, the
     second one is cut off here. Its beginning is kept in the file `dsf_keep` for the next conversion, and `dsf_before` is
     what the previous one has kept that way; `dsf_hiss` tells that both add random noise of their own.
     `tell_dsd_speed` hears how fast sox-dsd works, in a thread of its own, so that it holds up neither the music nor a stop.
@@ -553,7 +556,7 @@ def run_stages(
             if not is_last or capture_last:
                 out_dst = subprocess.PIPE
             elif suppress_last_stdout:
-                out_dst = subprocess.DEVNULL
+                out_dst = last_out or subprocess.DEVNULL
             else:
                 out_dst = sys.stdout.buffer
             with defer_signals():
@@ -563,7 +566,6 @@ def run_stages(
                     stdout=out_dst,
                     preexec_fn=preexec,
                     pass_fds=(stage_fds or {}).get(idx, ()),
-                    env=os.environ | last_env if is_last and last_env else None,
                 )
                 procs.append(p)
                 if prev_out is not None:

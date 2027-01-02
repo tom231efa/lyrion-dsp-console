@@ -63,10 +63,7 @@
 
   function formatHz(hz) {
     var r = Number(hz || 0);
-    if (r >= 22000000) return "DSD512";
-    if (r >= 11000000) return "DSD256";
-    if (r >= 5000000) return "DSD128";
-    if (r >= 2000000) return "DSD64";
+    if (r >= 2000000) return "DSD" + 64 * Math.pow(2, Math.round(Math.log2(r / 2822400)));
     if (r <= 0) return "";
     var khz = r / 1000;
     return (Math.abs(khz - Math.round(khz)) < 0.05 ? String(Math.round(khz)) : khz.toFixed(1)) + "k";
@@ -166,7 +163,7 @@
 
     var outStr = route ? formatHz(route.dsd_out_rate || route.out_rate) : "";
     var tipLines = [];
-    var modTip = (route && route.kind !== "slice_dsf" && route.dsd_modulator) ? (" " + String(route.dsd_modulator).toUpperCase()) : "";
+    var modTip = (route && route.kind !== "slice_dsf" && route.dsd_modulator) ? " · " + (route.modulator_name || String(route.dsd_modulator).toUpperCase()) : "";
     tipLines.push(say("Output: {format}", { format: (srcStr ? srcStr + " → " : "") + (outStr || "DSP") + (route && route.format ? " " + formatType(route.format) : "") + modTip }));
     if (route && route.declip_active) tipLines.push(say("Clipping repair: on"));
     if (pl.preset_name) tipLines.push(say("Preset: {scheme}", { scheme: pl.preset_name }));

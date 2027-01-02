@@ -16,7 +16,7 @@ function allKnownDevices() {
   const map = new Map(), caps = STATE?.player_caps || {};
   const add = (mac, name, ip, online = false, leader = '') => {
     const m = mac.trim().toLowerCase();
-    if (m && !map.has(m)) map.set(m, { mac: m, name: name || PLAYER_NAMES[m] || m, ip, online, leader, maxRate: caps[m]?.max_rate || 0 });
+    if (m && !map.has(m)) map.set(m, { mac: m, name: name || PLAYER_NAMES[m] || m, ip, online, leader, maxRate: caps[m]?.max_rate || 0, channels: caps[m]?.channels || 2 });
   };
   // The port behind the address changes with every connection.
   for (const pl of (STATE?.players || [])) add(pl.playerid || '', pl.name, (pl.ip || '').replace(/:\d+$/, ''), !!pl.connected, pl.leader);

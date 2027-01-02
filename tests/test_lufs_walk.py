@@ -1,4 +1,4 @@
-"""A random life of a music library: files come, go and change places, shares are away, scans fail or are cut off at any point.
+"""A random life of a music library: files come, go and change places, shares are away, scans fail, are stopped or are cut off at any point.
 
 After every step a lookup may only give a track the loudness of an album that was computed with this very file, nothing that was
 measured may be lost, and a scan without trouble has to put everything right.
@@ -6,12 +6,15 @@ measured may be lost, and a scan without trouble has to put everything right.
     python3 -m unittest tests.test_lufs_walk
 """
 
+import contextlib
 import errno
+import io
 import json
 import os
 from pathlib import Path
 import random
 import shutil
+import signal
 import sqlite3
 import sys
 import tempfile
@@ -19,7 +22,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from hifi_lufs import measure as measure_mod, scanner, scanner_fs, schema, store  # noqa: E402
+from hifi_lufs import measure as measure_mod, measuring, missing, scanner, scanner_fs, schema, stopping, store  # noqa: E402
 
 # How a track is measured by every scan, and how when a player with a limit asks for it: PCM, and DSD of either clock. At 44.1 kHz both
 # clocks are played alike.
@@ -142,7 +145,8 @@ class Library:
         scope, force, trouble = "missing", False, None
         if not healthy:
             scope, force = r.choice(["missing", "missing", "misses", "misses", "library"]), r.random() < 0.2
-            trouble = r.choice([None, None, "open", "list", "kill upsert", "kill album", "busy album", "change", "decoder"])
+            trouble = r.choice([None, None, "open", "list", "kill upsert", "kill album", "busy album", "change", "decoder",
+                                "stop measure", "stop open", "stop list", "stop upsert", "stop album"])
         code, left = r.choice([errno.EIO, errno.ESTALE, errno.EACCES, errno.ENOENT]), r.randint(0, 6)
         self.log.append((scope, force, trouble, errno.errorcode[code], left))
         if asked or asked is None and (scope == "misses" or r.random() < 0.3):
@@ -157,10 +161,15 @@ class Library:
             left -= 1
             return left < 0
 
+        def stop_now(where):
+            if now(f"stop {where}"):
+                os.kill(os.getpid(), signal.SIGINT)
+
         def measure(path, method, **_):
             who = ident(Path(path))
             e = energies(who, method)
             self.measured.append((path, method))
+            stop_now("measure")
             if r.random() < 0.2:
                 self.wrong += self.wrong_values()
             if now("change") and left > -3:
@@ -174,10 +183,13 @@ class Library:
                                              block_energies=e, duration_frames=3, raw_rate=rate(who))
 
         def open_file(path, root):
+            stop_now("open")
             return (None, code) if now("open") and r.random() < 0.5 else real_open(path, root)
 
         def listing(real):
             def call(path=".", *rest):
+                if str(path).startswith(str(self.box / "m")):
+                    stop_now("list")
                 if str(path).startswith(str(self.box / "m")) and now("list") and r.random() < 0.4:
                     raise OSError(code, os.strerror(code), str(path))
                 return real(path, *rest)
@@ -185,6 +197,7 @@ class Library:
 
         def cut_off(real, name):
             def call(*args, **options):
+                stop_now(name)
                 if now(f"kill {name}", f"busy {name}"):
                     raise Killed if trouble.startswith("kill") else sqlite3.OperationalError("database is locked")
                 got = real(*args, **options)
@@ -197,21 +210,59 @@ class Library:
                 return got
             return call
 
-        with (mock.patch.object(scanner, "measure_file_lufs", measure),
+        with (contextlib.redirect_stderr(io.StringIO()), mock.patch.object(measuring, "measure_file_lufs", measure),
               mock.patch.object(scanner, "_methods_for_file", lambda path, *_, **__: [ways(path, ident(Path(path)))[0]]),
               mock.patch.object(scanner_fs, "_open_safe_regular_under_root_ex", open_file),
               mock.patch.object(scanner, "_open_safe_regular_under_root_ex", open_file),
+              mock.patch.object(measuring, "_open_safe_regular_under_root_ex", open_file),
               mock.patch.object(os, "scandir", listing(real_scandir)), mock.patch.object(os, "listdir", listing(real_listdir)),
-              mock.patch.object(scanner, "upsert_track_lufs", cut_off(scanner.upsert_track_lufs, "upsert")),
-              mock.patch.object(scanner, "recompute_album_lufs", cut_off(scanner.recompute_album_lufs, "album"))):
+              mock.patch.object(measuring, "upsert_track_lufs", cut_off(measuring.upsert_track_lufs, "upsert")),
+              mock.patch.object(measuring, "recompute_album_lufs", cut_off(measuring.recompute_album_lufs, "album"))):
+            pending, asked, stop = self.sql("SELECT album_key, method FROM lufs_pending_albums"), self.queued(), stopping.Stop()
+            old = signal.signal(signal.SIGINT, stop)
             try:
-                scanner.scan_folders([str(root) for root in self.roots], workers=1, scope=scope, force=force, db_path=str(self.box / "db"),
+                done = scanner.scan_folders([str(root) for root in self.roots], workers=1, scope=scope, force=force, db_path=str(self.box / "db"),
                                      status_path=str(self.box / "status"), miss_queue_path=str(self.box / "queue"),
-                                     dsd_plus_bin=self.decoder, sox_dsd_bin=self.decoder)
+                                     dsd_plus_bin=self.decoder, sox_dsd_bin=self.decoder, stop=stop)
+                if done["state"] == "stopped":
+                    self.check_stop(pending, asked)
             except (Killed, sqlite3.OperationalError):
                 if healthy or not trouble.startswith(("kill", "busy")):
                     raise
+            finally:
+                signal.signal(signal.SIGINT, old)
         self.remember()
+
+    def sql(self, command):
+        if not (self.box / "db").exists():
+            return set()
+        conn = sqlite3.connect(self.box / "db")
+        rows = set(conn.execute(command))
+        conn.close()
+        return rows
+
+    def queued(self):
+        """The tracks that were played and had no loudness."""
+        lines = [line for file in self.box.glob("queue*") for line in file.read_text().splitlines()]
+        return {(asked["path"], asked["method"]) for asked in map(json.loads, lines)}
+
+    def check_stop(self, pending, asked):
+        """A track that was not measured yet is no failure, and is still asked for."""
+        if not self.sql("SELECT album_key, method FROM lufs_pending_albums") <= pending:
+            self.wrong.append("noted as a failure")
+        have = self.sql("SELECT path, method FROM lufs_variants")
+        self.wrong += [("no longer asked for", *who) for who in asked - self.queued() - have - set(self.vain) if Path(who[0]).exists()]
+
+    def forget(self):
+        """The user knows that what is not there now does not come back."""
+        gone = {path for (path,) in self.sql("SELECT path FROM lufs_missing")}
+        conn = store.open_rw(str(self.box / "db"))
+        before, removed = store.count_cached_stats(str(self.box / "db")), missing.forget_missing(conn)
+        conn.close()
+        after = store.count_cached_stats(str(self.box / "db"))
+        if removed != before["missing"] or after != {**before, "missing": 0}:
+            self.wrong.append(("forgotten", removed, before, after))
+        self.ever, self.written = ({key: who for key, who in known.items() if key[0] not in gone} for known in (self.ever, self.written))
 
     def lookup(self, path, method, limit=0):
         size, mtime, ino = ident(path)
@@ -289,6 +340,9 @@ class RandomLifeTest(unittest.TestCase):
                         self.assertEqual(life.measured, [], "tried again without need")
                         life.scan(healthy=True, asked=True)
                         self.assertEqual([life.vain, list(life.faults(True))], [[], []], "after two tracks were played")
+                        if life.r.random() < 0.3:
+                            life.forget()
+                            self.assertEqual(list(life.faults(True)), [], "after the rest was forgotten")
                 store.close_cached_ro_conns()
 
 

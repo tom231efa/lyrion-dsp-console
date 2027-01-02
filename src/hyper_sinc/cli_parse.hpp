@@ -1,5 +1,7 @@
 #pragma once
 
+#include "cli_usage.hpp"
+#include "dsd_output.hpp"
 #include "rate_plan.hpp"
 #include "spatial_eq.hpp"
 #include "turntable_addon.hpp"
@@ -15,12 +17,16 @@ inline DeemphMode parse_deemph(const std::string& mode, const std::string& opt) 
 
 // Options of the sound-field stage. Returns false when `opt` is not one of them.
 inline bool parse_field_option(const std::string& opt, const std::function<std::string()>& next, field::Params& f) {
-    const auto fields = [&](size_t count) {
-        const std::string s = next();
+    const auto split = [](const std::string& s, char at_each) {
         std::vector<std::string> out;
         size_t from = 0;
-        for (size_t at; (at = s.find(',', from)) != std::string::npos; from = at + 1) out.push_back(s.substr(from, at - from));
+        for (size_t at; (at = s.find(at_each, from)) != std::string::npos; from = at + 1) out.push_back(s.substr(from, at - from));
         out.push_back(s.substr(from));
+        return out;
+    };
+    const auto fields = [&](size_t count) {
+        const std::string s = next();
+        auto out = split(s, ',');
         if (count != 0 && out.size() != count) throw std::invalid_argument("Invalid " + opt + " (expected " + std::to_string(count) + " fields): " + s);
         return out;
     };
@@ -55,12 +61,18 @@ inline bool parse_field_option(const std::string& opt, const std::function<std::
         if (f.box == 0) throw std::invalid_argument("Invalid --box-phase type: " + t[0]);
         f.box_hz = number(t[1], 20.0, 200.0);
         f.box_q = number(t[2], 0.3, 2.0);
-    } else if (opt == "--headphone-eq") {
-        const auto t = fields(3);
-        f.headphone = field::parse_headphone_id(t[0]);
-        if (f.headphone == 0 && t[0] != "none") throw std::invalid_argument("Invalid --headphone-eq preset: " + t[0]);
-        f.headphone_strength = number(t[1], 0.0, 1.0);
-        f.headphone_bass_db = number(t[2], 0.0, 6.0);
+    } else if (opt == "--headphone") {
+        const auto t = fields(0);
+        if (t.size() < 2 || t.size() > 34) throw std::invalid_argument("Invalid --headphone (expected strength, bass and up to 32 sections)");
+        f.headphone_strength = number(t[0], 0.0, 1.0);
+        f.headphone_bass_db = number(t[1], 0.0, 6.0);
+        f.headphone.clear();
+        for (size_t i = 2; i < t.size(); ++i) {
+            const auto b = split(t[i], ':');
+            if (b.size() != 4 || (b[0] != "L" && b[0] != "P" && b[0] != "H"))
+                throw std::invalid_argument("Invalid --headphone section (expected L|P|H:hz:db:q): " + t[i]);
+            f.headphone.push_back({b[0][0], number(b[1], 10.0, 22050.0), number(b[2], -24.0, 24.0), number(b[3], 0.01, 10.0)});
+        }
     } else {
         return false;
     }
@@ -94,6 +106,7 @@ inline int parse_and_validate_cli(int argc, char** argv, UpsamplerConfig& cfg, b
     std::string brir_raw;
     std::string brir_wav_raw;
     std::string brir_head_raw;
+    std::string layout_raw;
     std::string loudness_raw;
     std::string style_path;
     for (int i = 1; i < argc; ++i) {
@@ -458,8 +471,25 @@ inline int parse_and_validate_cli(int argc, char** argv, UpsamplerConfig& cfg, b
         else if (a == "--telemetry") cfg.telemetry_file = next();
         else if (a == "--threads") cfg.threads = parse_strict_int(next(), a);
         else if (a == "--wav-header") cfg.wav_header = true;
+        else if (a == "--dsd") {
+            cfg.dsd_rate = parse_strict_int(next(), a);
+            if (dsd_multiple(cfg.dsd_rate) == 0) throw std::invalid_argument("Invalid --dsd (must be 64, 128, 256 or 512 times 44100 or 48000)");
+        }
+        else if (a == "--modulator-file") cfg.modulator_file = next();
+        else if (a == "--in-layout") {
+            if (!layout_raw.empty()) throw std::invalid_argument("Duplicate --in-layout option");
+            layout_raw = next();
+            cfg.surround.layout = brir::SurroundParams::parse_layout(layout_raw);
+            cfg.in_f32 = true;
+        }
         else if (a == "--in-f32") cfg.in_f32 = true;
+        else if (a == "--in-peak") cfg.in_peak = parse_strict_double(next(), a);
         else if (a == "--force-proof") cfg.force_proof = true;
+        else if (a == "--pair") {
+            const std::string which = next();
+            if (which != "front" && which != "other") throw std::invalid_argument("Invalid --pair (must be front or other)");
+            cfg.pair = which == "front" ? UpsamplerConfig::Pair::Front : UpsamplerConfig::Pair::Other;
+        }
         else if (a == "--trim-delay") cfg.trim_delay = true;
         else if (a == "--no-trim-delay") cfg.trim_delay = false;
         else if (a == "--benchmark") cfg.benchmark = true;
@@ -481,6 +511,15 @@ inline int parse_and_validate_cli(int argc, char** argv, UpsamplerConfig& cfg, b
     if (check_out_rate > 768000) {
         std::cerr << "Invalid output sample rate (" << check_out_rate << " Hz exceeds 768000 Hz ceiling)\n";
         return 2;
+    }
+    if (cfg.dsd_rate != 0) {
+        const int64_t ratio = cfg.dsd_rate / check_out_rate;
+        if (cfg.dsd_rate % check_out_rate != 0 || ratio < 4 || ratio > 192) {
+            std::cerr << "Invalid --dsd (must be 4 to 192 times the output rate)\n"; return 2;
+        }
+        if (cfg.wav_header || cfg.edge_frames * ratio % 8 != 0) {
+            std::cerr << "Invalid --dsd with --wav-header, or with --edge-frames that do not make whole bytes\n"; return 2;
+        }
     }
     if (cfg.out_bits != 24 && cfg.out_bits != 32) {
         std::cerr << "Invalid --out-bits (must be 24 or 32)\n"; return 2;
@@ -527,8 +566,8 @@ inline int parse_and_validate_cli(int argc, char** argv, UpsamplerConfig& cfg, b
     if (!cfg.shellac.model.empty() && (cfg.turntable_on || cfg.dac_arg || cfg.tape_on)) {
         std::cerr << "Invalid --shellac conflict with --turntable, --tape or --r2r-dac\n"; return 2;
     }
-    if (cfg.turntable_seed.has_value() && cfg.shellac.model.empty() && !cfg.turntable_on && !cfg.dac_arg && !cfg.tube_300b_on && !cfg.tape_on) {
-        std::cerr << "Invalid --turntable-seed without --turntable, --shellac, --r2r-dac, --tube-300b or --tape\n"; return 2;
+    if (cfg.turntable_seed.has_value() && cfg.shellac.model.empty() && !cfg.turntable_on && !cfg.dac_arg && !cfg.tube_300b_on && !cfg.tape_on && cfg.dsd_rate == 0) {
+        std::cerr << "Invalid --turntable-seed without --turntable, --shellac, --r2r-dac, --tube-300b, --tape or --dsd\n"; return 2;
     }
     if (!cfg.trim_delay && !(cfg.lead_in_file.empty() && cfg.lead_out_file.empty())) {
         std::cerr << "Invalid --lead-in or --lead-out with --no-trim-delay\n"; return 2;
@@ -538,6 +577,9 @@ inline int parse_and_validate_cli(int argc, char** argv, UpsamplerConfig& cfg, b
     }
     if (!(std::abs(cfg.lead_in_gain_db) <= 60.0 && std::abs(cfg.lead_out_gain_db) <= 60.0)) {
         std::cerr << "Invalid --lead-in-gain or --lead-out-gain (must be -60..60)\n"; return 2;
+    }
+    if (!(cfg.in_peak >= 0.01 && cfg.in_peak <= 100.0)) {
+        std::cerr << "Invalid --in-peak (must be 0.01..100)\n"; return 2;
     }
     if (cfg.brir_arg) {
         cfg.brir = loudness::parse_brir_cli(brir_raw);
@@ -573,6 +615,16 @@ inline int parse_and_validate_cli(int argc, char** argv, UpsamplerConfig& cfg, b
         if (!cfg.conv_wav.empty() || cfg.linkwitz_on) {
             std::cerr << "Invalid --brir conflict with speaker --conv or --linkwitz\n"; return 2;
         }
+    }
+    if (!layout_raw.empty()) {
+        if (!cfg.brir.active() || cfg.brir_preview) {
+            std::cerr << "Invalid --in-layout without a room (needs --brir with a mix above 0, and no --brir-preview)\n"; return 2;
+        }
+        if (cfg.in_rate < 44100) {
+            std::cerr << "Invalid --in-layout (its room needs an --in-rate of 44100 or more)\n"; return 2;
+        }
+        // The room moves to the input. Nothing else of the chain has to know of it.
+        static_cast<brir::Params&>(cfg.surround) = std::exchange(cfg.brir, {});
     }
     if (cfg.brir_preview) {
         if (!cfg.brir_arg) {

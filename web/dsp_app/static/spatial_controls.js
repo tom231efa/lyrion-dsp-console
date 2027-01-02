@@ -1,9 +1,6 @@
 /* BRIR binaural room controls (4 built-in rooms + custom WAV/SOFA import) and Auto Loudness Match controls. */
 
 let BRIR_FILES = [];
-let LUFS_STATUS_CACHE = null;
-let LUFS_COUNTED = null; // the scan that the counts on the page include
-let LUFS_ASKED = 0; // when they were asked for in vain, or are being asked for
 let BRIR_UPLOAD_SEQ = 0;
 let BRIR_UPLOADS_IN_FLIGHT = 0;
 let BRIR_MUT_SEQ = 0;
@@ -73,11 +70,11 @@ function applyBrirReconcileIfQuiescent(rec) {
   if (targetWav === null) return false;
   const prevWav = cur.wav_file;
   const prevRoom = cur.room;
-  const beforeConflicts = new Set(detectPresetConflicts(preset));
+  const beforeConflicts = conflictParts(preset);
   const wasProtected = needsHeadroomProtection(preset);
   cur.wav_file = targetWav;
-  if (fallbackRoom) cur.room = 'reference_room';
-  if (detectPresetConflicts(preset).some(m => !beforeConflicts.has(m))) {
+  if (fallbackRoom) cur.room = usual('brir').room;
+  if (addedConflict(preset, beforeConflicts)) {
     cur.wav_file = prevWav;
     cur.room = prevRoom;
     return false;
@@ -117,17 +114,19 @@ async function fetchBrirFiles(rerender = false, opts = null) {
         const preset = STATE.config.presets[ACTIVE_PRESET];
         const cur = preset?.effects?.[autoBind.fxId];
         if (cur && cur.room === 'custom' && !cur.wav_file) {
-          const beforeConflicts = new Set(detectPresetConflicts(preset));
+          const beforeConflicts = conflictParts(preset);
           const wasProtected = needsHeadroomProtection(preset);
           cur.wav_file = BRIR_FILES[0].name;
-          if (detectPresetConflicts(preset).some(m => !beforeConflicts.has(m))) {
+          if (addedConflict(preset, beforeConflicts)) {
             cur.wav_file = '';
           } else {
-            syncAutoHeadroom(preset, null, wasProtected);
+            const notices = [];
+            syncAutoHeadroom(preset, notices, wasProtected);
             setDirty(true);
             renderPresetBar();
             renderPresetEditor();
             renderDevicesTab();
+            if (notices.length) toast(notices.join(' · '), false);
             return;
           }
         }
@@ -137,76 +136,6 @@ async function fetchBrirFiles(rerender = false, opts = null) {
       }
     }
   } catch (_) {}
-}
-
-async function fetchLufsStatus() {
-  if (typeof fetch !== 'function') return;
-  LUFS_ASKED = Date.now();
-  try {
-    const r = await fetch(API('api/lufs/status'), { cache: 'no-store' });
-    if (!r.ok) return;
-    const j = await r.json();
-    if (j && typeof j === 'object') {
-      const counted = !j.cache?.error;
-      if (!counted) j.cache = LUFS_STATUS_CACHE?.cache;
-      LUFS_STATUS_CACHE = j;
-      LUFS_COUNTED = counted && !isScanning(j) ? j.updated_at : null;
-      if (counted) LUFS_ASKED = 0;
-      patchLufsStatusDom(j);
-    }
-  } catch (_) {}
-}
-
-const isScanning = st => Boolean(st) && (st.active || st.state === 'running' || st.state === 'discovering');
-
-function lufsSummaryHtml(st = LUFS_STATUS_CACHE) {
-  const n = key => Number((st || {})[key] || 0), cache = (st || {}).cache || {};
-  const part = (label, value, kind) => `<span>${label}${badge(value, kind)}</span>`;
-  const parts = [];
-  if (isScanning(st)) {
-    parts.push(part(tr('Scanning'), n('queued') > 0 ? `${n('measured') + n('failed')} / ${n('queued')}` : '…', 'ok'));
-  } else if (cache.tracks > 0) {
-    parts.push(part(tr('Tracks'), cache.tracks, 'ok'), part(tr('Albums'), cache.albums || 0, 'ok'));
-  } else if (cache.missing > 0) {
-    parts.push(badge(tr('Music unavailable'), 'warn')); // it was measured, and is on a share that is away
-  } else {
-    parts.push(badge(tr('Not measured')));
-  }
-  if (n('failed') > 0) parts.push(part(tr('Failed'), n('failed'), 'warn'));
-  return parts.join('');
-}
-
-function patchLufsStatusDom(st) {
-  const box = document.getElementById('lufs-cache-summary');
-  if (box && st) box.innerHTML = lufsSummaryHtml(st);
-  document.querySelectorAll('[data-action="lufs-scan"]').forEach(btn => {
-    btn.dataset.conflictDisabled = isScanning(st) ? '1' : '0';
-    btn.disabled = isScanning(st) || RECOVERY_MODE;
-  });
-}
-
-async function triggerLufsScan(scope = 'library', force = false) {
-  if (RECOVERY_MODE) return;
-  if (force && !confirm(tr('Measure the whole library again?'))) return;
-  try {
-    const r = await fetch(API('api/lufs/scan'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ scope, force }),
-    });
-    const res = await r.json().catch(() => ({}));
-    if (r.status === 202 && res.ok) {
-      toast(tr('Background library loudness scan started'));
-      fetchLufsStatus();
-    } else if (r.status === 409) {
-      toast(res.message || tr('Background scan is running'), false);
-      fetchLufsStatus();
-    } else {
-      toast(res.message || tr('Failed to start scan (HTTP {status})', { status: r.status }), true);
-    }
-  } catch (e) {
-    toast(tr('Failed to start scan: {error}', { error: e?.message || String(e) }), true);
-  }
 }
 
 // Sends a file in small requests and returns the name of the upload. The music server does nothing else while it receives one,
@@ -359,7 +288,7 @@ async function deleteBrirWavFile(fxId, wavName) {
             const wasProtected = needsHeadroomProtection(preset);
             const nextWav = BRIR_FILES.length ? BRIR_FILES[0].name : '';
             cur.wav_file = nextWav;
-            if (!nextWav && cur.room === 'custom') cur.room = 'reference_room';
+            if (!nextWav && cur.room === 'custom') cur.room = usual('brir').room;
             syncAutoHeadroom(preset, null, wasProtected);
             setDirty(true);
           }
@@ -387,13 +316,11 @@ async function deleteBrirWavFile(fxId, wavName) {
   }
 }
 
-function renderBrirBody(item, st) {
-  const fid = item.id;
-  const room = st.room || 'reference_room';
-  const wavFile = st.wav_file || '';
+function renderBrirBody(fid, st) {
+  const { room, wav_file: wavFile } = st;
   const isCustom = room === 'custom';
   const importing = BRIR_UPLOADS_IN_FLIGHT > 0;
-  const slider = (key, label, range, otherwise, fmt) => sliderRowHtml(fid, key, label, range, Number(st[key] ?? otherwise), fmt);
+  const slider = (...args) => sliderRowHtml(fid, st, ...args);
 
   const files = BRIR_FILES.map(f => [f.name, tr('{file} ({channels} ch · {duration} ms)', { file: esc(f.name), channels: esc(f.channels), duration: esc(f.duration_ms) })]);
   if (wavFile && !files.some(([name]) => name === wavFile)) files.unshift([wavFile, esc(wavFile)]);
@@ -416,34 +343,25 @@ function renderBrirBody(item, st) {
         </div>
       </div>` : ''}
     <div class="mojo-grid">
-      ${slider('mix', tr('Room mix'), [0, 1, 0.01], 1, 'pct')}
-      ${slider('ambience', tr('Reflections and reverb'), [0, 1, 0.01], 1, 'pct')}
-      ${isCustom ? '' : slider('angle_deg', tr('Speaker azimuth'), [15, 45, 1], 30, 'deg')}
+      ${slider('mix', tr('Room mix'), 0.01, 'pct')}
+      ${slider('ambience', tr('Reflections and reverb'), 0.01, 'pct')}
+      ${isCustom ? '' : slider('angle_deg', tr('Speaker azimuth'), 1, 'deg')}
     </div>
-    ${isCustom ? '' : listRowHtml(fid, 'head', tr('Head model'), optionsHtml(BRIR_HEADS.map(h => [h.id, esc(h.label)]), st.head || 'ku100'))}
+    ${isCustom ? '' : listRowHtml(fid, 'head', tr('Head model'), optionsHtml(BRIR_HEADS.map(h => [h.id, esc(h.label)]), st.head))}
   `;
 }
 
-function renderLoudnessBody(item, st) {
-  const fid = item.id;
-  const trackMode = st.track_mode || 'off';
+function renderLoudnessBody(fid, st) {
   const toggle = (key, text) => `<label class="fx-switch-row">
-        <span class="switch"><input type="checkbox" ${st[key] !== false ? 'checked' : ''} data-change="set-fx-check" data-fx="${esc(fid)}" data-key="${key}"><span class="slider"></span></span>
+        <span class="switch"><input type="checkbox" ${st[key] ? 'checked' : ''} data-change="set-fx-check" data-fx="${esc(fid)}" data-key="${key}"><span class="slider"></span></span>
         ${text}
       </label>`;
 
   return `
     ${toggle('dsp_auto_gain', tr('Compensate for volume changes from effects'))}
-    ${listRowHtml(fid, 'track_mode', tr('Track loudness alignment'), optionsHtml([['off', tr('Off')], ['track', tr('By track')], ['album', tr('By album')]], trackMode))}
-    ${trackMode === 'off' ? '' : `
-    <div class="mojo-grid">${sliderRowHtml(fid, 'target_lufs', tr('Target loudness'), [-23, -14, 0.5], Number(st.target_lufs ?? -18), 'lufs')}</div>
+    ${listRowHtml(fid, 'track_mode', tr('Track loudness alignment'), optionsHtml([['off', tr('Off')], ['track', tr('By track')], ['album', tr('By album')]], st.track_mode))}
+    ${st.track_mode === 'off' ? '' : `
+    <div class="mojo-grid">${sliderRowHtml(fid, st, 'target_lufs', tr('Target loudness'), 0.5, 'lufs')}</div>
     ${toggle('prevent_clipping', tr('Prevent clipping'))}`}
-    <div class="mojo-foot">
-      <div class="badge-list" id="lufs-cache-summary">${lufsSummaryHtml()}</div>
-      <div class="btn-row">
-        <button type="button" class="btn btn-sm btn-subtle" data-action="lufs-scan" data-scope="missing">${tr('Scan new tracks')}</button>
-        <button type="button" class="btn btn-sm btn-ghost" data-action="lufs-scan" data-scope="library" data-force="1">${tr('Rescan all')}</button>
-      </div>
-    </div>
   `;
 }

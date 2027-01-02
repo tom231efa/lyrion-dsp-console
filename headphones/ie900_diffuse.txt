@@ -1,0 +1,16 @@
+name Sennheiser IE 900
+short IE 900
+order 30
+# Fitted to the measurements that AutoEq uses against the diffuse field of the GRAS KEMAR, for a measured room behind it, which
+# already provides what the Harman curve adds. Insertion depth affects the treble, so only the broad trend is followed above
+# 7 kHz, within +2.5 dB of 1 kHz at every input rate
+Filter 1: ON LSC Fc 40 Hz Gain -14.0 dB Q 0.61
+Filter 2: ON PK Fc 95 Hz Gain 1.8 dB Q 1.20
+Filter 3: ON PK Fc 139 Hz Gain 1.2 dB Q 3.65
+Filter 4: ON PK Fc 88 Hz Gain -14.0 dB Q 0.30
+Filter 5: ON PK Fc 401 Hz Gain -1.18 dB Q 1.30
+Filter 6: ON PK Fc 1470 Hz Gain -8.03 dB Q 1.00
+Filter 7: ON PK Fc 3047 Hz Gain 7.46 dB Q 0.83
+Filter 8: ON PK Fc 5350 Hz Gain -4.81 dB Q 2.88
+Filter 9: ON PK Fc 6924 Hz Gain -4.43 dB Q 3.89
+Filter 10: ON HSC Fc 7000 Hz Gain -3.06 dB Q 0.90

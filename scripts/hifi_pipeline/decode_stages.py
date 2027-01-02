@@ -6,11 +6,13 @@ import sys
 
 from . import constants
 from .constants import SignalController
+from .dsd_file import needs_new_header
 from .dsd_slices import _has_nonzero_slice
 from .effect_resolver import ResolvedEffects
 from .flac_seek import find_frame, is_flac
 from .probe import pcm_range
 from .route_plan import RoutePlan
+from .surround import dsd_plus_options, filters_for
 
 _SCRIPTS_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if _SCRIPTS_ROOT not in sys.path:
@@ -55,6 +57,13 @@ def ffmpeg_cmd(given: list[str], filters: list[str], output: list[str]) -> list[
     return ["ffmpeg", "-v", "error", *given, "-map", "0:a:0", *(["-af", ",".join(filters)] if filters else []), *output]
 
 
+def engine_input(plan: RoutePlan, channels: int, is_dsd: bool) -> tuple[list[str], list[str]]:
+    """What FFmpeg does last to a file of so many channels, and the options for its output: the engine takes the same channels and
+    the same kind of samples of every track that goes through it."""
+    samples = ["-c:a", "pcm_f32le", "-f", "f32le", "-"] if plan.use_f32_input else ["-f", "s32le", "-"]
+    return filters_for(plan.in_layout, channels, plan.levels, is_dsd), [*([] if plan.in_layout else ["-ac", "2"]), *samples]
+
+
 def decoder_cmd(
     fx: ResolvedEffects,
     plan: RoutePlan,
@@ -65,46 +74,47 @@ def decoder_cmd(
     end_sec: str = "",
     prev_path: str = "",
     next_path: str = "",
-    plain_channels: int = 0,
+    channels: int = 2,
+    on_both_sides: bool = False,
 ) -> list[str]:
     """One-process decoder to the engine's input format: dsd-plus for DSD, FFmpeg for PCM."""
     dec_rate = plan.dec_rate
     if plan.is_dsd_input:
-        cmd = [constants.DSD_PLUS, path, "--mode", fx.dsd_plus_mode, "--rate", str(dec_rate)]
+        cmd = [constants.DSD_PLUS, path, "--mode", fx.of("dsd_plus", "mode"), "--rate", str(dec_rate), *dsd_plus_options(plan.surround, plan.levels)]
         for option, value in (("--start", start_sec), ("--end", end_sec), ("--prev", prev_path), ("--next", next_path)):
             if value:
                 cmd.extend([option, value])
         return cmd
     given, filters = read_part(path, raw_rate, start_sec, end_sec)
-    # A track that is otherwise played as it is has to sound the same here: the player puts a single channel on both sides
-    # and plays the first two of more, while FFmpeg would lower the one by 3 dB and mix the others.
-    if plain_channels == 1:
+    # A single channel that is otherwise played as it is has to sound the same here: the player puts it on both sides, while FFmpeg
+    # would lower it by 3 dB.
+    if on_both_sides:
         filters.append("pan=stereo|c0=c0|c1=c0")
-    elif plain_channels > 2:
-        filters.append("pan=stereo|c0=c0|c1=c1")
-    output = ["-ac", "2", "-f", "s32le", "-"]
+    mixed, output = engine_input(plan, channels, False)
+    filters += mixed
     if plan.declip_active:
         # Source-rate overlap-save AR declip BEFORE any resampling; float32 output preserves >0 dBFS peaks
         filters.append("adeclip=m=s:w=20:o=75:a=2:t=10")
         if dec_rate != raw_rate:
             filters.append(f"aresample={dec_rate}:resampler=soxr:precision=28")
-        output = ["-ac", "2", "-c:a", "pcm_f32le", "-f", "f32le", "-"]
     elif dec_rate != raw_rate:
         output = ["-ar", str(dec_rate), *output]
     return ffmpeg_cmd(given, filters, output)
 
 
 def loudness_method(fx: ResolvedEffects, plan: RoutePlan, raw_rate: int, is_dst_compressed: bool) -> str:
-    """How this track is decoded, as the key of its loudness measurement."""
+    """How this track is decoded, as the key of its loudness measurement. With more than two channels that is of their mix, also where
+    a room plays them."""
     return decode_method_tag(
         plan.is_dsd_input,
         is_dst_compressed,
         plan.dsd_plus_active,
-        fx.dsd_plus_mode,
-        plan.dec_rate,
+        fx.of("dsd_plus", "mode"),
+        plan.measured_rate,
         plan.dsd_plus_active,
-        os.path.exists(constants.SOX_DSD),
+        os.path.exists(constants.DSD_PLUS if plan.surround else constants.SOX_DSD),
         raw_rate=raw_rate,
+        mixed=bool(plan.surround),
     )
 
 
@@ -122,7 +132,8 @@ def build_decode_and_pre_stages(
     sigctl: SignalController,
     prev_path: str = "",
     next_path: str = "",
-    plain_channels: int = 0,
+    channels: int = 2,
+    on_both_sides: bool = False,
 ) -> list[list[str]]:
     """Build ordered input decoder + external pre-stage command vectors."""
     stages: list[list[str]] = []
@@ -134,8 +145,14 @@ def build_decode_and_pre_stages(
                 fx, plan, file_path, raw_rate,
                 start_sec=start_sec, end_sec=end_sec, prev_path=prev_path, next_path=next_path,
             )
-        elif os.path.exists(constants.SOX_DSD) and not is_dst_compressed:
-            if _has_nonzero_slice(start_sec, end_sec) and detected_fmt in ("dsf", "dff"):
+        elif os.path.exists(constants.DSD_PLUS if plan.surround else constants.SOX_DSD) and not is_dst_compressed:
+            source = [file_path]
+            first = dec_rate if dec_rate >= 176400 else 192000 if raw_rate % 48000 == 0 else 176400
+            if plan.surround or raw_rate > constants.SOX_DSD_MAX_RATE:
+                stages.append([constants.DSD_PLUS, file_path, "--mode", "dsd-50k", "--rate", str(first), *dsd_plus_options(plan.surround, plan.levels),
+                               *(["--start", start_sec] if start_sec else []), *(["--end", end_sec] if end_sec else [])])
+                source = ["-", str(first)]
+            elif detected_fmt in ("dsf", "dff") and (_has_nonzero_slice(start_sec, end_sec) or needs_new_header(file_path)):
                 stages.append([
                     sys.executable, entry_path,
                     "--internal-slice-dsd", detected_fmt,
@@ -143,24 +160,23 @@ def build_decode_and_pre_stages(
                     "--start", start_sec,
                     "--end", end_sec,
                 ])
-                dec_cmd = [
-                    constants.SOX_DSD, "-q", "-t", detected_fmt, "-",
-                    "-t", "raw", "-e", "signed-integer", "-b", "32", "-c", "2", "-L", "-",
-                    "gain", "-6.0", "rate", "-v", "-s", str(dec_rate),
-                ]
-            else:
-                dec_cmd = [
-                    constants.SOX_DSD, "-q", file_path,
-                    "-t", "raw", "-e", "signed-integer", "-b", "32", "-c", "2", "-L", "-",
-                    "gain", "-6.0", "rate", "-v", "-s", str(dec_rate),
-                ]
+                source = ["-", detected_fmt]
+            dec_cmd = [constants.SOX_DSD, "decode", str(dec_rate), *source]
+            if plan.surround:  # whose sum SoX would clip
+                count = str(len(plan.in_layout) or 2)
+                resampled = [f"aresample={dec_rate}:resampler=soxr:precision=28"] if dec_rate != first else []
+                dec_cmd = ffmpeg_cmd(["-f", "f32le", "-ar", str(first), "-ac", count, "-i", "-"], ["volume=-6dB", *resampled],
+                                     ["-c:a", "pcm_f32le", "-f", "f32le", "-"])
         else:
             given, filters = read_part(file_path, raw_rate, start_sec, end_sec)
-            dec_cmd = ffmpeg_cmd(given, [*filters, "volume=-6dB"], ["-ar", str(dec_rate), "-ac", "2", "-f", "s32le", "-"])
+            mixed, output = engine_input(plan, channels, True)
+            dec_cmd = ffmpeg_cmd(given, [*filters, *mixed, "volume=-6dB"], ["-ar", str(dec_rate), *output])
     else:
-        dec_cmd = decoder_cmd(fx, plan, file_path, raw_rate, start_sec=start_sec, end_sec=end_sec, plain_channels=plain_channels)
+        dec_cmd = decoder_cmd(fx, plan, file_path, raw_rate, start_sec=start_sec, end_sec=end_sec, channels=channels, on_both_sides=on_both_sides)
 
     stages.append(dec_cmd)
+    if fx.pre_stages_spec and plan.use_f32_input:  # these programs take whole numbers, and give them to the engine
+        stages.append(ffmpeg_cmd(["-f", "f32le", "-ar", str(dec_rate), "-ac", "2", "-i", "-"], [], ["-c:a", "pcm_s32le", "-f", "s32le", "-"]))
 
     for kind, payload in fx.pre_stages_spec:
         sigctl.check()

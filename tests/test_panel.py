@@ -20,12 +20,14 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(REPO / "web"), str(REPO / "scripts")]
 
 try:
+    import aiohttp
     from aiohttp.test_utils import TestClient, TestServer
     import numpy  # noqa: F401
 except ImportError:
     api = None
 else:
-    from dsp_app import api, constants, i18n, lms_bridge, lms_state, live_api, lufs_api, presets, sofa_import, storage
+    from dsp_app import api, brir_files, brir_lufs_api, constants, effective_rules, i18n, lms_bridge, lms_state, live_api, lufs_api, presets, sofa_import, storage
+    from hifi_pipeline.effect_rules import is_name
     from hifi_pipeline.route_plan import canonical_in_fmt
 
 
@@ -302,6 +304,20 @@ class PanelTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(seek.await_args.args[0], after)
             self.assertEqual(signature(seek.await_args.args[1], a), signature(before, a))
 
+    async def test_a_file_of_an_earlier_version_put_back_meanwhile(self):
+        """Its settings may have names that the rules no longer know."""
+        client = await self.client()
+        old = self.rule_config()
+        old["version"] = 14
+        old["presets"]["p"]["effects"]["otl_hd820"] = {"enabled": True, "r_out": 43.0, "chamber_pct": 50.0}
+        for body in ({}, {"config": self.rule_config()}):
+            constants.PROFILES_FILE.write_text(json.dumps(old))
+            with mock.patch.object(lms_bridge, "seamless_reapply_playing_players", return_value=(0, 0)) as seek:
+                response = await client.post("/api/save", json={**body, "apply_lms": False})
+                self.assertEqual([response.status, (await response.json())["ok"]], [200, True])
+                otl, target = (seek.await_args.args[0]["presets"]["p"]["effects"][fid] for fid in ("otl_hd820", "headphone_target"))
+                self.assertEqual(["chamber_pct" in otl, target["target"], target["strength"]], [False, "chamber", 0.5])
+
     async def test_probe_timeout_no_writes_then_confirm_or_save_only(self):
         calls = []
 
@@ -394,6 +410,101 @@ class PanelTest(unittest.IsolatedAsyncioTestCase):
             post.assert_not_called()
             self.assertEqual(result, (0, 0))
 
+    async def one_that_plays(self):
+        """A server with a player, the file in which its conversion notes what it does, and the places that were sought since."""
+        mac, stream, seeks = "02:00:00:00:00:01", "0" * 32, []
+
+        async def lms(request):
+            command = (await request.json())["params"][1]
+            if command[0] == "players":
+                return api.web.json_response({"result": {"count": 1, "players_loop": [{"playerid": mac, "connected": 1, "isplaying": 1}]}})
+            if command[0] == "time":
+                seeks.append(command[1])
+            return api.web.json_response({"result": {"mode": "play", "can_seek": 1, "time": 2, "playlist_loop": [{"type": "flc"}]}})
+
+        app = api.web.Application()
+        app.router.add_post("/jsonrpc.js", lms)
+        server = TestServer(app)
+        await server.start_server()
+        self.addAsyncCleanup(server.close)
+        constants.PLAYER_CAPS_FILE.write_text(json.dumps({mac: {"live_route": {"stream_id": stream}}}))
+        return mock.patch.object(constants, "LMS_URL", str(server.make_url("/jsonrpc.js"))), self.box / f"route_{mac.replace(':', '')}_{stream}.json", seeks
+
+    async def test_what_is_set_for_more_channels_reaches_only_such_music_at_once(self):
+        here, route, seeks = await self.one_that_plays()
+        usual = {"effects": {}, "channels": "auto"}
+        with here:
+            mix = {"kind": "hyper", "surround": "mix", "source_channels": 6}
+            for noted, channels, more in (({"kind": "hyper"}, 6, 0), (mix, 2, 1), (None, 0, 1), (None, 2, 0), (None, 6, 1)):  # by LMS, 0 if it cannot tell
+                route.write_text(json.dumps(noted)) if noted else route.unlink(missing_ok=True)
+                caps = json.loads(constants.PLAYER_CAPS_FILE.read_text())
+                for told in caps.values():
+                    told["live_route"]["channels"] = channels
+                constants.PLAYER_CAPS_FILE.write_text(json.dumps(caps))
+                for preset, applied in (({"channels": "stereo"}, more), ({"center_db": -3.0}, more), ({"surround_db": 0.0}, 0), ({"lfe_db": -12.5}, more), ({"headroom_db": -3.0}, 1)):
+                    old, new = ({"default_preset": "p", "presets": {"p": {**usual, **p}}} for p in ({}, preset))
+                    with self.subTest(noted, channels=channels, preset=preset):
+                        self.assertEqual(await lms_bridge.seamless_reapply_playing_players(old, new), (applied, 0))
+        self.assertEqual(len(seeks), 1 + 4 + 4 + 1 + 4)
+
+    def test_how_many_channels_go_out_depends_on_the_player(self):
+        """So that a change that makes no difference to it leaves the music alone."""
+        def heard(takes, channels):
+            caps = {"a": {"channels": takes, "group_channels": takes, "sync_members": ["a"]}} if takes else {}
+            with mock.patch.object(effective_rules.storage, "load_player_caps", lambda: caps):
+                return effective_rules.effective_dsp_signature({"default_preset": "p", "presets": {"p": {"effects": {}, "channels": channels}}}, "a", surround=True)
+
+        for takes, same in ((0, True), (2, True), (6, True), (8, False)):
+            self.assertEqual(heard(takes, "auto") == heard(takes, "5.1"), same, takes)
+            self.assertNotEqual(heard(takes, "auto"), heard(takes, "stereo"))  # which goes for the room as well
+
+    async def test_a_room_replaced_under_its_name_is_applied(self):
+        """Once, and not to a track that has begun with it."""
+        here, noted, seeks = await self.one_that_plays()
+        constants.BRIR_DIR.mkdir(parents=True)
+        config = {"default_preset": "p", "presets": {"p": {"effects": {"brir": {"enabled": True, "room": "custom", "wav_file": "me.wav"}}}}}
+        with here, mock.patch.dict(lms_bridge._LAST_APPLIED_BRIR_SHA, clear=True):
+            for room, next_track, applied in ((b"a", True, 0), (b"b", False, 1), (b"b", True, 0)):
+                (constants.BRIR_DIR / "me.wav").write_bytes(room)
+                if next_track:
+                    route = {"brir_wav_file": "me.wav", "brir_wav_sha": hashlib.sha256(room).hexdigest()[:16]}
+                    noted.write_text(json.dumps(route))
+                with self.subTest(room, next_track=next_track):
+                    self.assertEqual(await lms_bridge.seamless_reapply_playing_players(config, config), (applied, 0))
+            for room, forget in ((b"c", lms_bridge._LAST_APPLIED_BRIR_SHA.clear), (b"d", constants.PLAYER_CAPS_FILE.unlink)):
+                (constants.BRIR_DIR / "me.wav").write_bytes(room)
+                forget()  # what the track has noted is enough, and so is what was applied last
+                self.assertEqual(await lms_bridge.seamless_reapply_playing_players(config, config), (1, 0))
+        self.assertEqual(seeks, [2] * 3)
+
+    async def test_any_name_is_good_enough_for_a_room(self):
+        """Published rooms are called "_Studio A+.wav" and the like. A name the rules know stays, and replaces the file that has it. Any other
+        is told apart by what is in the file, since it may look like another name without what is not allowed in it."""
+        client, room = await self.client(), sofa_import._build_ieee_float32_wav(bytes(16 * 480), 48000)
+        long, end = "_" + "a" * 114 + ".-b", f"_{hashlib.sha256(room).hexdigest()[:8]}.wav"
+        for name, kept, replaces in (("Studio_A.wav", "Studio_A.wav", True), ("b.1-c.WAV", "b.1-c.WAV", True), ("_Studio A+.wav", "Studio_A" + end, False),
+                                     ("dh++.Wav", "dh" + end, False), ("听音室 2..1.wav", "2.1" + end, False), ("听音室.wav", "room" + end, False),
+                                     ("../x/y.wav", "x_y" + end, False), (f"{long} .wav", "a" * 114 + end, False), ("c" * 300 + ".wav", "c" * 115 + end, False)):
+            form = aiohttp.FormData(quote_fields=False)
+            form.add_field("file", room, filename=name)
+            with self.subTest(name), mock.patch.object(brir_lufs_api, "stage_validate_and_publish_wav", return_value=(200, "", False)) as publish:
+                reply = await client.post("/api/brir/upload", data=form)
+                self.assertEqual((reply.status, (await reply.json())["file"]["name"]), (200, kept))
+                self.assertEqual((publish.call_args.args[0], publish.call_args.kwargs), (kept, {"allow_overwrite": replaces}))
+                self.assertTrue(is_name("room", kept))
+        for name in ("听音室 (A).sofa", ".sofa", "s" * 200 + ".SOFA"):
+            self.assertTrue(is_name("room", sofa_import._make_derived_wav_name(name, 22.5, room)), name)
+        self.assertEqual((await client.post("/api/brir/upload", data=room, headers={"X-Filename": "a.mp3"})).status, 400)
+
+    def test_page_can_show_every_effect_of_the_user(self):
+        """Whatever the entry in effects.json leaves out."""
+        option = {"label": "Size", "choices": [{"value": "a"}]}
+        for entry, name, options in (({}, "mine", None), ({"name": None, "options": option}, "mine", None),
+                                     ({"name": "Mine", "options": {**option, "key": "size"}}, "Mine", {**option, "key": "size"})):
+            shown = lms_bridge.summarize_effect_status({"id": "mine", "engine": "cmd", **entry})
+            self.assertEqual((shown["name"], shown.get("options")), (name, options))
+            storage._prepare_config_in_memory([{"id": "mine", "engine": "cmd", **entry}], None, False)  # an error would lock the console
+
     async def test_restart_warning_precedes_any_change_and_retry_checks_revision(self):
         async def unsupported(arg):
             return {"result": {}}
@@ -453,6 +564,27 @@ class PanelTest(unittest.IsolatedAsyncioTestCase):
             state = await reply.json()
             peq = next(e for e in state["effects_catalog"] if e["id"] == "peq")
             self.assertEqual((state["peq_text"], peq["configured"], peq["config_hint"]), ("", False, ""))
+
+    async def test_a_room_to_preview_follows_the_rules(self):
+        client = await self.client()
+        for wrong, told in (({"room": "attic"}, "brir.room 无效：'attic'"), ({"head": 1}, "brir.head 无效：1"), ({"wav_file": "../a.wav"}, "brir.wav_file 无效：'../a.wav'"), ({"angle_deg": 50}, "brir.angle_deg 超出有效范围 [15, 45]"),
+                            ({"angle_deg": "30"}, "brir.angle_deg 必须为数值"), ({"room": "custom"}, "自定义房间模式需指定 WAV 文件"), ({"room": "custom", "wav_file": "a.wav"}, "指定的 BRIR WAV 文件不存在"), ({"rate": 5}, None)):
+            reply = await client.post("/api/brir/preview", json=wrong)
+            self.assertIn(reply.status, (400, 404), wrong)
+            if told:
+                self.assertEqual((await reply.json())["message"], told)
+        with mock.patch.object(constants, "HYPER_SINC_BIN", self.box / "gone"):
+            self.assertEqual((await client.post("/api/brir/preview", json={"angle_deg": 20})).status, 503)  # all else was right
+
+    def test_a_room_in_use_is_known(self):
+        room = {"enabled": True, "room": "custom", "wav_file": "a.wav"}
+        for st, used in ((room, ["p"]), ({**room, "enabled": False}, []), ({**room, "mix": 0}, []), ({**room, "room": "jazz_salon"}, []), ({**room, "wav_file": "b.wav"}, []), ({**room, "mix": 2}, None), ([], None)):
+            constants.PROFILES_FILE.write_text(json.dumps({"presets": {"p": {"effects": {"brir": st}}, "q": {}}}))
+            with self.subTest(st):
+                if used is None:
+                    self.assertRaises(ValueError, brir_files._find_saved_brir_references_sync, "a.wav")
+                else:
+                    self.assertEqual(brir_files._find_saved_brir_references_sync("a.wav"), used)
 
     async def test_only_the_current_asset_version_is_cached_for_good(self):
         client = await self.client()
@@ -556,17 +688,22 @@ class PanelTest(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(constants, "LUFS_SCAN_STATUS_FILE", status), mock.patch.object(lufs_api, "_SCAN_LOCK_FILE", lock), \
                 lock.open("w") as held, lock.open() as asked:
             fcntl.flock(held, fcntl.LOCK_EX)
-            self.assertEqual([live_api._load_scanner_summary()[k] for k in ("state", "queued", "measured")], ["running", 9, 4])
+            self.assertEqual([lufs_api._read_lufs_status_sync()[k] for k in ("state", "queued", "measured")], ["running", 9, 4])
             fcntl.flock(held, fcntl.LOCK_UN)
             fcntl.flock(asked, fcntl.LOCK_SH)  # another page that looks at the same moment
-            self.assertEqual(live_api._load_scanner_summary()["state"], "idle")
             self.assertEqual(lufs_api._read_lufs_status_sync()["state"], "idle")
             # The folder of the lock may be closed to the console. Root gets in anyway, so the refusal is made here.
             with mock.patch.object(lufs_api.os, "stat", side_effect=PermissionError(13, "no")), mock.patch.object(lufs_api.os, "open", side_effect=PermissionError(13, "no")):
                 self.assertFalse(lufs_api._is_scanner_locked())
-            status.write_text(json.dumps({"state": "done"}))
-            with mock.patch.object(lufs_api, "_is_scanner_locked", side_effect=AssertionError):  # looking could get in the way of a new scan
-                self.assertEqual(live_api._load_scanner_summary()["state"], "done")
+
+    def test_the_numbers_of_the_scan_before_are_not_those_of_one_that_has_just_been_started(self):
+        status, before = self.box / "status.json", {"state": "done", "tracks": {"queued": 9, "done": 9}, "current": ["x"]}
+        status.write_text(json.dumps({**before, "job_id": "a"}))
+        for job, told in (("a", before), (None, before), ("b", {"state": "discovering", "tracks": {}, "current": []})):
+            with self.subTest(job), mock.patch.object(constants, "LUFS_SCAN_STATUS_FILE", status), mock.patch.object(lufs_api, "_is_scanner_locked", lambda: True), \
+                    mock.patch.dict(lufs_api._ACTIVE_SCAN_META, {"job_id": job} if job else {}, clear=True):
+                got = lufs_api._read_lufs_status_sync()
+                self.assertEqual({key: got[key] for key in before}, told)
 
     def test_lms_is_asked_where_it_listens(self):
         for told, url in (({}, "127.0.0.1:9000"), ({"http_port": 9001}, "127.0.0.1:9001"), ({"http_addr": "10.0.0.5", "http_port": 9002}, "10.0.0.5:9002")):

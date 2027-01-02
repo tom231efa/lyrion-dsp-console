@@ -1,101 +1,73 @@
 """Background read-only library LUFS scanner with atomic status reporting and single-instance locking."""
 
 import argparse
-from collections import Counter
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
+import signal
 import sys
 import time
-import uuid
 
 try:
     import fcntl
 except ImportError:
     fcntl = None
 
-from .measure import DEFAULT_DSD_PLUS, DEFAULT_SOX_DSD, measure_file_lufs
+from .channels import channels_of
+from .measure import DEFAULT_DSD_PLUS, DEFAULT_SOX_DSD
+from .measuring import Albums, Measuring, Task, has_measurement
+from .method import MIXED
 from .missing import is_under_dir as _is_under_dir, note_found, note_missing
+from .progress import COUNTS, Progress
 from .scanner_fs import (
-    AUDIO_EXTS,
-    DSD_EXTS,
     _BENIGN_OPEN_ERRNOS,
     _DISCOVER_STATE,
     _ack_proc_files,
-    _atomic_write_json,
-    _discover_album_siblings,
     _discover_album_siblings_ex,
     _discover_audio_files,
-    _drain_miss_queue,
     _drain_miss_queue_ex,
-    _method_matches_file,
     _methods_for_file,
-    _open_safe_regular_under_root,
     _open_safe_regular_under_root_ex,
     _preserve_proc_files,
-    _probe_dsd_family_and_dst,
     _requeue_miss_items,
     _safe_regular_under_root,
 )
 from .schema import DEFAULT_LOCK
+from .stopping import Stop, Stopped
 from .store import (
     DEFAULT_MISS_QUEUE,
     DEFAULT_SCAN_STATUS,
     compute_album_key,
     open_rw,
-    recompute_album_lufs,
     resolve_db_path,
-    unpack_block_energies,
-    upsert_track_lufs,
 )
 from .ways import Ways
 
 
-_COUNTS = ("discovered", "queued", "measured", "reused", "failed", "skipped")
-
-
 def run_scan(
     root_dir: str,
+    progress: Progress,
+    stop: Stop,
     *,
-    scope: str = "library",
     force: bool = False,
     workers: int = 2,
     dsd_mode: str = "dsd-30k",
     db_path: str | None = None,
-    status_path: str = DEFAULT_SCAN_STATUS,
     miss_queue_path: str = DEFAULT_MISS_QUEUE,
     dsd_plus_bin: str = DEFAULT_DSD_PLUS,
     sox_dsd_bin: str = DEFAULT_SOX_DSD,
-    job_id: str | None = None,
     other_roots: tuple[str, ...] = (),
-    counts: dict | None = None,
-) -> dict:
-    """Scans one music folder. `counts` are the figures of the folders before it, `other_roots` those with scans of their own."""
+    last: bool = True,
+) -> None:
+    """Scans one music folder; `last` if no other is to follow, and `other_roots` are those with scans of their own. Adds to the
+    figures of the folders before it. Raises Stopped when the user wants no more."""
     db = resolve_db_path(db_path)
-    jid = job_id or uuid.uuid4().hex[:16]
-    started = int(time.time())
-    gen = started
-    st_doc = {
-        "job_id": jid,
-        "generation": gen,
-        "state": "discovering",
-        "scope": scope,
-        "discovered": 0,
-        "queued": 0,
-        "measured": 0,
-        "reused": 0,
-        "failed": 0,
-        "skipped": 0,
-        "started_at": started,
-        "updated_at": started,
-        "last_error_code": "",
-        "retry": bool((counts or {}).get("retry")),  # whether something could not be read that may be readable later
-    }
-    before = {k: int((counts or {}).get(k, 0)) for k in _COUNTS}
-    st_doc.update(before, started_at=(counts or st_doc)["started_at"])
-    _atomic_write_json(status_path, st_doc)
+    gen = int(time.time())
+    st_doc, scope = progress.doc, progress.doc["scope"]
+    before = {k: st_doc[k] for k in COUNTS}
+    root_real = os.path.realpath(root_dir)
+    progress.folder(root_real)
+    stop.at_once()
 
     # Check root availability BEFORE opening/migrating DB or draining miss queue!
-    root_real = os.path.realpath(root_dir)
     root_accessible = False
     if os.path.isdir(root_real):
         try:
@@ -110,15 +82,12 @@ def run_scan(
                 note_missing(conn, root_real, other_roots, set(), set(), set(), False)
             finally:
                 conn.close()
-        st_doc["state"] = "failed"
-        st_doc["last_error_code"] = "root_unavailable"
-        st_doc["updated_at"] = int(time.time())
-        _atomic_write_json(status_path, st_doc)
-        return st_doc
+        st_doc.update(state="failed", last_error_code="root_unavailable")
+        return
 
     conn = open_rw(db)
     try:
-        tasks: list[tuple[str, int, int, int, int, str, str]] = []
+        tasks: list[Task] = []
         task_keys: set[tuple[str, str]] = set()
         reused_keys: set[tuple[str, str]] = set()
         album_members: dict[tuple[str, str], list[tuple]] = {}
@@ -127,38 +96,13 @@ def run_scan(
         pending_failed_pairs: set[tuple[str, str]] = set()
         wildcard_resolved_albums: set[str] = set()
         subtree_resolved_dirs: set[str] = set()
-        ways = Ways(lambda rp: _methods_for_file(rp, dsd_mode, dsd_plus_bin, sox_dsd_bin, root_real=root_real), dsd_plus_bin, sox_dsd_bin)
-
-        def _has_valid_cache_with_blocks(rp: str, md: str, sz: int, mt: int, ino: int) -> bool:
-            row = conn.execute(
-                "SELECT track_lufs, track_tp_dbtp, raw_rate, ino FROM lufs_variants "
-                "WHERE path=? AND method=? AND size=? AND mtime_ns=?",
-                (rp, md, sz, mt),
-            ).fetchone()
-            if not (row and row[0] is not None and row[1] is not None):
-                return False
-            # PCM cache rows from pre-v4 must have known raw_rate > 0 before reuse
-            if md.startswith("pcm_") and int(row[2] or 0) <= 0:
-                return False
-            # Detect same-size + same-mtime file replacement via ino (dev is another one after each mount of a share)
-            if ino > 0 and int(row[3] or 0) != ino:
-                return False
-            brow = conn.execute(
-                "SELECT duration_frames, block_energy_f64le, ino FROM lufs_blocks "
-                "WHERE path=? AND method=? AND size=? AND mtime_ns=?",
-                (rp, md, sz, mt),
-            ).fetchone()
-            if not (brow and brow[1]):
-                return False
-            if ino > 0 and int(brow[2] or 0) != ino:
-                return False
-            ev = unpack_block_energies(brow[1])
-            return bool(ev) and int(brow[0] or 0) == len(ev)
+        ways = Ways(lambda rp: _methods_for_file(rp, dsd_mode, dsd_plus_bin, sox_dsd_bin, root_real=root_real, channels_of=lambda p: channels_of(conn, p)),
+                    dsd_plus_bin, sox_dsd_bin)
 
         def _queue_if_needed(rp: str, sz: int, mt: int, dev: int, ino: int, md: str, akey: str) -> None:
             if (rp, md) in task_keys or (rp, md) in reused_keys:
                 return
-            if not force and _has_valid_cache_with_blocks(rp, md, sz, mt, ino):
+            if not force and has_measurement(conn, rp, md, sz, mt, ino):
                 reused_keys.add((rp, md))
                 st_doc["reused"] += 1
                 return
@@ -174,9 +118,9 @@ def run_scan(
         st_doc["skipped"] += rejected_misses
         queue_read_failed = ("*" in q_io_albums)
         if q_io_errs > 0:
-            st_doc["failed"] += q_io_errs
-            st_doc["last_error_code"] = "queue_read_error" if queue_read_failed else "discover_io_error"
-            invalidated_albums.update(ak for ak in q_io_albums if ak != "*")
+            closed = {ak for ak in q_io_albums if ak != "*"}
+            progress.fail("queue_read_error" if queue_read_failed else "discover_io_error", *closed, count=q_io_errs)
+            invalidated_albums.update(closed)
         restore_misses_on_error = True
 
         if scope == "misses":
@@ -198,8 +142,7 @@ def run_scan(
                 opened_m, err_m = _open_safe_regular_under_root_ex(rp, root_real)
                 if opened_m is None:
                     if err_m not in (0, *_BENIGN_OPEN_ERRNOS):
-                        st_doc["failed"] += 1
-                        st_doc["last_error_code"] = "discover_io_error"
+                        progress.fail("discover_io_error", rp)
                         ak_err = compute_album_key(rp)
                         invalidated_albums.add(ak_err)
                         pending_failed_pairs.add((ak_err, md))
@@ -211,7 +154,7 @@ def run_scan(
                     os.close(mfd)
                 except OSError:
                     pass
-                if not _method_matches_file(crp, md):
+                if not ways.fits(crp, md):
                     st_doc["skipped"] += 1
                     continue
                 akey = compute_album_key(crp)
@@ -230,11 +173,9 @@ def run_scan(
                 # Never treat root_ok=False (e.g. stat(root) EIO after preflight) as an empty completed subtree!
                 sub_ok = sub_root_ok and (not sub_trunc) and (sub_io == 0)
                 if not sub_root_ok:
-                    st_doc["failed"] += 1
-                    st_doc["last_error_code"] = "root_unavailable"
+                    progress.fail("root_unavailable")
                 elif sub_io > 0:
-                    st_doc["failed"] += sub_io
-                    st_doc["last_error_code"] = "discover_io_error"
+                    progress.fail("discover_io_error", *sub_info["unread"], count=sub_io)
                 elif sub_trunc:
                     st_doc["last_error_code"] = "discover_truncated"
                 sub_members: dict[str, list[tuple]] = {}
@@ -253,8 +194,7 @@ def run_scan(
                         try:
                             fmethods = ways.every_scan(srp)
                         except Exception as exc:
-                            st_doc["failed"] += 1
-                            st_doc["last_error_code"] = f"probe_error:{type(exc).__name__}"[:64]
+                            progress.fail(f"probe_error:{type(exc).__name__}", srp)
                             invalidated_albums.add(sak)
                             pending_failed_pairs.add((sak, "*"))
                             probe_ok = False
@@ -293,8 +233,7 @@ def run_scan(
                 else:
                     sibs, sib_io_err = _discover_album_siblings_ex(akey, root_real)
                     if sib_io_err > 0:
-                        st_doc["failed"] += sib_io_err
-                        st_doc["last_error_code"] = "discover_io_error"
+                        progress.fail("discover_io_error", akey, count=sib_io_err)
                         invalidated_albums.add(akey)
                         pending_failed_pairs.add((akey, "*"))
                         continue
@@ -304,8 +243,7 @@ def run_scan(
                     try:
                         fmethods = ways.every_scan(srp)
                     except Exception as exc:
-                        st_doc["failed"] += 1
-                        st_doc["last_error_code"] = f"probe_error:{type(exc).__name__}"[:64]
+                        progress.fail(f"probe_error:{type(exc).__name__}", srp)
                         invalidated_albums.add(akey)
                         pending_failed_pairs.add((akey, "*"))
                         probe_ok = False
@@ -322,17 +260,17 @@ def run_scan(
                 if akey not in sibs_by_album:
                     sibs, sib_io_err = _discover_album_siblings_ex(akey, root_real)
                     if sib_io_err > 0:
-                        st_doc["failed"] += sib_io_err
-                        st_doc["last_error_code"] = "discover_io_error"
+                        progress.fail("discover_io_error", akey, count=sib_io_err)
                         invalidated_albums.add(akey)
                         pending_failed_pairs.add((akey, md))
                         continue
                     sibs_by_album[akey] = sibs
                 sibs = sibs_by_album[akey]
-                album_members[(akey, md)] = sibs
-                for srp, ssz, smt, sdev, sino in sibs:
-                    if ways.can_measure(srp, md):
-                        _queue_if_needed(srp, ssz, smt, sdev, sino, md, akey)
+                for way in ways.of_album([m[0] for m in sibs], md):
+                    album_members[(akey, way)] = sibs
+                    for srp, ssz, smt, sdev, sino in sibs:
+                        if ways.can_measure(srp, way):
+                            _queue_if_needed(srp, ssz, smt, sdev, sino, way, akey)
             with conn:
                 note_found(conn, {m[0] for sibs in sibs_by_album.values() for m in sibs})
             # Also reconcile any pre-existing album methods for touched albums against full sibling list
@@ -367,15 +305,11 @@ def run_scan(
                     _preserve_proc_files(miss_queue_path, hold_proc.get("files", []), hold_proc.get("locks", {}))
                 proc_settled = True
                 restore_misses_on_error = False
-                st_doc["state"] = "failed"
-                st_doc["last_error_code"] = "root_unavailable"
-                st_doc["updated_at"] = int(time.time())
-                _atomic_write_json(status_path, st_doc)
-                return st_doc
+                st_doc.update(state="failed", last_error_code="root_unavailable")
+                return
 
             if io_errors > 0:
-                st_doc["failed"] += io_errors
-                st_doc["last_error_code"] = "discover_io_error"
+                progress.fail("discover_io_error", *d_info["unread"], count=io_errors)
             elif truncated:
                 st_doc["last_error_code"] = "discover_truncated"
 
@@ -393,8 +327,7 @@ def run_scan(
                 try:
                     file_methods = ways.every_scan(rp)
                 except Exception as exc:
-                    st_doc["failed"] += 1
-                    st_doc["last_error_code"] = f"probe_error:{type(exc).__name__}"[:64]
+                    progress.fail(f"probe_error:{type(exc).__name__}", rp)
                     error_dirs.add(akey)
                     invalidated_albums.add(akey)
                     pending_failed_pairs.add((akey, "*"))
@@ -411,6 +344,10 @@ def run_scan(
                 else:
                     album_members[(akey, md)] = all_dir_members.get(akey, [])
                     wildcard_resolved_albums.add(akey)
+                    if md.endswith(MIXED):  # Tracks with two channels beside one with more are measured like it, so that all have a value.
+                        for rp, sz, mt, fdev, fino in album_members[(akey, md)]:
+                            if ways.can_measure(rp, md):
+                                _queue_if_needed(rp, sz, mt, fdev, fino, md, akey)
 
             if complete_enum:
                 for p_ak, p_md in conn.execute("SELECT album_key, method FROM lufs_pending_albums").fetchall():
@@ -446,7 +383,7 @@ def run_scan(
                     # in the same way here.
                     if old_ak not in invalidated_albums and any(ways.is_played(m[0], old_md) for m in album_members[(old_ak, old_md)]):
                         for rp, sz, mt, fdev, fino in album_members[(old_ak, old_md)]:
-                            if ways.can_measure(rp, old_md) and not _has_valid_cache_with_blocks(rp, old_md, sz, mt, fino):
+                            if ways.can_measure(rp, old_md) and not has_measurement(conn, rp, old_md, sz, mt, fino):
                                 _queue_if_needed(rp, sz, mt, fdev, fino, old_md, old_ak)
 
             extra_albums: set[tuple[str, str]] = set()
@@ -454,8 +391,7 @@ def run_scan(
                 opened_x, err_x = _open_safe_regular_under_root_ex(rp, root_real)
                 if opened_x is None:
                     if err_x not in (0, *_BENIGN_OPEN_ERRNOS):
-                        st_doc["failed"] += 1
-                        st_doc["last_error_code"] = "discover_io_error"
+                        progress.fail("discover_io_error", rp)
                         ak_err = compute_album_key(rp)
                         invalidated_albums.add(ak_err)
                         pending_failed_pairs.add((ak_err, md))
@@ -467,7 +403,7 @@ def run_scan(
                     os.close(xfd)
                 except OSError:
                     pass
-                if not _method_matches_file(crp, md):
+                if not ways.fits(crp, md):
                     st_doc["skipped"] += 1
                     continue
                 akey = compute_album_key(crp)
@@ -487,8 +423,7 @@ def run_scan(
                 if sibs is None:
                     sibs, sib_io_err = _discover_album_siblings_ex(akey, root_real)
                     if sib_io_err > 0:
-                        st_doc["failed"] += sib_io_err
-                        st_doc["last_error_code"] = "discover_io_error"
+                        progress.fail("discover_io_error", akey, count=sib_io_err)
                         invalidated_albums.add(akey)
                         pending_failed_pairs.add((akey, md))
                         continue
@@ -501,170 +436,16 @@ def run_scan(
                         _queue_if_needed(srp, ssz, smt, sdev, sino, md, akey)
 
         st_doc["queued"] = before["queued"] + len(tasks)
-        st_doc["state"] = "running"
-        st_doc["updated_at"] = int(time.time())
-        _atomic_write_json(status_path, st_doc)
-
-        def _is_retryable_worker_error(code: str) -> bool:
-            if code in (
-                "worker_io_error",
-                "file_changed",
-                "file_changed_during_scan",
-                "unsafe_or_missing",
-                "unsafe_after_scan",
-                "fd_stat_error",
-                "probe_rate_failed",
-                "timeout",
-                "dsd_plus_stat_error",
-                "sox_dsd_stat_error",
-            ):
-                return True
-            if code.startswith(("ffmpeg_exec:", "dsd_plus_exec:", "dsd_sox_exec:", "ffmpeg_dsd_exec:")):
-                return True
-            return code.startswith("unavailable(") and "TP=None" in code
-
-        def _worker(item: tuple[str, int, int, int, int, str, str]):
-            rp, sz, mt, dev, ino, md, akey = item
-            opened, err_w = _open_safe_regular_under_root_ex(rp, root_real)
-            if opened is None:
-                if err_w not in (0, *_BENIGN_OPEN_ERRNOS):
-                    return item, None, "worker_io_error"
-                return item, None, "unsafe_or_missing"
-            _, st_before, src_fd = opened
-            try:
-                if int(st_before.st_size) != sz or int(st_before.st_mtime_ns) != mt:
-                    return item, None, "file_changed"
-                mres = measure_file_lufs(
-                    rp, md,
-                    dsd_plus_bin=dsd_plus_bin,
-                    sox_dsd_bin=sox_dsd_bin,
-                    source_fd=src_fd,
-                    expected_ident=(int(st_before.st_dev), int(st_before.st_ino), sz, mt),
-                )
-                try:
-                    st_fd_after = os.fstat(src_fd)
-                except OSError:
-                    return item, None, "worker_io_error"
-                chk_after_open, err_after = _open_safe_regular_under_root_ex(rp, root_real)
-                if chk_after_open is None:
-                    if err_after not in (0, *_BENIGN_OPEN_ERRNOS):
-                        return item, None, "worker_io_error"
-                    return item, None, "unsafe_after_scan"
-                _, st_after, afd = chk_after_open
-                try:
-                    os.close(afd)
-                except OSError:
-                    pass
-                if (
-                    int(st_fd_after.st_size) != sz
-                    or int(st_fd_after.st_mtime_ns) != mt
-                    or int(st_after.st_size) != sz
-                    or int(st_after.st_mtime_ns) != mt
-                    or int(st_after.st_dev) != int(st_before.st_dev)
-                    or int(st_after.st_ino) != int(st_before.st_ino)
-                ):
-                    return item, None, "file_changed_during_scan"
-                return (
-                    (rp, sz, mt, int(st_before.st_dev), int(st_before.st_ino), md, akey),
-                    mres,
-                    "" if mres.ok else (mres.error or "measure_failed"),
-                )
-            finally:
-                try:
-                    os.close(src_fd)
-                except OSError:
-                    pass
-
-        def _settle_album(akey: str, md: str) -> bool:
-            """Computes an album from its tracks. One without any keeps its value."""
-            members, for_now = album_members[(akey, md)], (akey, md) in retryable_failed_albums or (akey, md) in not_asked_for
-            if not members:
-                return False
-            _, _, alb_complete = recompute_album_lufs(conn, akey, md, members, generation=gen, lacking_for_now=for_now)
-            return alb_complete or not for_now
-
-        max_w = max(1, min(4, int(workers)))
-        last_flush = time.monotonic()
-        retryable_failed_albums: set[tuple[str, str]] = set()
-        open_tasks = Counter((t[6], t[5]) for t in tasks)
-        with ThreadPoolExecutor(max_workers=max_w) as pool:
-            futs = [pool.submit(_worker, t) for t in tasks]
-            for fut in as_completed(futs):
-                (rp, sz, mt, dev, ino, md, akey), mres, err_code = fut.result()
-                if mres is not None and mres.ok:
-                    upsert_track_lufs(
-                        conn, rp, sz, mt, md,
-                        mres.track_lufs, mres.track_tp_dbtp, akey,
-                        block_energies=mres.block_energies,
-                        duration_frames=mres.duration_frames,
-                        raw_rate=mres.raw_rate,
-                        dev=dev,
-                        ino=ino,
-                    )
-                    st_doc["measured"] += 1
-                else:
-                    if _is_retryable_worker_error(err_code):
-                        # Retryable worker I/O/race failure keeps album pending for next healthy misses scan!
-                        retryable_failed_albums.add((akey, md))
-                    elif not _has_valid_cache_with_blocks(rp, md, sz, mt, ino):  # or it was measured before
-                        upsert_track_lufs(conn, rp, sz, mt, md, None, None, akey, dev=dev, ino=ino)
-                    st_doc["failed"] += 1
-                    st_doc["last_error_code"] = err_code[:64]
-                open_tasks[(akey, md)] -= 1
-                if not open_tasks[(akey, md)] and (akey, md) in album_members and akey not in invalidated_albums:
-                    _settle_album(akey, md)  # an album can be used as soon as its last track is measured
-                now_m = time.monotonic()
-                if now_m - last_flush >= 1.0:
-                    st_doc["updated_at"] = int(time.time())
-                    _atomic_write_json(status_path, st_doc)
-                    last_flush = now_m
-
-        # Recompute complete albums and persist invalidated recovery scope
-        reconciled_pairs: list[tuple[str, str]] = []
-        for akey, md in album_members:
-            if akey not in invalidated_albums and _settle_album(akey, md):
-                reconciled_pairs.append((akey, md))
-        if not queue_read_failed:
-            failed_album_keys = {ak for ak, _ in retryable_failed_albums} | {ak for ak, _ in pending_failed_pairs}
-            all_bad_keys = invalidated_albums | failed_album_keys
-            for w_ak in wildcard_resolved_albums:
-                if w_ak not in all_bad_keys:
-                    reconciled_pairs.append((w_ak, "*"))
-            for s_dir in subtree_resolved_dirs:
-                if not any(_is_under_dir(bk, s_dir) for bk in all_bad_keys):
-                    reconciled_pairs.append((s_dir, "**"))
-        if invalidated_albums or retryable_failed_albums or pending_failed_pairs:
-            pending_pairs: set[tuple[str, str]] = set(retryable_failed_albums) | set(pending_failed_pairs)
-            for (ak_m, md_m) in album_members.keys():
-                if ak_m in invalidated_albums:
-                    pending_pairs.add((ak_m, md_m))
-            with conn:
-                for bad_ak in invalidated_albums:
-                    for (old_md,) in conn.execute("SELECT method FROM albums_lufs WHERE album_key=?", (bad_ak,)).fetchall():
-                        if isinstance(old_md, str):
-                            pending_pairs.add((bad_ak, old_md))
-                for p_ak, p_md in sorted(pending_pairs):
-                    conn.execute(
-                        "INSERT OR REPLACE INTO lufs_pending_albums(album_key, method, root_path) VALUES (?, ?, ?)",
-                        (p_ak, p_md, root_real),
-                    )
-        if reconciled_pairs and not queue_read_failed:
-            with conn:
-                for r_ak, r_md in reconciled_pairs:
-                    conn.execute(
-                        "DELETE FROM lufs_pending_albums WHERE album_key=? AND method=?",
-                        (r_ak, r_md),
-                    )
-
+        albums = Albums(conn, gen, album_members, invalidated_albums, not_asked_for)
+        Measuring(conn, root_real, albums, progress, stop, {"dsd_plus_bin": dsd_plus_bin, "sox_dsd_bin": sox_dsd_bin}).run(tasks, workers, last)
+        stop.at_once()
+        st_doc["retry"] |= albums.settle_all(root_real, pending_failed_pairs, wildcard_resolved_albums, subtree_resolved_dirs, not queue_read_failed)
+        stop.later()
         _ack_proc_files(hold_proc.get("files", []), hold_proc.get("locks", {}))
         proc_settled = True
         restore_misses_on_error = False
         st_doc["state"] = "failed" if queue_read_failed else "done"
-        st_doc["retry"] |= bool(invalidated_albums or retryable_failed_albums or pending_failed_pairs)
-        st_doc["updated_at"] = int(time.time())
-        _atomic_write_json(status_path, st_doc)
-        return st_doc
-    except Exception as exc:
+    except Exception:
         if locals().get("restore_misses_on_error"):
             rm_list = locals().get("raw_misses") or []
             hp = locals().get("hold_proc") or {}
@@ -674,10 +455,6 @@ def run_scan(
             else:
                 _preserve_proc_files(miss_queue_path, hp.get("files", []), hp.get("locks", {}))
             proc_settled = True
-        st_doc["state"] = "failed"
-        st_doc["last_error_code"] = str(exc)[:120]
-        st_doc["updated_at"] = int(time.time())
-        _atomic_write_json(status_path, st_doc)
         raise
     finally:
         if not locals().get("proc_settled") and locals().get("hold_proc"):
@@ -686,21 +463,25 @@ def run_scan(
         conn.close()
 
 
-def scan_folders(roots: list[str], *, status_path: str = DEFAULT_SCAN_STATUS, job_id: str | None = None, **options) -> dict:
+def scan_folders(roots: list[str], *, status_path: str = DEFAULT_SCAN_STATUS, job_id: str | None = None, scope: str = "library",
+                 force: bool = False, db_path: str | None = None, stop: Stop | None = None, **options) -> dict:
     """Scans the music folders one after the other and reports them as one job."""
     reals = list(dict.fromkeys(os.path.realpath(r) for r in roots))
     reals = [r for r in reals if not any(r != o and _is_under_dir(r, o) for o in reals)]
-    jid = job_id or uuid.uuid4().hex[:16]
-    doc: dict = {}
-    error = ""
-    for root in reals:
-        doc = run_scan(root, status_path=status_path, job_id=jid, counts=doc or None,
-                       other_roots=tuple(r for r in reals if r != root), **options)
-        if doc["state"] == "failed":
-            error = error or doc["last_error_code"] or "failed"
-    if error and doc["state"] != "failed":
-        doc.update(state="failed", last_error_code=error)
-        _atomic_write_json(status_path, doc)
+    stop, progress = stop or Stop(), Progress(status_path, resolve_db_path(db_path), scope, force, job_id)
+    doc, error = progress.doc, ""
+    try:
+        for root in reals:
+            run_scan(root, progress, stop, force=force, db_path=db_path, last=root == reals[-1],
+                     other_roots=tuple(r for r in reals if r != root), **options)
+            if doc["state"] == "failed":
+                error = error or doc["last_error_code"] or "failed"
+        progress.end("failed" if error else "done", "" if doc["state"] == "failed" else error)
+    except Stopped:
+        progress.end("stopped")
+    except Exception as exc:
+        progress.end("failed", str(exc)[:120])
+        raise
     return doc
 
 
@@ -726,6 +507,8 @@ def main() -> int:
     except (AttributeError, OSError):
         pass
 
+    stop = Stop()
+    signal.signal(signal.SIGINT, stop)
     lock_fd = None
     if args.lock_fd >= 0:
         lock_fd = args.lock_fd
@@ -750,8 +533,9 @@ def main() -> int:
             status_path=args.status,
             miss_queue_path=args.miss_queue,
             job_id=args.job_id or None,
+            stop=stop,
         )
-        return 0 if st_doc.get("state") == "done" else 1
+        return 0 if st_doc.get("state") in ("done", "stopped") else 1
     finally:
         if lock_fd is not None:
             try:
@@ -763,6 +547,8 @@ def main() -> int:
                     os.close(lock_fd)
                 except OSError:
                     pass
+        if stop.asked:  # a track on a share that does not answer could hold the end of the process
+            os._exit(0)
 
 
 if __name__ == "__main__":

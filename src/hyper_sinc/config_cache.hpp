@@ -4,6 +4,7 @@
 #include "field_fir.hpp"
 #include "loudness_proof.hpp"
 #include "otl_load.hpp"
+#include "surround_room.hpp"
 #include <initializer_list>
 
 // ============================================================
@@ -81,6 +82,7 @@ struct UpsamplerConfig {
     brir::Params brir{};
     bool brir_arg = false;
     bool brir_wav_arg = false;
+    brir::SurroundParams surround{}; // the room at the input, for more than two channels; `brir` is off then
     bool brir_preview = false;
     bool tail_query = false;
     std::string brir_dir = brir::kDefaultBrirDir;
@@ -107,9 +109,15 @@ struct UpsamplerConfig {
     int threads = 0;
     bool benchmark = false;
     bool wav_header = false;
+    int dsd_rate = 0;            // bits per second and channel of a DSF file; 0 = PCM
+    std::string modulator_file;  // the coefficients for it; empty = the default
+    std::string modulator;       // what plays, by the name of its file
+    std::string modulator_error; // why it is not `modulator_file`
     bool trim_delay = true;
     bool in_f32 = false;
     bool force_proof = false;
+    double in_peak = 1.0; // as loud as the input can be, in times of full scale
+    enum class Pair { Only, Front, Other } pair = Pair::Only; // which loudspeakers these are, when several pairs have an engine each
 };
 
 struct Layout {

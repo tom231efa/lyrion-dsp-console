@@ -1,4 +1,4 @@
-/* Models, shared constants, effective-predicate mutex rules, and UI helper utilities. */
+/* Models, shared constants, what the rules of the effects say about a preset, and UI helper utilities. */
 
 const params = new URLSearchParams(window.location.search);
 if (params.has('player') && !params.has('mac')) params.set('mac', params.get('player'));  // as the pages of LMS name it
@@ -88,13 +88,9 @@ const R2R_SAA7220 = [
   -14, -13, -5, 4, 9, 8, 2, -4, -6, -5, -2, 1, 1, 9, 2,
 ];
 
-function r2rModel(st) {
-  return R2R_DAC_TABLE[st?.model ?? 'tda1541a'] || R2R_DAC_TABLE.tda1541a;
-}
-
 function r2rTicks(st, fi) {
-  if ((st?.mode ?? 'nos') === 'nos') return 1;
-  const m = r2rModel(st);
+  if (st.mode === 'nos') return 1;
+  const m = R2R_DAC_TABLE[st.model];
   let ticks = m.os;
   while (ticks > 1 && fi * ticks > m.limit) ticks /= 2;
   return ticks;
@@ -102,15 +98,15 @@ function r2rTicks(st, fi) {
 
 // As in design_filter(): the CD960 uses the DF1700 response at 2x. Only its filter changes.
 function r2rFilterDesign(st, ticks) {
-  const model = r2rModel(st);
+  const model = R2R_DAC_TABLE[st.model];
   return model === R2R_DAC_TABLE.tda1541a && ticks === 2 ? R2R_DAC_TABLE.pcm63k : model;
 }
 
 const r2rFilterHalves = new Map(); // half of a symmetrical filter as [time in samples, weight]; the weights add up to 1
 function r2rFilterHalf(st, ticks, fi) {
   const m = r2rFilterDesign(st, ticks);
-  const edge = st?.model === 'msb_select' ? ({ 96000: 28536, 192000: 33103 })[fi] : 0;
-  const key = `${st?.model} ${ticks} ${edge || 0}`;
+  const edge = st.model === 'msb_select' ? ({ 96000: 28536, 192000: 33103 })[fi] : 0;
+  const key = `${st.model} ${ticks} ${edge || 0}`;
   if (!r2rFilterHalves.has(key)) {
     let half;
     if (!m.filter) {
@@ -131,16 +127,16 @@ function r2rFilterHalf(st, ticks, fi) {
 }
 
 function r2rDacMagDb(f, st, fi) {
-  if (!st?.enabled || Number(st.mix ?? 1) === 0) return 0;
+  const { mix } = st;
+  if (!st.enabled || mix === 0) return 0;
   if (f < 0 || f > 0.455 * fi) return null;
-  const mix = Number(st.mix ?? 1);
-  const [f0, b, f1] = r2rModel(st).stage;
+  const [f0, b, f1] = R2R_DAC_TABLE[st.model].stage;
   const ticks = r2rTicks(st, fi);
   const u = f / f0, z = Math.PI * f / (fi * ticks);
   const stage = out => (z === 0 ? 1 : Math.sin(z) / z) / Math.sqrt(((1 - u * u) ** 2 + (b * u) ** 2) * (1 + (2 * out * f / f1) ** 2));
   const dry = ticks > 1 && !r2rFilterDesign(st, ticks).filter ? stage(0.5) : 1; // that filter makes up for the output stage
   const filter = ticks > 1 ? Math.abs(r2rFilterHalf(st, ticks, fi).reduce((a, [t, w]) => a + w * Math.cos(2 * Math.PI * f / fi * t), 0)) : 1;
-  return 20 * Math.log10(filter * ((1 - mix) * dry + mix * stage(Number(st.output_stage ?? 0.5))));
+  return 20 * Math.log10(filter * ((1 - mix) * dry + mix * stage(st.output_stage)));
 }
 
 // arm: pivot to tip and overhang (mm), offset (degrees), as in TurntableStage.
@@ -165,36 +161,6 @@ const BRIR_HEADS = [
   { id: 'fabian', label: 'FABIAN' },
 ];
 
-const VALID_BRIR_ROOM_SET = new Set(['studio_nearfield', 'reference_room', 'jazz_salon', 'concert_hall', 'custom']);
-const VALID_LOUDNESS_MODE_SET = new Set(['off', 'track', 'album']);
-const SAFE_BRIR_WAV_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,123}\.[Ww][Aa][Vv]$/;
-
-function isSafeBrirWavName(s) {
-  return typeof s === 'string' && s.length >= 5 && s.length <= 128 &&
-    !s.includes('/') && !s.includes('\\') && !s.includes('..') && SAFE_BRIR_WAV_RE.test(s);
-}
-function isStrictFiniteNum(v, lo, hi) {
-  return typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
-}
-function hasOnlyKeysObj(obj, allowedSet) {
-  for (const k of Object.keys(obj)) {
-    if (!allowedSet.has(k)) return false;
-  }
-  return true;
-}
-const BRIR_ALLOWED_KEYS = new Set(['enabled', 'room', 'head', 'wav_file', 'mix', 'ambience', 'angle_deg']);
-const LOUDNESS_ALLOWED_KEYS = new Set(['enabled', 'dsp_auto_gain', 'track_mode', 'target_lufs', 'prevent_clipping']);
-
-const FX_MUTEX_GROUPS = [
-  ['turntable_vinyl', 'analog_tape', 'shellac_78'],
-  ['tube_300b', 'pass_h2'],
-  ['pultec_eqp1a', 'quartet_eq', 'mojo2_uhd_dsp'],
-  ['speaker_xtc', 'stereo_field'],
-  ['room_fir', 'camilladsp'],
-];
-const FX_HP_ONLY = ['crossfeed', 'otl_hd820', 'headphone_target'];
-const FX_SP_ONLY = ['linkwitz_transform', 'room_fir', ...SPEAKER_FIELD_FX];
-
 function clonePreset(p) {
   return JSON.parse(JSON.stringify(p || {}));
 }
@@ -206,121 +172,18 @@ function fmtPct(v) {
   return Math.round(n * 100) + '%';
 }
 
-function isR2rEffective(p) {
-  const st = p?.effects?.r2r_dac;
-  return !!(st && st.enabled && Number(st.mix ?? 1) > 0);
-}
-function isTurntableEffective(p) {
-  const st = p?.effects?.turntable_vinyl;
-  if (!st || !st.enabled) return false;
-  return Number(st.mix ?? 0.70) > 1e-9 || Number(st.crosstalk ?? 0.75) > 1e-9 ||
-    Number(st.subsonic ?? 0) === 1 || Number(st.defects ?? 0) > 1e-9 || Number(st.wow ?? 0) > 1e-9;
-}
-function isTapeEffective(p) {
-  const st = p?.effects?.analog_tape;
-  return !!(st && st.enabled && Number(st.mix ?? 0.25) > 1e-9);
-}
-function isChordVoicingEffective(p) {
-  const st = p?.effects?.chord_voicing;
-  return !!(st && st.enabled && (st.voicing || 'wta-warm-iir') !== 'wta-ref');
-}
-function isMojo2Effective(p) {
-  const st = p?.effects?.mojo2_uhd_dsp;
-  if (!st || !st.enabled) return false;
-  return !!(Number(st.g20 || 0) || Number(st.g125 || 0) || Number(st.g3k || 0) || Number(st.g20k || 0));
-}
-function isBrirEffective(p) {
-  const st = p?.effects?.brir;
-  if (!st || typeof st !== 'object' || Array.isArray(st)) return false;
-  if (!hasOnlyKeysObj(st, BRIR_ALLOWED_KEYS)) return false;
-  if (st.enabled !== true) return false;
-  const room = 'room' in st ? st.room : 'reference_room';
-  if (typeof room !== 'string' || !VALID_BRIR_ROOM_SET.has(room)) return false;
-  const wav = 'wav_file' in st ? st.wav_file : '';
-  if (typeof wav !== 'string' || (wav !== '' && !isSafeBrirWavName(wav))) return false;
-  const head = 'head' in st ? st.head : 'ku100';
-  if (!BRIR_HEADS.some(h => h.id === head)) return false;
-  const mix = 'mix' in st ? st.mix : 1.0;
-  const amb = 'ambience' in st ? st.ambience : 1.0;
-  const ang = 'angle_deg' in st ? st.angle_deg : 30.0;
-  if (!isStrictFiniteNum(mix, 0, 1) || !isStrictFiniteNum(amb, 0, 1) || !isStrictFiniteNum(ang, 15, 45)) return false;
-  if (mix <= 0) return false;
-  if (room === 'custom' && !wav) return false;
-  return true;
-}
-function isLoudnessEffective(p) {
-  const st = p?.effects?.loudness_match;
-  if (!st || typeof st !== 'object' || Array.isArray(st)) return false;
-  if (!hasOnlyKeysObj(st, LOUDNESS_ALLOWED_KEYS)) return false;
-  if (st.enabled !== true) return false;
-  const dspOn = 'dsp_auto_gain' in st ? st.dsp_auto_gain : true;
-  if (typeof dspOn !== 'boolean') return false;
-  const prevClip = 'prevent_clipping' in st ? st.prevent_clipping : true;
-  if (typeof prevClip !== 'boolean') return false;
-  const tm = 'track_mode' in st ? st.track_mode : 'off';
-  if (typeof tm !== 'string' || !VALID_LOUDNESS_MODE_SET.has(tm)) return false;
-  const tgt = 'target_lufs' in st ? st.target_lufs : -18.0;
-  if (!isStrictFiniteNum(tgt, -23, -14)) return false;
-  return dspOn || tm !== 'off';
-}
-
 function quantizeQuartetGain(v) {
   const n = Number(v || 0);
   if (!Number.isFinite(n)) return 0;
-  const c = Math.max(-18, Math.min(18, n));
+  const [lo, hi] = limitsOf('quartet_eq', 'gains'), c = Math.max(lo, Math.min(hi, n));
   const ax = Math.abs(c) * 2;
   const fl = Math.floor(ax);
   const q = ((ax - fl) >= 0.5 ? fl + 1 : fl) * 0.5;
   return q === 0 ? 0 : (c < 0 ? -q : q);
 }
 
-function isEffectEffective(p, fid) {
-  const st = p?.effects?.[fid];
-  if (!st || !st.enabled) return false;
-  if (isFieldEffect(fid)) return isFieldEffective(p, fid);
-  switch (fid) {
-    case 'r2r_dac': return isR2rEffective(p);
-    case 'turntable_vinyl': return isTurntableEffective(p);
-    case 'analog_tape': return isTapeEffective(p);
-    case 'chord_voicing': return isChordVoicingEffective(p);
-    case 'mojo2_uhd_dsp': return isMojo2Effective(p);
-    case 'crossfeed': return (st.level || 'low') !== 'off';
-    case 'quartet_eq':
-      return (Array.isArray(st.gains) && st.gains.some(v => Math.abs(quantizeQuartetGain(v)) > 1e-9))
-        || st.hf === '18k' || st.hf === '40k'
-        || st.lf === '15' || st.lf === '10' || st.lf === '3';
-    case 'linkwitz_transform':
-      return Math.abs(Number(st.f0 ?? 80) - Number(st.fp ?? 40)) > 1e-6 ||
-        Math.abs(Number(st.q0 ?? 0.707) - Number(st.qp ?? 0.707)) > 1e-6;
-    case 'rme_loudness': {
-      const b = Number(st.bass_db ?? 7), treble = Number(st.treble_db ?? 7);
-      const ref = Number(st.ref_db ?? -30), mvol = Number(st.manual_vol_db ?? -25);
-      const manualZero = (st.source === 'manual') && (mvol >= ref + 20 - 1e-9);
-      return (st.style === 'iso226' || b > 1e-9 || treble > 1e-9) && !manualZero;
-    }
-    case 'tube_300b': return Number(st.mix ?? 0.50) > 1e-9;
-    case 'pass_h2': return Number(st.level_pct ?? 0.5) > 1e-9;
-    case 'pultec_eqp1a':
-      return Number(st.lf_boost ?? 0) > 5e-6 || Number(st.lf_atten ?? 0) > 5e-6 ||
-        Number(st.hf_boost ?? 0) > 5e-6 || Number(st.hf_atten ?? 0) > 5e-6;
-    case 'neve_1073': return Number(st.mix ?? 0.65) > 1e-9;
-    case 'otl_hd820': return Number(st.r_out ?? 43) > 1e-9;
-    case 'brir': return isBrirEffective(p);
-    case 'loudness_match': return isLoudnessEffective(p);
-    case 'deemphasis': return st.mode === 'minimum' || st.mode === 'linear';
-    default: return true;
-  }
-}
-
-/* With `now`, an effect whose file cannot be used does not count, as when playing. The setting stays, for the file may come back. */
-function needsHeadroomProtection(p, now = false) {
-  const eff = p?.effects || {};
-  for (const fid of Object.keys(eff)) {
-    if (fid === 'phase_invert' || fid === 'deemphasis' || fid === 'loudness_match') continue;
-    if (now && !(STATE?.effects_catalog || []).some(it => it.id === fid && it.configured)) continue;
-    if (isEffectEffective(p, fid)) return true;
-  }
-  return false;
+function needsHeadroomProtection(p) {
+  return Object.keys(p?.effects || {}).some(fid => RULES.effects[fid]?.headroom !== false && acts(p, fid));
 }
 
 function fxDisplayName(fid) {
@@ -329,122 +192,48 @@ function fxDisplayName(fid) {
 }
 const fxNames = (ids, sep = tr(', ')) => ids.map(id => tr('“{name}”', { name: fxDisplayName(id) })).join(sep);
 
-const CANONICAL_BUILTIN_ENGINES = Object.freeze(Object.assign(Object.create(null), {
-  wta_upsampler: 'builtin_upsampler', chord_voicing: 'builtin_voicing',
-  dsd_plus: 'builtin_dsd_plus', declip_restore: 'builtin_declip',
-  tube_300b: 'builtin_tube_300b', pass_h2: 'builtin_pass_h2',
-  pultec_eqp1a: 'builtin_pultec', neve_1073: 'builtin_neve_1073',
-  otl_hd820: 'builtin_otl_hd820', r2r_dac: 'builtin_r2r_dac',
-  turntable_vinyl: 'builtin_turntable_vinyl', analog_tape: 'builtin_tape', shellac_78: 'builtin_shellac_78',
-  rme_loudness: 'builtin_rme_loudness', linkwitz_transform: 'builtin_linkwitz',
-  quartet_eq: 'builtin_quartet_eq', mojo2_uhd_dsp: 'builtin_mojo2_eq',
-  peq: 'builtin_peq', room_fir: 'builtin_fir', brir: 'builtin_brir',
-  headphone_target: 'builtin_headphone_target', speaker_xtc: 'builtin_xtc',
-  stereo_field: 'builtin_stereo_field', speaker_phase: 'builtin_speaker_phase',
-  crossfeed: 'builtin_crossfeed', loudness_match: 'builtin_loudness_match',
-  deemphasis: 'builtin_deemph', phase_invert: 'builtin_phase',
-  camilladsp: 'camilladsp', sox_chain: 'sox',
-}));
-
-function hasOwnProp(obj, key) {
-  return !!obj && Object.prototype.hasOwnProperty.call(obj, key);
+/* Programs that work ahead of the engine: those of the user and the chain for SoX. */
+function stages() {
+  const own = (STATE?.effects_catalog || []).filter(it => it.engine === 'sox' || it.engine === 'cmd').map(it => it.id);
+  return [...new Set(['sox_chain', ...own])];
 }
 
-function getExternalPrestageIds() {
-  const ids = new Set(['sox_chain']);
-  for (const it of (STATE?.effects_catalog || [])) {
-    if (!it || typeof it.id !== 'string' || !it.id || hasOwnProp(CANONICAL_BUILTIN_ENGINES, it.id)) continue;
-    if (it.engine === 'sox' || it.engine === 'cmd') {
-      ids.add(it.id);
-    }
+/* What is in conflict, one entry for each sentence. Two rules can say the same of an effect. */
+function spokenConflicts(p) {
+  const said = [];
+  for (const [{ text }, [first, ...sides]] of conflictsOf(p, stages())) {
+    const same = said.find(s => s.text === text && s.first[0] === first[0]);
+    if (same) same.others.push(...sides.flat());
+    else said.push({ text, first, others: sides.flat() });
   }
-  return Array.from(ids);
+  return said;
 }
 
-function detectPresetConflicts(p) {
-  const eff = p?.effects || {};
-  const isOn = id => !!(hasOwnProp(eff, id) && eff[id] && eff[id].enabled);
-  const issues = [];
-  for (const it of (STATE?.effects_catalog || [])) {
-    if (!it || typeof it.id !== 'string' || !it.id || typeof it.engine !== 'string') continue;
-    const isOfficial = hasOwnProp(CANONICAL_BUILTIN_ENGINES, it.id);
-    const expected = isOfficial ? CANONICAL_BUILTIN_ENGINES[it.id] : null;
-    if (expected && it.engine !== expected) {
-      issues.push(tr('Effect “{name}” has an invalid engine ({engine}; expected {expected})', { name: it.name || it.id, engine: it.engine, expected }));
-    } else if (!isOfficial && it.engine.startsWith('builtin_')) {
-      issues.push(tr('Custom effect “{name}” cannot use built-in engine {engine}', { name: it.name || it.id, engine: it.engine }));
-    }
-  }
-  if (isOn('chord_voicing')) {
-    const up = eff.wta_upsampler || {};
-    if (!isOn('wta_upsampler')) issues.push(tr('WTA filter voicing requires Long-tap upsampling to be enabled'));
-    else if (!takesVoicing(up.window)) issues.push(tr('WTA filter voicing cannot be used with the {style} filter style', { style: filterLabel(up.window) }));
-  }
-  for (const grp of FX_MUTEX_GROUPS) {
-    const active = grp.filter(isOn);
-    if (active.length > 1) issues.push(tr('{effects} cannot be enabled together', { effects: fxNames(active, tr(' and ')) }));
-  }
-  const hpOn = FX_HP_ONLY.filter(isOn);
-  const spOn = FX_SP_ONLY.filter(isOn);
-  if (hpOn.length && spOn.length) {
-    issues.push(tr('Headphone effects {headphone_effects} and speaker effects {speaker_effects} cannot be enabled together', { headphone_effects: fxNames(hpOn), speaker_effects: fxNames(spOn) }));
-  }
-  if (isR2rEffective(p)) {
-    const srcBad = [];
-    if (isTurntableEffective(p)) srcBad.push('turntable_vinyl');
-    if (isTapeEffective(p)) srcBad.push('analog_tape');
-    if (isOn('shellac_78')) srcBad.push('shellac_78');
-    if (srcBad.length) issues.push(tr('Discrete R-2R DAC cannot be active with {effects}', { effects: fxNames(srcBad) }));
-    if (isChordVoicingEffective(p)) issues.push(tr('Discrete R-2R DAC cannot be active with WTA filter voicing'));
-    const rMode = eff.r2r_dac?.mode || 'nos';
-    const up = eff.wta_upsampler || {};
-    if (rMode === 'os' && isOn('wta_upsampler') && up.window === 'nos') {
-      issues.push(tr('R-2R OS mode cannot be used with the NOS filter in “Long-tap upsampling”'));
-    }
-    if (rMode === 'nos' && isMojo2Effective(p)) {
-      issues.push(tr('R-2R NOS mode cannot be active with Mojo 2 4-band EQ'));
-    }
-  }
-  if (isBrirEffective(p)) {
-    if (isEffectEffective(p, 'crossfeed')) {
-      issues.push(tr('Binaural room (BRIR) cannot be active with Headphone crossfeed'));
-    }
-    const spBad = [];
-    if (isEffectEffective(p, 'linkwitz_transform')) spBad.push('linkwitz_transform');
-    spBad.push(...['room_fir', 'camilladsp'].filter(isOn));
-    if (spBad.length) {
-      issues.push(tr('Binaural room (BRIR) cannot be active with {effects}', { effects: fxNames(spBad) }));
-    }
-  }
-  issues.push(...fieldConflicts(p));
-  if (isOn('declip_restore')) {
-    const extBad = getExternalPrestageIds().filter(isOn);
-    if (extBad.length) {
-      issues.push(tr('Clipping repair cannot be enabled with {effects}', { effects: fxNames(extBad) }));
-    }
-  }
-  return issues;
+const conflictText = (p, { text, first, others }) => tr(text, {
+  effects: fxNames([...first, ...others], tr(' and ')), first: fxNames(first), others: fxNames(others),
+  style: filterLabel(settings(p, 'wta_upsampler').window),
+});
+
+const detectPresetConflicts = p => spokenConflicts(p).map(hit => conflictText(p, hit));
+
+const conflictParts = p => new Set(spokenConflicts(p).flatMap(({ text, first, others }) => [...first, ...others].map(fid => text + fid)));
+
+/* What a change has brought into conflict, or ''. `before`: conflictParts() until then. One that has lost an effect is not new. */
+function addedConflict(p, before) {
+  const hit = spokenConflicts(p).find(({ text, first, others }) => [...first, ...others].some(fid => !before.has(text + fid)));
+  return hit ? conflictText(p, hit) : '';
 }
 
-/* Single source of truth for switch graying: simulate enabling fid and compare detectPresetConflicts. */
+/* Why a switch is gray: what it would bring into conflict. */
 function getEffectConflictReason(p, fid) {
-  const eff = p?.effects || {};
-  if (eff[fid]?.enabled) return '';
-  const baseSet = new Set(detectPresetConflicts(p));
-  const cand = clonePreset(p);
-  if (!cand.effects) cand.effects = {};
-  cand.effects[fid] = { ...(cand.effects[fid] || {}), enabled: true };
-  // Mirror Rule A auto-link when enabling chord_voicing while upsampler is currently off
-  if (fid === 'chord_voicing' && !cand.effects.wta_upsampler?.enabled) {
-    cand.effects.wta_upsampler = {
-      mode: 'pcm192', taps: 4194304, window: 'wta', shaper: 'auto',
-      ...(cand.effects.wta_upsampler || {}),
-      enabled: true,
-    };
+  if (p?.effects?.[fid]?.enabled) return '';
+  const cand = { effects: {}, ...clonePreset(p) };
+  cand.effects[fid] = { ...cand.effects[fid], enabled: true };
+  if (fid === 'chord_voicing') { // as setEffectField() does
+    const up = settings(cand, 'wta_upsampler');
+    cand.effects.wta_upsampler = { ...up, enabled: true, window: playedWindow(up.window) };
   }
-  if (fid === 'chord_voicing') cand.effects.wta_upsampler.window = playedWindow(cand.effects.wta_upsampler.window); // as setEffectField() does
-  const added = detectPresetConflicts(cand).filter(msg => !baseSet.has(msg));
-  return added.length ? added[0] : '';
+  return addedConflict(cand, conflictParts(p));
 }
 
 function turntablePvcDbJs(d) {
@@ -467,7 +256,7 @@ function turntableWrmsPctJs(model, wow, groove) {
   if (!Number.isFinite(x) || x <= 1e-9) return 0;
   const m = TURNTABLE_MODELS.find(it => it.id === model) || TURNTABLE_MODELS[0];
   // The record sits off its centre by up to 0.2 mm, which counts for more near the middle; as in WowMod.
-  const offCentre = 2.224 / (146 - 86 * Number(groove ?? 0.35));
+  const offCentre = 2.224 / (146 - 86 * groove);
   return Math.hypot(m.wrms05, offCentre) * 2 * Math.min(1, x);
 }
 
@@ -486,8 +275,6 @@ let PRESETS_EXPANDED = false;
 let LAST_CURVE_CTX = null;
 const PEEK_FX = new Set();
 const COLLAPSED_FX = new Set();
-const PRESET_HEADROOM_MODE = new Map();
-const COMMITTED_HEADROOM_MODE = new Map();
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({
@@ -595,11 +382,6 @@ function collapseAllActiveCards() {
   renderPresetEditor();
 }
 
-function effectiveVoicing(p) {
-  const v = p?.effects?.chord_voicing;
-  return (v && v.enabled) ? (v.voicing || 'wta-warm-iir') : 'wta-ref';
-}
-
 function tapShortLabel(val) {
   const found = TAP_TIERS.find(t => t.val === Number(val));
   if (found) return found.short;
@@ -661,7 +443,7 @@ function resolvePreviewVolumeInfo() {
         const smList = Array.isArray(ci?.sync_members)
           ? ci.sync_members.filter(x => typeof x === 'string' && x.trim()).map(x => x.trim().toLowerCase())
           : [];
-        if (!smList.length) continue;
+        if (!smList.includes(cm)) continue;  // switched off: it is told who plays without it
         if (members.has(cm) || smList.some(x => members.has(x))) {
           const before = members.size;
           members.add(cm);
@@ -699,7 +481,7 @@ function resolvePreviewVolumeInfo() {
     return { known: false, mac: ml, pct: null, db: null, curve: 'squeezeplay', maxRate };
   };
 
-  if (isPlayingPreset()) return inspectMac(PLAYING_SOURCE.mac);
+  if (isPlayingPreset()) return { ...inspectMac(PLAYING_SOURCE.mac), allChannels: PLAYING_SOURCE.allChannels };
 
   // When ?mac= is explicit, ONLY use that exact device (never substitute another device)
   if (qMac) {

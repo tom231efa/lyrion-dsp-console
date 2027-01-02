@@ -3,16 +3,22 @@
     python3 -m unittest tests.test_lufs_store
 """
 
+import contextlib
+import io
 import json
+import os
 from pathlib import Path
+import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from hifi_lufs import measure as measure_mod, scanner, store  # noqa: E402
+from hifi_lufs import measure as measure_mod, measuring, missing, scanner, store  # noqa: E402
+from hifi_pipeline.route_context import enqueue_lufs_miss  # noqa: E402
 
 TRACK, METHOD = "/music/a/1.flac", "dsd_sox_v2_48000"
 PCM = "pcm_v2_ar48000"
@@ -105,8 +111,8 @@ class MusicFolders(unittest.TestCase):
                 seen.append(str(Path(path).relative_to(box)))
                 return measure_mod.MeasureResult(ok=False, error="unreadable")
 
-            with mock.patch.object(scanner, "measure_file_lufs", measure), \
-                    mock.patch.object(scanner, "_methods_for_file", lambda *a, **k: [PCM]):
+            with mock.patch.object(measuring, "measure_file_lufs", measure), \
+                    mock.patch.object(scanner, "_methods_for_file", lambda *a, **k: [PCM]), contextlib.redirect_stderr(io.StringIO()):
                 options = {"db_path": str(box / "db.sqlite"), "status_path": str(box / "status.json"),
                            "miss_queue_path": str(queue)}
                 doc = scanner.scan_folders([str(box / "one"), str(box / "two"), str(box / "two/inner")], scope="misses", **options)
@@ -118,6 +124,96 @@ class MusicFolders(unittest.TestCase):
                 self.assertEqual(json.loads((box / "status.json").read_text())["discovered"], 3)
                 doc = scanner.scan_folders([str(box / "gone"), str(box / "one")], **options)
                 self.assertEqual((doc["discovered"], doc["state"], doc["last_error_code"]), (1, "failed", "root_unavailable"))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs FFmpeg")
+    def test_silence_adds_nothing_to_its_album(self):
+        """Nor does what is too quiet to count, or too short. Of a file without any sound in it, nothing is known."""
+        with tempfile.TemporaryDirectory() as tmp:
+            box = Path(tmp)
+            (box / "music").mkdir()
+            for name, sound in (("tone", "sine=440:r=44100:d=2"), ("silence", "anullsrc=r=44100:d=2"), ("hiss", "anoisesrc=r=44100:a=0.00001:d=2"), ("short", "sine=440:r=44100:d=0.2")):
+                subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", sound, "-ac", "2", "-sample_fmt", "s32", str(box / f"music/{name}.flac")], check=True)
+            options = {"db_path": str(box / "db"), "status_path": str(box / "status"), "miss_queue_path": str(box / "queue")}
+            for measured in (4, 0):
+                doc = scanner.scan_folders([str(box / "music")], **options)
+                self.assertEqual((doc["state"], doc["measured"], doc["failed"], doc["reused"]), ("done", measured, 0, 4 - measured))
+            self.addCleanup(store.close_cached_ro_conns)
+            def looked_up(name):
+                st = (box / f"music/{name}.flac").stat()
+                return store.lookup_fast(str(box / f"music/{name}.flac"), st.st_size, st.st_mtime_ns, "pcm_v2_native", "album", db_path=options["db_path"], timeout_sec=5)
+            tone = looked_up("tone")
+            self.assertEqual((tone.reason, tone.album_lufs, tone.album_tp_dbtp), ("album_hit", tone.track_lufs, tone.track_tp_dbtp))
+            self.assertEqual([looked_up(name).reason for name in ("silence", "hiss", "short")], ["track_unavailable"] * 3)
+            stats = store.count_cached_stats(options["db_path"])
+            self.assertEqual([stats[key] for key in ("tracks", "albums", "missing", "median_lufs")], [4, 1, 0, round(tone.track_lufs, 1)])
+            for name in ("silence", "short"):
+                (box / f"music/{name}.flac").unlink()
+            scanner.scan_folders([str(box / "music")], **options)
+            store.close_cached_ro_conns()
+            self.assertEqual(store.count_cached_stats(options["db_path"])["missing"], 2)
+            with contextlib.closing(store.open_rw(options["db_path"])) as conn:
+                self.assertEqual(missing.forget_missing(conn), 2)
+        parser = measure_mod._Ebur128StreamParser()
+        for line in ("[Parsed_ebur128_1 @ 0x7f54] Summary:", "    I:         -70.0 LUFS", "  True peak:", "    Peak:       -inf dBFS"):
+            parser.feed_line(line)
+        self.assertEqual((parser.summary_i, parser.finish().ok), (-70.0, False))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs FFmpeg")
+    def test_a_silent_track_may_be_shorter_than_the_meter_needs(self):
+        """It shows nothing in less than 0.1 s. A short track with sound in it is not known to be silent, nor is a file without any samples."""
+        with tempfile.TemporaryDirectory() as tmp:
+            file = str(Path(tmp) / "track.wav")
+            for sound, error in (("anullsrc=r=44100:d=0.099", ""), ("anullsrc=r=96000:d=0.05", ""), ("anullsrc=r=48000:d=0.01", ""),
+                                 ("anoisesrc=r=48000:a=0.00001:d=0.05", "no_gating_blocks"), ("anullsrc=r=48000,atrim=end_sample=0", "pcm_rc")):
+                subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", sound, "-ac", "2", "-c:a", "pcm_s24le", file], check=True)
+                result = measure_mod.measure_file_lufs(file, "pcm_v2_native")
+                self.assertEqual((result.ok, result.track_lufs, result.block_energies), (not error, None, []), sound)
+                self.assertTrue(result.error.startswith(error), result.error)
+
+    def test_a_name_need_not_be_utf_8(self):
+        def measure(path, *_, **__):
+            return measure_mod.MeasureResult(ok=True, track_lufs=-14.0, track_tp_dbtp=-1.0, block_energies=[0.04], duration_frames=1, raw_rate=44100)
+
+        def scan(**more):
+            with mock.patch.object(measuring, "measure_file_lufs", measure), contextlib.redirect_stderr(io.StringIO()):
+                doc = scanner.scan_folders([str(box / "music")], db_path=str(box / "db"), status_path=str(box / "status"), miss_queue_path=str(box / "queue"), **more)
+            return doc["state"], doc["measured"], doc["failed"]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            box = Path(tmp)
+            tracks = [Path(os.fsdecode(os.fsencode(box / "music") + b"/" + name.encode("gbk") + b".flac")) for name in ("周杰伦/月神", "周杰伦/夜曲", "周杰伦/夜的第七章")]
+            try:
+                tracks[0].parent.mkdir(parents=True)
+            except OSError:
+                self.skipTest("the file system takes no such names")
+            for track in tracks[:2]:
+                track.write_bytes(b"fLaC")
+            self.assertEqual(scan(), ("done", 2, 0))
+            tracks[2].write_bytes(b"fLaC")
+            with mock.patch.dict(os.environ, HIFI_LUFS_MISS_QUEUE=str(box / "queue")):
+                self.assertTrue(enqueue_lufs_miss(str(tracks[2]), "pcm_v2_native"))
+            self.assertEqual(scan(scope="misses"), ("done", 1, 0))
+            self.addCleanup(store.close_cached_ro_conns)
+            for track in tracks:
+                st = track.stat()
+                got = store.lookup_fast(str(track), st.st_size, st.st_mtime_ns, "pcm_v2_native", "album", db_path=str(box / "db"), timeout_sec=5, dev=st.st_dev, ino=st.st_ino)
+                self.assertEqual((got.reason, got.track_lufs, round(got.album_lufs, 2)), ("album_hit", -14.0, -14.67))
+            tracks[0].unlink()
+            self.assertEqual(scan(), ("done", 0, 0))
+            self.assertEqual([store.count_cached_stats(str(box / "db"))[key] for key in ("tracks", "missing")], [2, 1])
+
+    def test_every_path_comes_back_as_it_was(self):
+        """So no two tracks share what was measured, whatever characters are in their names. Those in UTF-8 are as the version before stored them."""
+        names = [[os.fsdecode(b"/" + name) for name in some] for some in (
+            (b"bytes:", "月神".encode(), b"\xc2\x90", b"\xf4\x8f\xbe\x90", b"\xf4\x8f\xbf\xbf/a"),
+            ("月神".encode("gbk"), b"\x90", b"\xff/a", b"\xf4\x8f\xbe\x90\x90", b"\xc2\x90\x90"))]
+        with tempfile.TemporaryDirectory() as tmp, contextlib.closing(store.open_rw(tmp + "/db")) as conn:
+            with contextlib.closing(sqlite3.connect(tmp + "/db")) as before, before:
+                before.executemany("INSERT INTO lufs_missing(path) VALUES (?)", [(path,) for path in names[0]])
+            conn.executemany("INSERT INTO lufs_missing(path) VALUES (?)", [(path,) for path in names[1]])
+            self.assertEqual(sorted(path for (path,) in conn.execute("SELECT path FROM lufs_missing")), sorted(names[0] + names[1]))
+            for path in names[0] + names[1]:
+                self.assertEqual(conn.execute("SELECT path FROM lufs_missing WHERE path=?", (path,)).fetchall(), [(path,)])
 
 
 if __name__ == "__main__":

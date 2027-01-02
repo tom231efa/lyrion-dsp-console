@@ -1,0 +1,13 @@
+fir 1
+# Made to agree with measurements published by Sautium, HQPlayer atlas, dataset hqp-atlas v1, HQPlayer engine 6.3.3 (CC BY 4.0): https://sautium.net/hqplayer/filters/poly-sinc-aclean-gauss/
+name Gaussian 2 ms · Short ringing, gentle edge
+name.zh 高斯 2 ms · 振铃短，边沿平缓
+short Gaussian 2 ms
+short.zh 高斯 2 ms
+group Gaussian and flat-top
+group.zh 高斯与平顶
+order 40
+rate 44100
+sinc 0.44 100.12 gauss
+rate 64000
+sinc 0.3625 49.65 gauss

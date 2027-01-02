@@ -48,11 +48,6 @@ function setPresetHeadroom(db) {
   if (!isEditableState()) return;
   const pr = STATE.config.presets[ACTIVE_PRESET];
   delete pr.headroom_auto;
-  if (db === 0 && !needsHeadroomProtection(pr)) {
-    PRESET_HEADROOM_MODE.delete(ACTIVE_PRESET);
-  } else {
-    PRESET_HEADROOM_MODE.set(ACTIVE_PRESET, { mode: 'manual', orig: db });
-  }
   pr.headroom_db = db;
   setDirty(true);
   renderPresetBar();
@@ -60,54 +55,50 @@ function setPresetHeadroom(db) {
   renderDevicesTab();
 }
 
+/* The headroom goes with what the settings of a preset call for; `headroom_auto` is then true. It is false where 0 dB is the
+   user's own choice and nothing calls for headroom at the moment, so that the choice still holds when something does again. */
 function syncAutoHeadroom(preset, notices, wasProtected) {
-  const needs = needsHeadroomProtection(preset);
-  const rec = PRESET_HEADROOM_MODE.get(ACTIVE_PRESET);
-  if (rec && rec.mode === 'manual') return false;
-  if (wasProtected === false && needs && Number(preset.headroom_db) === 0) {
-    PRESET_HEADROOM_MODE.set(ACTIVE_PRESET, { mode: 'auto', orig: 0 });
-    preset.headroom_db = -4.5;
-    preset.headroom_auto = true;
-    if (notices) notices.push(tr('Digital headroom automatically set to -4.5 dB'));
-    return true;
-  }
-  const isAutoTracked = (rec && rec.mode === 'auto') || (preset.headroom_auto === true);
-  if (!needs && isAutoTracked && Math.abs(Number(preset.headroom_db) - (-4.5)) < 1e-9) {
-    preset.headroom_db = (rec && typeof rec.orig === 'number') ? rec.orig : 0;
+  const needs = needsHeadroomProtection(preset), level = Number(preset.headroom_db);
+  if (needs && !wasProtected && level === 0) {
+    const chosen = preset.headroom_auto === false;
     delete preset.headroom_auto;
-    PRESET_HEADROOM_MODE.delete(ACTIVE_PRESET);
-    if (notices) notices.push(tr('Digital headroom automatically restored to 0 dB'));
+    if (chosen) return false;
+    Object.assign(preset, { headroom_db: -4.5, headroom_auto: true });
+    notices?.push(tr('Digital headroom automatically set to -4.5 dB'));
     return true;
   }
+  if (!needs && preset.headroom_auto === true && Math.abs(level + 4.5) < 1e-9) {
+    preset.headroom_db = 0;
+    delete preset.headroom_auto;
+    notices?.push(tr('Digital headroom automatically restored to 0 dB'));
+    return true;
+  }
+  if (!needs && wasProtected && level === 0) preset.headroom_auto = false;
   return false;
 }
 
 function setEffectField(fx, key, val) {
   if (!isEditableState()) return;
+  if (!fx) return setPresetField(key, val);
   const preset = STATE.config.presets[ACTIVE_PRESET];
   const eff = preset.effects;
   if (!eff[fx]) eff[fx] = { enabled: false };
 
-  const beforeConflicts = new Set(detectPresetConflicts(preset));
+  const beforeConflicts = conflictParts(preset);
   const wasProtected = needsHeadroomProtection(preset);
   const snapshotEff = JSON.stringify(eff);
   const prevHeadroom = preset.headroom_db;
   const notices = [];
 
-  const before = { ...eff[fx] };
+  const before = settings(preset, fx);
   eff[fx][key] = val;
 
   if (key === 'enabled' && val === true) {
     COLLAPSED_FX.delete(fx);
     if (fx === 'chord_voicing') {
-      if (!eff.wta_upsampler) {
-        eff.wta_upsampler = { enabled: false, mode: 'pcm192', taps: 4194304, window: 'wta', shaper: 'auto', dsd_modulator: 'clans-7' };
-      }
-      if (!eff.wta_upsampler.enabled) {
-        eff.wta_upsampler.enabled = true;
-        notices.push(tr('Long-tap upsampling also enabled'));
-      }
-      eff.wta_upsampler.window = playedWindow(eff.wta_upsampler.window); // the voicing goes with what the menu shows
+      if (!isOn(preset, 'wta_upsampler')) notices.push(tr('Long-tap upsampling also enabled'));
+      const window = playedWindow(settings(preset, 'wta_upsampler').window); // the voicing goes with what the menu shows
+      eff.wta_upsampler = { ...eff.wta_upsampler, enabled: true, window };
     }
   } else if (fx === 'wta_upsampler' && key === 'enabled' && val === false) {
     if (eff.chord_voicing?.enabled) {
@@ -119,21 +110,21 @@ function setEffectField(fx, key, val) {
       eff.chord_voicing.enabled = false;
       notices.push(tr('Filter style switched to {style}; WTA filter voicing also disabled', { style: filterLabel(val) }));
     }
-  } else if (fx === 'headphone_target' && key === 'model' && val !== 'hd820' && eff[fx].target === 'chamber') {
+  } else if (fx === 'headphone_target' && key === 'model' && !['auto', ...headphoneTargets(eff[fx])].includes(settings(preset, fx).target)) {
+    if (eff[fx].target === 'chamber') notices.push(tr('“Dip correction only” is not available for this model; switched to Auto'));
     eff[fx].target = 'auto';
-    notices.push(tr('“Dip correction only” is not available for this model; switched to Auto'));
   } else if (fx === 'otl_hd820' && key === 'load_ohms') {
     // The peak follows while it has the usual height, or none as on a planar headphone. Any other was entered and stays.
-    const follows = [ohms => Math.round(1.6 * ohms), ohms => ohms].find(peak => peak(before.load_ohms ?? 300) === (before.peak_ohms ?? 480));
+    const follows = [ohms => Math.round(1.6 * ohms), ohms => ohms].find(peak => peak(before.load_ohms) === before.peak_ohms);
     if (follows) eff[fx].peak_ohms = follows(val);
   }
 
-  const newConflicts = detectPresetConflicts(preset).filter(msg => !beforeConflicts.has(msg));
-  if (newConflicts.length) {
+  const conflict = addedConflict(preset, beforeConflicts);
+  if (conflict) {
     preset.effects = JSON.parse(snapshotEff);
     preset.headroom_db = prevHeadroom;
     renderPresetEditor();
-    return toast(newConflicts[0], true);
+    return toast(conflict, true);
   }
 
   syncAutoHeadroom(preset, notices, wasProtected);
@@ -148,51 +139,11 @@ function resolveCurrentPresetConflicts() {
   if (!isEditableState()) return;
   const preset = STATE.config.presets[ACTIVE_PRESET];
   const wasProtected = needsHeadroomProtection(preset);
-  const eff = preset.effects;
-  if (eff.chord_voicing?.enabled) {
-    if (!eff.wta_upsampler?.enabled || !takesVoicing(eff.wta_upsampler?.window)) {
-      eff.chord_voicing.enabled = false;
-    }
-  }
-  if (isR2rEffective(preset)) {
-    if (isTurntableEffective(preset)) eff.turntable_vinyl.enabled = false;
-    if (isTapeEffective(preset)) eff.analog_tape.enabled = false;
-    if (eff.shellac_78?.enabled) eff.shellac_78.enabled = false;
-    if (isChordVoicingEffective(preset)) eff.chord_voicing.enabled = false;
-    const rMode = eff.r2r_dac?.mode || 'nos';
-    if (rMode === 'nos' && isMojo2Effective(preset)) eff.mojo2_uhd_dsp.enabled = false;
-    if (rMode === 'os' && eff.wta_upsampler?.enabled && eff.wta_upsampler.window === 'nos') {
-      eff.r2r_dac.enabled = false;
-    }
-  }
-  for (const id of ['crossfeed', 'camilladsp']) {
-    if (isBrirEffective(preset) && isEffectEffective(preset, id)) eff[id].enabled = false;
-  }
-  if (eff.declip_restore?.enabled) {
-    for (const eid of getExternalPrestageIds()) {
-      if (eff[eid]?.enabled) eff[eid].enabled = false;
-    }
-  }
-  const hasHp = isBrirEffective(preset) || FX_HP_ONLY.some(id => eff[id]?.enabled);
-  if (hasHp) {
-    for (const sp of FX_SP_ONLY) {
-      if (eff[sp]?.enabled) eff[sp].enabled = false;
-    }
-  }
-  for (const grp of FX_MUTEX_GROUPS) {
-    let kept = false;
-    for (const id of grp) {
-      if (eff[id]?.enabled) {
-        if (!kept) kept = true;
-        else eff[id].enabled = false;
-      }
-    }
-  }
+  withoutConflicts(preset, stages());
   syncAutoHeadroom(preset, null, wasProtected);
   setDirty(true);
   renderAll();
-  const remaining = detectPresetConflicts(preset);
-  toast(remaining[0] || tr('Conflicts resolved; click “Save and apply” to apply'), remaining.length > 0);
+  toast(tr('Conflicts resolved; click “Save and apply” to apply'));
 }
 
 function setAsDefaultPreset(id) {
@@ -267,7 +218,6 @@ function deleteCurrentPreset() {
   if (!confirm(tr('Delete preset “{name}”?', { name: shippedName(STATE.config.presets[ACTIVE_PRESET].name) }))) return;
   const doomed = ACTIVE_PRESET;
   delete STATE.config.presets[doomed];
-  PRESET_HEADROOM_MODE.delete(doomed);
   if (typeof removeRackModePref === 'function') removeRackModePref(doomed);
   for (const [m, pid] of Object.entries(STATE.config.device_bindings || {})) {
     if (pid === doomed) delete STATE.config.device_bindings[m];
@@ -326,6 +276,8 @@ async function refreshState(initial = false, expectedRev = null) {
         STATE.player_caps = nextState.player_caps;
         STATE.effects_catalog = nextState.effects_catalog;
         STATE.filter_styles = nextState.filter_styles;
+        STATE.dsd_modulators = nextState.dsd_modulators;
+        STATE.headphones = nextState.headphones;
         STATE.peq_text = nextState.peq_text;
         STATE.telemetry = nextState.telemetry;
         renderDevicesTab();
@@ -341,14 +293,6 @@ async function refreshState(initial = false, expectedRev = null) {
     STATE = nextState;
     rememberPlayerNames();
     VIEW_GEN += 1;
-    PRESET_HEADROOM_MODE.clear();
-    COMMITTED_HEADROOM_MODE.clear();
-    for (const [pid, loaded] of Object.entries(STATE.config.presets || {})) {
-      if (loaded && loaded.headroom_auto === true && Math.abs(Number(loaded.headroom_db) - (-4.5)) < 1e-9) {
-        PRESET_HEADROOM_MODE.set(pid, { mode: 'auto', orig: 0 });
-        COMMITTED_HEADROOM_MODE.set(pid, { mode: 'auto', orig: 0, hr: -4.5 });
-      }
-    }
     setDirty(false);
     const presetChanged = opening || !STATE.config.presets[ACTIVE_PRESET];
     if (presetChanged) {
@@ -392,7 +336,6 @@ async function saveAll(applyLms = true) {
     const saveEpoch = STATE_EPOCH;
     const saveStateRef = STATE;
     const payloadCfg = JSON.parse(JSON.stringify(STATE.config));
-    const draftHrSnap = Array.from(PRESET_HEADROOM_MODE.entries(), ([k, v]) => [k, { ...v }]);
     const save = { id: Date.now().toString(36) + Math.random().toString(36).slice(2), rev: saveRev };
     const saveBody = { apply_lms: applyLms, recovery: false, save_id: save.id };
     if (typeof STATE.config_digest === 'string' && STATE.config_digest) {
@@ -420,11 +363,6 @@ async function saveAll(applyLms = true) {
       SENT = [];
       SAVED_REV = saveRev;
       keepDraft(); // edits made meanwhile belong to the new revision
-      COMMITTED_HEADROOM_MODE.clear();
-      for (const [pid, rec] of draftHrSnap) {
-        const savedPr = payloadCfg.presets?.[pid];
-        if (savedPr) COMMITTED_HEADROOM_MODE.set(pid, { mode: rec.mode, orig: rec.orig, hr: Number(savedPr.headroom_db) });
-      }
     }
     if (r.ok && res.ok) {
       if (EDIT_REV === saveRev) {
@@ -463,7 +401,10 @@ document.addEventListener('click', (ev) => {
   const el = ev.target.closest('[data-action]');
   if (!el) return;
   const act = el.dataset.action;
-  if (act === 'switch-tab') switchTab(el.dataset.tab);
+  if (act === 'switch-tab') {
+    switchTab(el.dataset.tab);
+    followLoudness();
+  }
   else if (act === 'toggle-presets-expand') togglePresetsExpand();
   else if (act === 'collapse-all-fx') collapseAllActiveCards();
   else if (act === 'set-rack-mode' && typeof setRackMode === 'function') setRackMode(el.dataset.mode);
@@ -493,7 +434,10 @@ document.addEventListener('click', (ev) => {
   else if (act === 'quartet-reset') resetQuartetBands(el.dataset.fx);
   else if (act === 'select-brir-room') selectBrirRoom(el.dataset.fx, el.dataset.room, parseFloat(el.dataset.defAng));
   else if (act === 'delete-brir-wav' && typeof deleteBrirWavFile === 'function') deleteBrirWavFile(el.dataset.fx, el.dataset.wav);
-  else if (act === 'lufs-scan' && typeof triggerLufsScan === 'function') triggerLufsScan(el.dataset.scope || 'missing', el.dataset.force === '1');
+  else if (act.startsWith('scan-') && ev.detail > 1) return; // of a double click: another button may have come in its place
+  else if (act === 'scan-start') startLoudnessScan(el.dataset.scope, el.dataset.force === '1');
+  else if (act === 'scan-stop') stopLoudnessScan();
+  else if (act === 'scan-forget') forgetLoudness();
   else if (act === 'live-select-player' && typeof selectLivePlayer === 'function') selectLivePlayer(el.dataset.mac);
 });
 
@@ -526,6 +470,7 @@ document.addEventListener('change', (ev) => {
   else if (act === 'bind-device') bindDeviceToPreset(el.dataset.mac, el.value);
   else if (act === 'set-device-rate') setDeviceMaxRate(el.dataset.mac, el.value);
   else if (act === 'preset-name') takePresetName(el);
+  else if (act === 'scan-plan') takeScanPlan(el);
   else if (act === 'preset-headroom') {
     if (!isEditableState()) return;
     const num = Number(el.value);
@@ -533,7 +478,8 @@ document.addEventListener('change', (ev) => {
       el.value = String(STATE.config.presets[ACTIVE_PRESET].headroom_db);
       return toast(tr('Digital headroom must be a valid number (-24 to 0 dB)'), true);
     }
-    setPresetHeadroom(Math.max(-24, Math.min(0, num)));
+    const [lo, hi] = RULES.preset.headroom_db.range;
+    setPresetHeadroom(Math.max(lo, Math.min(hi, num)));
   }
 });
 
@@ -544,16 +490,12 @@ document.addEventListener('input', (ev) => {
   const act = el.dataset.input;
   if (act === 'mojo-slide') onMojoBandSlide(el.dataset.fx, el.dataset.key, parseInt(el.value, 10));
   else if (act === 'quartet-slide') onQuartetBandSlide(el.dataset.fx, parseInt(el.dataset.idx, 10), parseFloat(el.value));
+  else if (act === 'scan-plan') takeScanPlan(el);
   else if (act === 'fx-float-slide') onFxFloatSlide(el.dataset.fx, el.dataset.key, parseFloat(el.value), el.dataset.fmt || '');
   else if (act === 'preset-headroom') {
     if (!isEditableState()) return;
     const pr = STATE.config.presets[ACTIVE_PRESET];
-    const num = Number(el.value);
-    if (el.value.trim() && Number.isFinite(num)) {
-      delete pr.headroom_auto;
-      if (num === 0 && !needsHeadroomProtection(pr)) PRESET_HEADROOM_MODE.delete(ACTIVE_PRESET);
-      else PRESET_HEADROOM_MODE.set(ACTIVE_PRESET, { mode: 'manual', orig: num });
-    }
+    if (el.value.trim() && Number(el.value) === pr.headroom_db) delete pr.headroom_auto; // any other number is taken when the field is left
     setDirty(true);
   }
 });
@@ -587,5 +529,4 @@ window.addEventListener('resize', updateTabIndicator);
 
 updateTabIndicator();
 refreshState(true);
-if (typeof fetchLufsStatus === 'function') fetchLufsStatus();
 if (typeof startLiveMonitor === 'function') startLiveMonitor();

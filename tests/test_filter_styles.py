@@ -13,9 +13,10 @@ from unittest import mock
 
 from tests import test_effect_schema as schema  # noqa: F401  (sets up the paths)
 from tests import test_live_text, test_panel
+from tests.test_effect_rules import PERL
 from dsp_app import constants as web_constants, effective_rules, i18n, validation
 from dsp_app import filter_styles as web_styles
-from hifi_pipeline import constants, filter_styles, settings
+from hifi_pipeline import constants, filter_styles, menu_files, settings
 
 UP = {"enabled": True, "mode": "pcm192", "taps": 1048576, "window": "style:mild", "shaper": "auto", "dsd_modulator": "clans-7"}
 
@@ -29,9 +30,9 @@ class Folders(unittest.TestCase):
         box = tempfile.TemporaryDirectory()
         self.addCleanup(box.cleanup)
         self.shipped, self.own = Path(box.name) / "shipped", Path(box.name) / "own"
-        for name, folder in (("SHIPPED_DIR", self.shipped), ("OWN_DIR", self.own)):
+        for name, folder in (("shipped_dir", self.shipped), ("own_dir", self.own)):
             folder.mkdir()
-            patch = mock.patch.object(filter_styles, name, str(folder))
+            patch = mock.patch.object(filter_styles.FILES, name, str(folder))
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -51,11 +52,11 @@ class FilesTest(Folders):
         for ignored in ("notes.md", "Upper.txt", ".hidden.txt"):
             (self.own / ignored).write_text("name x\n")
         (self.own / "folder.txt").mkdir()
-        (self.own / "huge.txt").write_text("#" * (filter_styles.MAX_BYTES + 1))
-        self.assertEqual([(w, own) for w, _, own in filter_styles.listed()], [("style:mild", False), ("style:wide", False), ("style:mine", True)])
+        (self.own / "huge.txt").write_text("#" * (menu_files.MAX_BYTES + 1))
+        self.assertEqual([(w, own) for w, _, own in filter_styles.FILES.listed()], [("style:mild", False), ("style:wide", False), ("style:mine", True)])
         (self.own / "wide.txt").write_text("name My own\n")
         self.assertEqual(filter_styles.file_of("style:wide"), str(self.own / "wide.txt"))
-        self.assertEqual([(w, own) for w, _, own in filter_styles.listed()], [("style:mild", False), ("style:mine", True), ("style:wide", True)])
+        self.assertEqual([(w, own) for w, _, own in filter_styles.FILES.listed()], [("style:mild", False), ("style:mine", True), ("style:wide", True)])
         (self.own / "wide.txt").unlink()
         self.assertEqual(filter_styles.file_of("style:wide"), str(self.shipped / "wide.txt"))
 
@@ -69,18 +70,20 @@ class FilesTest(Folders):
                 raise FileNotFoundError(path)
             return look(path)
 
-        with mock.patch.object(filter_styles.os.path, "getsize", gone):
+        with mock.patch.object(menu_files.os.path, "getsize", gone):
             self.assertEqual(filter_styles.file_of("style:wide"), str(self.shipped / "wide.txt"))
-            self.assertEqual([own for _, _, own in filter_styles.listed()], [False])
+            self.assertEqual([own for _, _, own in filter_styles.FILES.listed()], [False])
 
     def test_words_are_apart_as_the_engine_sees_it(self):
         path = self.own / "tabs.txt"
         path.write_text("fir\t1\n\tname\t My \t own\nat-1x\t0\nshort\n")
-        self.assertEqual(filter_styles.about(str(path)), {"name": "My own", "at-1x": "0", "short": ""})
+        self.assertEqual(menu_files.about(str(path)), {"name": "My own", "at-1x": "0", "short": ""})
+        path.write_text("name Mine\n", encoding="utf-8-sig")  # as some editors store it
+        self.assertEqual(menu_files.about(str(path)), {"name": "Mine"})
 
     def test_folders_need_not_exist(self):
         self.own.rmdir(), self.shipped.rmdir()
-        self.assertEqual(filter_styles.listed(), [])
+        self.assertEqual(filter_styles.FILES.listed(), [])
         self.assertEqual(filter_styles.file_of("style:mild"), "")
 
     def test_names_come_from_the_file_in_the_language_of_the_page(self):
@@ -88,19 +91,19 @@ class FilesTest(Folders):
         (self.shipped / "mild.txt").write_text("# name Not this\n  name   Mild   and soft \nname.zh 柔和\nshort Mild\nspan 32\nname Second\n", encoding="utf-8")
         (self.own / "bare.txt").write_bytes(b"\xff\xfe\x00name\n")
         path = filter_styles.file_of("style:mild")
-        self.assertEqual(filter_styles.about(path), {"name": "Mild and soft", "name.zh": "柔和", "short": "Mild"})
+        self.assertEqual(menu_files.about(path), {"name": "Mild and soft", "name.zh": "柔和", "short": "Mild"})
         for lang, long, short in (("en", "Mild and soft", "Mild"), ("zh_CN", "柔和", "Mild")):
             i18n.use(lang)
-            self.assertEqual(web_styles.in_own_words(filter_styles.about(path), "name"), long)
+            self.assertEqual(web_styles.in_own_words(menu_files.about(path), "name"), long)
             self.assertEqual(web_styles.title("style:mild"), short)
         self.assertEqual([web_styles.title(w) for w in ("style:bare", "style:gone", "fluency")], ["bare", "gone", "Fluency"])
 
     def test_what_plays_keeps_the_name_that_its_file_had(self):
         self.addCleanup(i18n.use, "en")
         (self.shipped / "mild.txt").write_text("name Mild one\nname.zh 柔和\ngroup House\nshort Mild\norder 3\n" + "".join(f"name.x{chr(97 + k // 26)}{chr(97 + k % 26)} y\n" for k in range(90)), encoding="utf-8")
-        told = json.loads(json.dumps(filter_styles.names_of(filter_styles.file_of("style:mild"))))
+        told = json.loads(json.dumps(menu_files.names_of(filter_styles.file_of("style:mild"))))
         self.assertEqual((len(told), told["name"], told["name.zh"], told["short"]), (24, "Mild one", "柔和", "Mild"))
-        self.assertEqual(filter_styles.names_of(str(self.shipped / "gone.txt")), {})
+        self.assertEqual(menu_files.names_of(str(self.shipped / "gone.txt")), {})
         (self.shipped / "mild.txt").write_text("name Later\n")
         route = {"filter_names": web_styles.known_names(told)}
         for lang, shown in (("en", "Mild"), ("zh_CN", "Mild")):
@@ -117,11 +120,11 @@ class FilesTest(Folders):
     def test_the_pipeline_hands_the_file_to_the_engine(self):
         (self.shipped / "mild.txt").write_text("name Mild\n")
         fx = resolved()
-        self.assertEqual((fx.up_window, fx.up_style), ("style:mild", str(self.shipped / "mild.txt")))
+        self.assertEqual((fx.of("wta_upsampler", "window"), fx.up_style), ("style:mild", str(self.shipped / "mild.txt")))
         self.assertIn(fx.up_style, settings.files_of(fx))
         with mock.patch.object(constants, "tell") as said:  # it plays all the same
             fx = resolved(window="style:gone")
-        self.assertEqual((fx.up_window, fx.up_style), ("wta", ""))
+        self.assertEqual((fx.of("wta_upsampler", "window"), fx.up_style), ("wta", ""))
         self.assertTrue(said.called)
         self.assertEqual(resolved(window="fluency").up_style, "")
         with self.assertRaises(ValueError):
@@ -134,7 +137,7 @@ class RulesTest(unittest.TestCase):
     def test_all_layers_accept_the_same_names(self):
         windows = ["style:mild", "style:a-1", "style:" + "a" * 32, "style:" + "a" * 33, "style:", "style:A", "style:a.b", "style:a/b", "style:-a", "style:a\n", "Style:a", "mild"]
         cases = [{"wta_upsampler": {**UP, "window": w}} for w in windows]
-        plugin = [bool(r["valid"]["wta_upsampler"]) for r in schema.run_perl("check", cases)]
+        plugin = [bool(r["valid"]["wta_upsampler"]) for r in schema.run_perl("", cases, PERL)]
         self.assertEqual(plugin, [True] * 3 + [False] * 9)
         self.assertEqual([schema.accepted(schema.resolve, c) for c in cases], plugin)
         catalog = web_constants.DEFAULT_EFFECTS_CATALOG["effects"]
@@ -259,7 +262,7 @@ class PageTest(unittest.IsolatedAsyncioTestCase, Folders):
         got = test_live_text.page("""async catalog => {
             const out = [];
             for (const name of ['renderAll', 'renderPresetBar', 'renderPresetEditor', 'renderDevicesTab', 'toast',
-                                'hideRecoveryBanner', 'updateTabIndicator', 'startLiveMonitor', 'fetchBrirFiles', 'fetchLufsStatus'])
+                                'hideRecoveryBanner', 'updateTabIndicator', 'startLiveMonitor', 'fetchBrirFiles'])
                 globalThis[name] = () => {};
             const p = {name: 'p', headroom_db: -4.5, effects: {}}, config = {default_preset: 'p', presets: {p}, players: {}};
             globalThis.fetch = async () => ({ok: true, json: async () => ({config, effects_catalog: catalog, filter_styles: [{id: 'style:mild'}]})});

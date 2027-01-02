@@ -46,6 +46,10 @@ def _section(rows):
             a, b = map(_number, args)
             _check(a >= 0 and b - a >= 2000, "edge")
             s[key] = a, b
+        elif key == "sinc":
+            c, r = map(_number, args[:2])
+            _check(.05 <= c <= .5 and 16 <= r <= 262144 and args[2] in ("gauss", "flat"), "sinc")
+            s[key] = c, r, args[2]
         elif key == "points":
             _check(args[0] in ("hz", "rate") and len(data) >= 4 and len(data) % 2 == 0, "points")
             x, y = np.asarray(data).reshape(-1, 2).T
@@ -66,9 +70,9 @@ def _section(rows):
                 _check(len(data) == (n + 1) // 2 and "taps" not in s, "stage")
                 data = data[n % 2:][::-1] + data
             s["stages"].append((k, np.array(data) / div))
-    forms = ("edge" in s, "points" in s, bool(s["stages"]))
+    forms = ("edge" in s, "points" in s, bool(s["stages"]), "sinc" in s)
     _check(sum(forms) == 1 and (not s["tone"] or forms[0]), "missing or mixed forms")
-    _check(not forms[2] or not ({"phase", "reach"} & s.keys()), "phase or reach with coefficients")
+    _check(not (forms[2] or forms[3]) or not ({"phase", "reach"} & s.keys()), "phase or reach with coefficients or a sinc")
     return s
 
 
@@ -78,7 +82,7 @@ def _parse(text):
     _check(len(text.encode("utf-8")) <= 262144, "file size")
     lines = [line.split() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
     _check(lines and lines[0] == ["fir", "1"], "version")
-    arity = {"edge": 2, "tone": 2, "points": 1, "phase": 1, "reach": 1, "stage": 3, "taps": 4}
+    arity = {"edge": 2, "tone": 2, "points": 1, "phase": 1, "reach": 1, "sinc": 3, "stage": 3, "taps": 4}
     header, blocks, rows = {}, {}, []
     floor = 0
     for key, *args in lines[1:]:
@@ -159,6 +163,22 @@ def _curve(s, rate, L):
     return L * np.fft.irfft(a)[j] * w, r, r
 
 
+# The flat-top window HFT248D of Heinzel, Ruediger and Schilling (2002), equation 194, with its time zero in the middle.
+FLAT = (1, 1.985844164102, 1.791176438506, 1.282075284005, .667777530266, .240160796576, .056656381764, .008134974479, .000624544650,
+        .000019808998, .000000132974)
+
+
+def _sinc(s, L):
+    """The sinc of an ideal low-pass under a window that ends `reach` input samples from its middle."""
+    cutoff, reach, window = s["sinc"]
+    _check(2*reach*L <= 2**20, "length")
+    d = ceil(reach)
+    j = np.arange(-d*L, int(reach*L) + 1)
+    x = j/(reach*L)
+    w = np.exp(-32*x*x) if window == "gauss" else sum(a*np.cos(np.pi*k*x) for k, a in enumerate(FLAT))/sum(FLAT)
+    return 2*cutoff*np.sinc(2*cutoff*j/L) * np.where(np.abs(x) <= 1, w, 0), d, d
+
+
 def _coefficients(s, L):
     h, K = np.ones(1), 1
     for step, taps in s["stages"]:
@@ -194,7 +214,7 @@ def _coefficients(s, L):
 
 
 def _raw(s, rate, L):
-    return _coefficients(s, L) if s["stages"] else _curve(s, rate, L)
+    return _coefficients(s, L) if s["stages"] else _sinc(s, L) if "sinc" in s else _curve(s, rate, L)
 
 
 def design(text, input_rate, ratio):

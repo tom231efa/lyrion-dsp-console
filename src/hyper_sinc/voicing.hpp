@@ -239,7 +239,8 @@ inline VoicingMode parse_voicing(const std::string& s) {
     if (s == "mojo1-classic") return VoicingMode::MOJO1_CLASSIC;
     if (s == "lab-orange") return VoicingMode::LAB_ORANGE;
     if (s == "lab-red") return VoicingMode::LAB_RED;
-    return VoicingMode::WTA_REF;
+    if (s == "wta-ref") return VoicingMode::WTA_REF;
+    throw std::invalid_argument("Unknown --voicing: " + s);
 }
 
 inline std::string voicing_name(VoicingMode m) {

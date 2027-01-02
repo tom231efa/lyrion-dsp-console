@@ -19,7 +19,6 @@ public:
     size_t linear_delay_samples = 0;
     size_t main_delay = 0; // what is not made up for: from there to the largest coefficient of the channel that comes first
     std::vector<double> ir[2];
-    double fir_l1_db = 0.0;
     double fir_peak_db = 0.0;
     int target_fs_saved = 0;
     size_t mag_fft_n = 0;
@@ -184,12 +183,42 @@ public:
         return "";
     }
 
+    // How loud each frequency gets, from 0 Hz to half the sample rate.
+    static std::vector<double> magnitudes(const std::vector<double>& taps) {
+        const size_t n_fft = std::bit_ceil(std::max<size_t>(4096, taps.size() * 2));
+        std::vector<double> tbuf(n_fft, 0.0), fbuf((n_fft / 2 + 1) * 2, 0.0), found(n_fft / 2 + 1);
+        std::copy(taps.begin(), taps.end(), tbuf.begin());
+        const fftw_plan plan = fftw_plan_dft_r2c_1d(static_cast<int>(n_fft), tbuf.data(), reinterpret_cast<fftw_complex*>(fbuf.data()), FFTW_ESTIMATE | FFTW_UNALIGNED);
+        fftw_execute(plan);
+        fftw_destroy_plan(plan);
+        for (size_t k = 0; k < found.size(); ++k) found[k] = std::hypot(fbuf[2 * k], fbuf[2 * k + 1]);
+        return found;
+    }
+
+    // Where the largest coefficient of the channel that comes first is, or behind the end if all are 0.
+    static size_t main_tap(const std::vector<double> (&ir)[2]) {
+        size_t first = ir[0].size();
+        for (const auto& one : ir) {
+            const auto peak = std::max_element(one.begin(), one.end(), [](double a, double b) { return std::abs(a) < std::abs(b); });
+            if (*peak != 0.0) first = std::min(first, static_cast<size_t>(peak - one.begin()));
+        }
+        return first;
+    }
+
+    // When two channels of several are played: what the pairs are filtered with that the room correction is not for, and whether
+    // these are such a pair. It is heard as late as the others, and all of them leave room for the one that is the loudest.
+    struct OtherPairs {
+        std::vector<double> fir;
+        bool this_is_one;
+    };
+
     // `fir` is a linear-phase filter of the same length for each channel, or empty.
-    bool init(const std::string& room_wav, const std::array<std::vector<double>, 2>& fir, int target_fs, size_t block_size) {
+    bool init(const std::string& room_wav, const std::array<std::vector<double>, 2>& fir, int target_fs, size_t block_size,
+              const OtherPairs* others = nullptr) {
         std::vector<double> ch_ir[2];
         bool has_room = false;
 
-        size_t resample_delay = 0;
+        size_t resample_delay = 0, room_at = 0;
         std::error_code unknown;  // else a path that cannot be followed would throw
         if (!room_wav.empty() && fs::exists(room_wav, unknown)) {
             SF_INFO sfinfo{};
@@ -203,6 +232,7 @@ public:
                     ch_ir[1][i] = (sfinfo.channels >= 2) ? raw[i * sfinfo.channels + 1] : raw[i * sfinfo.channels];
                 }
                 resample_delay = resample(ch_ir, sfinfo.samplerate, target_fs);
+                room_at = main_tap(ch_ir);
                 has_room = true;
                 has_room_ir = true;
                 room_ir_len = (ch_ir[0].size() > resample_delay)
@@ -218,42 +248,28 @@ public:
             return false;
         }
 
-        // Compute both time-domain L1 norm and exact passband frequency-domain peak (H_inf)
+        // The exact peak of the passband
         target_fs_saved = target_fs;
-        mag_fft_n = 0;
-        mag_spec[0].clear();
-        mag_spec[1].clear();
-        long double max_l1 = 1.0L;
         double max_mag = 1.0;
-        for (int ch = 0; ch < 2; ++ch) {
-            long double l1 = 0.0L;
-            for (double v : ch_ir[ch]) l1 += std::abs(static_cast<long double>(v));
-            if (l1 > max_l1) max_l1 = l1;
-
-            const size_t n_fft = std::bit_ceil(std::max<size_t>(4096, ch_ir[ch].size() * 2));
-            std::vector<double> tbuf(n_fft, 0.0);
-            std::vector<double> fbuf((n_fft / 2 + 1) * 2, 0.0);
-            std::copy(ch_ir[ch].begin(), ch_ir[ch].end(), tbuf.begin());
-            fftw_plan p_mag = fftw_plan_dft_r2c_1d(
-                static_cast<int>(n_fft), tbuf.data(),
-                reinterpret_cast<fftw_complex*>(fbuf.data()),
-                FFTW_ESTIMATE | FFTW_UNALIGNED
-            );
-            if (p_mag) {
-                fftw_execute(p_mag);
-                fftw_destroy_plan(p_mag);
-                const size_t k_cnt = n_fft / 2 + 1;
-                mag_fft_n = n_fft;
-                mag_spec[ch].resize(k_cnt);
-                for (size_t k = 0; k < k_cnt; ++k) {
-                    const double m = std::hypot(fbuf[2 * k], fbuf[2 * k + 1]);
-                    mag_spec[ch][k] = m;
-                    if (m > max_mag) max_mag = m;
-                }
-            }
+        for (size_t ch = 0; ch < 2; ++ch) {
+            mag_spec[ch] = magnitudes(ch_ir[ch]);
+            max_mag = std::max(max_mag, *std::max_element(mag_spec[ch].begin(), mag_spec[ch].end()));
         }
-        fir_l1_db = 20.0 * std::log10(static_cast<double>(max_l1));
-        fir_peak_db = 20.0 * std::log10(std::max(1.0, max_mag));
+        mag_fft_n = 2 * (mag_spec[0].size() - 1);
+        if (others && !others->fir.empty()) {
+            const auto theirs = magnitudes(others->fir);
+            max_mag = std::max(max_mag, *std::max_element(theirs.begin(), theirs.end()));
+        }
+        fir_peak_db = 20.0 * std::log10(max_mag);
+
+        const size_t first = main_tap(ch_ir);
+        main_delay = first == ch_ir[0].size() ? 0 : first - std::min(first, linear_delay_samples);
+        if (others && others->this_is_one) {
+            std::vector<double> only_late(room_at, 0.0);
+            if (others->fir.empty()) only_late.push_back(1.0);
+            only_late.insert(only_late.end(), others->fir.begin(), others->fir.end());
+            ch_ir[0] = ch_ir[1] = only_late;
+        }
 
         B = block_size;
         F = 2 * B;
@@ -289,13 +305,7 @@ public:
                 std::memcpy(dst, fft_out.data(), K * 2 * sizeof(double));
             }
         }
-        size_t first = ir_len;
-        for (int ch = 0; ch < 2; ++ch) {
-            ir[ch] = std::move(ch_ir[ch]);
-            const auto peak = std::max_element(ir[ch].begin(), ir[ch].end(), [](double a, double b) { return std::abs(a) < std::abs(b); });
-            if (*peak != 0.0) first = std::min(first, static_cast<size_t>(peak - ir[ch].begin()));
-        }
-        main_delay = first == ir_len ? 0 : first - std::min(first, linear_delay_samples);
+        for (size_t ch = 0; ch < 2; ++ch) ir[ch] = std::move(ch_ir[ch]);
         enabled = true;
         return true;
     }

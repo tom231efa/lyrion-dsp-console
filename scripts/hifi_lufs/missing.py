@@ -7,6 +7,8 @@ years, is not measured again. A track takes about 25 KB.
 import os
 import sqlite3
 
+from .schema import MEASURED
+
 
 def is_under_dir(path: str, parent: str) -> bool:
     try:
@@ -33,3 +35,19 @@ def note_missing(conn: sqlite3.Connection, root: str, other_roots: tuple[str, ..
 def note_found(conn: sqlite3.Connection, found: set[str]) -> None:
     noted = {p for (p,) in conn.execute("SELECT path FROM lufs_missing")}
     conn.executemany("DELETE FROM lufs_missing WHERE path=?", [(p,) for p in noted & found])
+
+
+def forget_missing(conn: sqlite3.Connection) -> int:
+    """Removes what was measured of the files that are noted as missing, for a user who knows that they do not come back. An album goes
+    with the last of its tracks; otherwise it keeps its value. Returns the number of tracks that had been measured."""
+    gone = "path IN (SELECT path FROM lufs_missing)"
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        tracks = conn.execute(f"SELECT COUNT(DISTINCT path) FROM lufs_variants v WHERE {MEASURED} AND {gone}").fetchone()[0]
+        albums = conn.execute(f"SELECT DISTINCT album_key, method FROM lufs_variants WHERE {gone}").fetchall()
+        for table in ("tracks_lufs", "lufs_variants", "lufs_blocks", "lufs_not_in_album", "lufs_channels", "lufs_missing"):
+            conn.execute(f"DELETE FROM {table} WHERE {gone}")
+        for table in ("albums_lufs", "lufs_pending_albums"):
+            conn.executemany(f"DELETE FROM {table} WHERE album_key=?1 AND method=?2 AND NOT EXISTS "
+                             "(SELECT 1 FROM lufs_variants WHERE album_key=?1 AND method=?2)", albums)
+    return tracks

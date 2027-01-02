@@ -11,26 +11,28 @@
 
 namespace pcm_in {
 
-struct StereoInputReader {
+struct InputReader {
     bool is_f32 = false;
+    size_t channels = 2;
     std::vector<uint8_t> raw_buf;
     uint64_t nonfinite_recoveries = 0;
     const char* error = nullptr; // why the stream ended early; everything read before that is still played
     static constexpr double kCatastrophicPeak = 16.0;
     static constexpr uint64_t kMaxBadSamples = 131072ULL;
 
-    void configure(size_t block_frames, bool f32) {
+    void configure(size_t block_frames, bool f32, size_t channels_) {
         is_f32 = f32;
-        raw_buf.resize(block_frames * 8); // both s32le stereo and f32le stereo are 8 bytes/frame
+        channels = channels_;
+        raw_buf.resize(block_frames * channels * 4); // a sample of s32le or f32le has 4 bytes
         nonfinite_recoveries = 0;
         error = nullptr;
     }
 
-    // Reads up to block_frames whole stereo frames. A short count means the end of the stream; `error` tells whether
-    // that end was regular.
-    size_t read_block(std::FILE* fp, size_t block_frames, double headroom_lin, double* ch0, double* ch1) {
+    // Reads up to block_frames whole frames, interleaved as they come in. A short count means the end of the stream; `error`
+    // tells whether that end was regular.
+    size_t read_block(std::FILE* fp, size_t block_frames, double headroom_lin, double* frames) {
         if (error) return 0;
-        const size_t want_bytes = block_frames * 8;
+        const size_t frame = 4 * channels, want_bytes = block_frames * frame;
         size_t have_bytes = 0;
         while (have_bytes < want_bytes) {
             const size_t n = std::fread(raw_buf.data() + have_bytes, 1, want_bytes - have_bytes, fp);
@@ -40,36 +42,27 @@ struct StereoInputReader {
             }
             have_bytes += n;
         }
-        if ((have_bytes % 8) != 0 && !error) error = "input ends inside a frame";
-        const size_t got = have_bytes / 8;
+        if ((have_bytes % frame) != 0 && !error) error = "input ends inside a frame";
+        const size_t got = have_bytes / frame;
         if (got == 0) return 0;
 
         if (!is_f32) {
             const double inv_i32 = 1.0 / 2147483648.0;
-            for (size_t i = 0; i < got; ++i) {
-                int32_t v0 = 0, v1 = 0;
-                std::memcpy(&v0, raw_buf.data() + 8 * i, 4);
-                std::memcpy(&v1, raw_buf.data() + 8 * i + 4, 4);
-                ch0[i] = static_cast<double>(v0) * inv_i32 * headroom_lin;
-                ch1[i] = static_cast<double>(v1) * inv_i32 * headroom_lin;
+            for (size_t i = 0; i < got * channels; ++i) {
+                int32_t v = 0;
+                std::memcpy(&v, raw_buf.data() + 4 * i, 4);
+                frames[i] = static_cast<double>(v) * inv_i32 * headroom_lin;
             }
         } else {
-            for (size_t i = 0; i < got; ++i) {
-                float f0 = 0.0f, f1 = 0.0f;
-                std::memcpy(&f0, raw_buf.data() + 8 * i, 4);
-                std::memcpy(&f1, raw_buf.data() + 8 * i + 4, 4);
-                double d0 = static_cast<double>(f0);
-                double d1 = static_cast<double>(f1);
-                if (!std::isfinite(d0) || std::abs(d0) > kCatastrophicPeak) {
-                    d0 = 0.0;
+            for (size_t i = 0; i < got * channels; ++i) {
+                float f = 0.0f;
+                std::memcpy(&f, raw_buf.data() + 4 * i, 4);
+                double d = static_cast<double>(f);
+                if (!std::isfinite(d) || std::abs(d) > kCatastrophicPeak) {
+                    d = 0.0;
                     ++nonfinite_recoveries;
                 }
-                if (!std::isfinite(d1) || std::abs(d1) > kCatastrophicPeak) {
-                    d1 = 0.0;
-                    ++nonfinite_recoveries;
-                }
-                ch0[i] = d0 * headroom_lin;
-                ch1[i] = d1 * headroom_lin;
+                frames[i] = d * headroom_lin;
             }
             if (nonfinite_recoveries > kMaxBadSamples) {
                 error = "too many invalid float samples";
@@ -80,25 +73,25 @@ struct StereoInputReader {
     }
 };
 
-// Stereo audio waiting to be converted: this track as far as it has been read ahead, or an edge of a neighbour. A file
+// Audio waiting to be converted: this track as far as it has been read ahead, or an edge of a neighbour. A file
 // that is missing, broken or empty has none.
 struct WaitingAudio {
     static constexpr size_t kMaxSeconds = 16;
-    std::vector<double> frames;
+    size_t channels = 2;
+    std::vector<double> frames; // interleaved
     size_t pos = 0; // samples already handed out
 
-    size_t frame_count() const noexcept { return frames.size() / 2; }
-    size_t left() const noexcept { return (frames.size() - pos) / 2; }
+    explicit WaitingAudio(size_t channels_ = 2) : channels(channels_) {}
 
-    void add(const double* l, const double* r, size_t n) {
+    size_t frame_count() const noexcept { return frames.size() / channels; }
+    size_t left() const noexcept { return (frames.size() - pos) / channels; }
+
+    void add(const double* more, size_t n) {
         if (2 * pos >= frames.size()) { // no more is moved than has been handed out
             frames.erase(frames.begin(), frames.begin() + static_cast<std::ptrdiff_t>(pos));
             pos = 0;
         }
-        for (size_t i = 0; i < n; ++i) {
-            frames.push_back(l[i]);
-            frames.push_back(r[i]);
-        }
+        frames.insert(frames.end(), more, more + n * channels);
     }
 
     void load(const std::string& path, bool f32, int rate, double gain_lin, size_t history = 0) {
@@ -112,35 +105,40 @@ struct WaitingAudio {
         }
         constexpr size_t kBlock = 16384;
         // Allow up to three seconds of room history ahead of a long custom headphone decay.
-        const size_t limit = 2 * std::max(kMaxSeconds * static_cast<size_t>(rate), history + 3 * static_cast<size_t>(rate));
-        StereoInputReader reader;
-        reader.configure(kBlock, f32);
-        std::vector<double> l(kBlock), r(kBlock);
+        const size_t limit = channels * std::max(kMaxSeconds * static_cast<size_t>(rate), history + 3 * static_cast<size_t>(rate));
+        InputReader reader;
+        reader.configure(kBlock, f32, channels);
+        std::vector<double> block(kBlock * channels);
         for (size_t got = kBlock; got == kBlock && frames.size() < limit;) {
-            got = reader.read_block(fp, kBlock, gain_lin, l.data(), r.data());
-            add(l.data(), r.data(), got);
+            got = reader.read_block(fp, kBlock, gain_lin, block.data());
+            add(block.data(), got);
         }
         std::fclose(fp);
         if (reader.error) frames.clear(); // where it broke off is not where the track ends or starts
     }
 
     void keep_last(size_t most) {
-        if (frame_count() > most) frames.erase(frames.begin(), frames.end() - static_cast<std::ptrdiff_t>(2 * most));
+        if (frame_count() > most) frames.erase(frames.begin(), frames.end() - static_cast<std::ptrdiff_t>(channels * most));
     }
 
     // Puts silence in front until there are at least `least` frames.
     void pad_front(size_t least) {
-        if (frame_count() < least) frames.insert(frames.begin(), 2 * (least - frame_count()), 0.0);
+        if (frame_count() < least) frames.insert(frames.begin(), channels * (least - frame_count()), 0.0);
     }
 
     // Copies up to `want` frames and returns how many there were.
-    size_t take(size_t want, double* ch0, double* ch1) noexcept {
+    size_t take(size_t want, double* out) noexcept {
         const size_t n = std::min(want, left());
-        for (size_t i = 0; i < n; ++i) {
-            ch0[i] = frames[pos++];
-            ch1[i] = frames[pos++];
-        }
+        std::copy_n(frames.data() + pos, n * channels, out);
+        pos += n * channels;
         return n;
+    }
+
+    // The largest sample of frame `i` of those that are waiting, in any channel.
+    double peak(size_t i) const noexcept {
+        double most = 0.0;
+        for (size_t c = 0; c < channels; ++c) most = std::max(most, std::abs(frames[pos + i * channels + c]));
+        return most;
     }
 };
 
@@ -161,14 +159,13 @@ struct EdgeLevel {
     // How far ahead the end of this track has to be known.
     size_t look_ahead() const noexcept { return split ? static_cast<size_t>(3.0 * fade) + 1 : 0; }
 
-    void at_input(double* l, double* r, size_t n, int64_t pos) const noexcept {
+    void at_input(double* frames, size_t channels, size_t n, int64_t pos) const noexcept {
         if (before == 0.0 && after == 0.0) return;
         for (size_t i = 0; i < n; ++i) {
             const double at = static_cast<double>(pos + static_cast<int64_t>(i));
             const double level = at < first ? before : (at < last ? 0.0 : after);
             if (level == 0.0) continue;
-            l[i] *= std::exp(level);
-            r[i] *= std::exp(level);
+            for (size_t c = 0; c < channels; ++c) frames[i * channels + c] *= std::exp(level);
         }
     }
 

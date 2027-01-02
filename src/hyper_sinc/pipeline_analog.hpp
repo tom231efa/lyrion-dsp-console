@@ -389,24 +389,26 @@ inline ColorationTelemetry DspPipeline::snapshot_coloration_telemetry() {
         ct.field_delay_input_frames = field_fir.delay;
         ct.field_recoveries = field_fir.recoveries();
     }
-    ct.brir_active = brir.enabled;
-    if (brir.enabled) {
-        ct.brir_room = brir.params.room;
-        ct.brir_head = (brir.params.room == "custom") ? "" : brir.params.head;
-        ct.brir_wav = (brir.params.room == "custom") ? brir.params.wav_file : "";
-        ct.brir_channels = brir.src_channels;
-        ct.brir_taps = static_cast<uint64_t>(brir.ir_len);
-        ct.brir_mix = brir.params.mix;
-        ct.brir_ambience = brir.params.ambience;
-        ct.brir_angle_valid = (brir.params.room != "custom");
-        ct.brir_angle_deg = brir.params.angle;
-        ct.brir_delay_frames = d_brir_ana * r2_u;
+    const brir::Stage& room = surround.enabled ? surround : brir;
+    ct.brir_active = room.enabled;
+    if (room.enabled) {
+        ct.brir_room = room.params.room;
+        ct.brir_head = (room.params.room == "custom") ? "" : room.params.head;
+        ct.brir_wav = (room.params.room == "custom") ? room.params.wav_file : "";
+        ct.brir_channels = room.src_channels;
+        ct.brir_sources = room.mat.from.size();
+        ct.brir_taps = static_cast<uint64_t>(room.ir_len);
+        ct.brir_mix = room.params.mix;
+        ct.brir_ambience = room.params.ambience;
+        ct.brir_angle_valid = (room.params.room != "custom");
+        ct.brir_angle_deg = room.params.angle;
+        ct.brir_delay_frames = surround.enabled ? surround.delay * static_cast<uint64_t>(L) : d_brir_ana * r2_u;
         ct.brir_tail_frames = brir_tail_out;
-        ct.brir_partition = static_cast<uint64_t>(brir.mat.P);
-        ct.brir_norm_db = brir.norm_db;
-        ct.brir_ic_valid = brir.ic_valid && (brir.params.ambience > 0.0);
-        ct.brir_ic_1khz = ct.brir_ic_valid ? brir.ic_1khz : 0.0;
-        ct.brir_recoveries = brir.mat.recoveries;
+        ct.brir_partition = static_cast<uint64_t>(room.mat.P);
+        ct.brir_norm_db = room.norm_db;
+        ct.brir_ic_valid = room.ic_valid && (room.params.ambience > 0.0);
+        ct.brir_ic_1khz = ct.brir_ic_valid ? room.ic_1khz : 0.0;
+        ct.brir_recoveries = room.mat.recoveries;
     }
     ct.loudness_match_active = loud_req;
     if (loud_req) {

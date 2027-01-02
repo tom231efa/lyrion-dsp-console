@@ -8,10 +8,12 @@ import struct
 import subprocess
 from io import BufferedIOBase
 
+from .dsd_file import read_dsd
 from .validators import _validate_flac_first_frame, is_preemph_tag
 
 
 _seconds: dict[str, float] = {}  # lengths that came along with a probe
+_layouts: dict[str, str] = {}  # and the names of their channel layouts
 
 
 def flac_start(f: BufferedIOBase, head: bytes) -> int:
@@ -185,124 +187,11 @@ def probe_audio_meta_with_channels(file_path: str, in_fmt: str) -> tuple[int, bo
                     return rate, preemph, False, "flc", total_samples, False, True, src_channels
                 return 0, False, False, "corrupt_flc", 0, False, False, 0
 
-            elif len(head) >= 12 and head[:4] == b"DSD ":
-                f.seek(0)
-                dsd_hdr = f.read(28)
-                if len(dsd_hdr) == 28:
-                    hdr_sz, decl_sz, meta_ptr = struct.unpack_from("<QQQ", dsd_hdr, 4)
-                    if hdr_sz == 28 and 92 <= decl_sz <= file_size and (meta_ptr == 0 or meta_ptr <= decl_sz):
-                        fmt_hdr = f.read(52)
-                        if len(fmt_hdr) == 52 and fmt_hdr[:4] == b"fmt ":
-                            fmt_sz, fmt_ver, fmt_id, ch_type, nch, sr, bps, scnt, bsz = struct.unpack_from(
-                                "<QIIIIIIQI", fmt_hdr, 4
-                            )
-                            data_off = 28 + fmt_sz
-                            if (
-                                fmt_sz >= 52
-                                and fmt_ver == 1
-                                and fmt_id == 0
-                                and 1 <= nch <= 6
-                                and sr > 0
-                                and bps in (1, 8)
-                                and scnt <= (1 << 62)
-                                and bsz > 0
-                                and data_off + 12 <= decl_sz
-                            ):
-                                f.seek(data_off)
-                                data_hdr = f.read(12)
-                                if len(data_hdr) == 12 and data_hdr[:4] == b"data":
-                                    data_sz = struct.unpack_from("<Q", data_hdr, 4)[0]
-                                    payload = data_sz - 12 if data_sz >= 12 else 0
-                                    blocks_needed = (scnt + 8 * bsz - 1) // (8 * bsz) if scnt > 0 else 0
-                                    if (
-                                        data_sz >= 12
-                                        and data_off + data_sz <= decl_sz
-                                        and (payload // bsz) // nch >= blocks_needed
-                                    ):
-                                        return sr, False, False, "dsf", scnt, False, True, nch
-                return 0, False, False, "corrupt_dsf", 0, False, False, 0
-
-            elif len(head) >= 16 and head[:4] == b"FRM8" and head[12:16] == b"DSD ":
-                f.seek(16)
-                frm8_sz = struct.unpack_from(">Q", head, 4)[0]
-                decl_end = 12 + frm8_sz
-                truncated = (frm8_sz < 4) or (decl_end > file_size)
-                end_pos = min(file_size, decl_end)
-                saw_dsd_audio = False
-                saw_dst_audio = False
-                cmpr_bad = False
-                dff_nch = 2
-                dsd_data_bytes = 0
-                chunks = 0
-
-                while f.tell() + 12 <= end_pos and chunks < 4096:
-                    ch = f.read(12)
-                    if len(ch) < 12:
-                        truncated = True
-                        break
-                    chunks += 1
-                    cid = ch[:4]
-                    csz = struct.unpack_from(">Q", ch, 4)[0]
-                    cstart = f.tell()
-                    cend = cstart + csz
-                    cnext = cend + (csz & 1)
-                    if cend < cstart or cend > end_pos or cnext < cstart or cnext > end_pos:
-                        truncated = True
-                        break
-
-                    if cid == b"PROP" and csz >= 4:
-                        ptype = f.read(4)
-                        if ptype == b"SND ":
-                            subs = 0
-                            while f.tell() + 12 <= cend and subs < 4096:
-                                sh = f.read(12)
-                                if len(sh) < 12:
-                                    truncated = True
-                                    break
-                                subs += 1
-                                sid = sh[:4]
-                                ssz = struct.unpack_from(">Q", sh, 4)[0]
-                                sstart = f.tell()
-                                send = sstart + ssz
-                                snext = send + (ssz & 1)
-                                if send < sstart or send > cend or snext < sstart or snext > cend:
-                                    truncated = True
-                                    break
-                                if sid == b"FS  " and ssz == 4:
-                                    raw_fs = f.read(4)
-                                    if len(raw_fs) == 4:
-                                        rate = struct.unpack(">I", raw_fs)[0]
-                                elif sid == b"CHNL" and ssz >= 2:
-                                    raw_ch = f.read(2)
-                                    if len(raw_ch) == 2:
-                                        dff_nch = max(1, struct.unpack(">H", raw_ch)[0])
-                                elif sid == b"CMPR":
-                                    if ssz < 4:
-                                        cmpr_bad = True
-                                    else:
-                                        cmpr_id = f.read(4)
-                                        if cmpr_id != b"DSD ":
-                                            cmpr_bad = True
-                                f.seek(snext)
-                            if f.tell() != cend:
-                                truncated = True
-                    elif cid == b"DST ":
-                        saw_dst_audio = True
-                    elif cid == b"DSD ":
-                        if csz > 0:
-                            saw_dsd_audio = True
-                            dsd_data_bytes = csz
-                        else:
-                            truncated = True
-
-                    f.seek(cnext)
-
-                if f.tell() != end_pos:
-                    truncated = True
-                is_dst = saw_dst_audio or cmpr_bad or truncated or (not saw_dsd_audio)
-                if rate > 0 and (saw_dsd_audio or saw_dst_audio):
-                    est_bits = dsd_data_bytes // dff_nch * 8 if (saw_dsd_audio and not is_dst) else 0
-                    return rate, False, is_dst, "dff", est_bits, False, True, dff_nch
+            elif head[:4] in (b"DSD ", b"FRM8"):
+                if dsd := read_dsd(f):
+                    return dsd.rate, False, dsd.dst, dsd.fmt, dsd.bits, False, True, dsd.channels
+                if head[:4] == b"DSD ":
+                    return 0, False, False, "corrupt_dsf", 0, False, False, 0
 
             elif len(head) >= 12 and head[:4] == b"FORM" and head[8:12] in (b"AIFF", b"AIFC"):
                 form_type = head[8:12]
@@ -466,7 +355,7 @@ def probe_audio_meta_with_channels(file_path: str, in_fmt: str) -> tuple[int, bo
         out = subprocess.check_output(
             [
                 "ffprobe", "-v", "error", "-select_streams", "a:0",
-                "-show_entries", "format=format_name,duration:stream=sample_rate,channels,codec_name:format_tags:stream_tags",
+                "-show_entries", "format=format_name,duration:stream=sample_rate,channels,channel_layout,codec_name:format_tags:stream_tags",
                 "-of", "json", file_path,
             ],
             stderr=subprocess.DEVNULL, text=True, timeout=10,
@@ -482,6 +371,7 @@ def probe_audio_meta_with_channels(file_path: str, in_fmt: str) -> tuple[int, bo
         codec_name = str((streams[0].get("codec_name") if streams else "") or "").lower()
         fmt_name = str((info.get("format") or {}).get("format_name") or "").lower()
         _seconds[file_path] = _length((info.get("format") or {}).get("duration"))
+        _layouts[file_path] = str(streams[0].get("channel_layout") or "") if streams else ""
         if "flac" in fmt_name:
             detected_fmt = "flc"
         elif "wav" in fmt_name:
@@ -533,6 +423,20 @@ def probe_duration(file_path: str) -> float:
     except (OSError, subprocess.SubprocessError):
         return 0.0
     return _length(out.strip())
+
+
+def probe_layout(file_path: str) -> str:
+    """What FFmpeg calls the channel layout of a file; empty when the file does not tell."""
+    if file_path not in _layouts:
+        try:
+            out = subprocess.check_output(
+                ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=channel_layout", "-of", "default=nw=1:nk=1", file_path],
+                stderr=subprocess.DEVNULL, text=True, timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError):
+            out = ""
+        _layouts[file_path] = out.strip()
+    return "" if _layouts[file_path] == "unknown" else _layouts[file_path]
 
 
 def _probe_src_channels(file_path: str) -> int:

@@ -31,7 +31,6 @@ struct Params {
     double mix = 0.0;
     double ambience = 1.0;
     double angle = 30.0;
-    bool legacy_14ch = false;
 
     bool active() const noexcept { return enabled && mix > 0.0; }
 };
@@ -82,7 +81,8 @@ inline std::array<CVec, 4> compute_ir_spectra(const IR& ir, size_t nfft) {
     return out;
 }
 
-inline double compute_matrix_gk_db(const IR& ir, int fs, size_t nfft) {
+// The weighting is that of a meter at the rate `meter_fs`.
+inline double compute_matrix_gk_db(const IR& ir, int fs, size_t nfft, int meter_fs) {
     // Called through a pointer so that it stays a call: merged into this loop, the compiler rounds the last bit differently.
     auto* volatile weight = &kw_power;
     const auto h = compute_ir_spectra(ir, nfft);
@@ -92,7 +92,7 @@ inline double compute_matrix_gk_db(const IR& ir, int fs, size_t nfft) {
     for (size_t i = 1; i <= nfft / 2; ++i) {
         const double f = static_cast<double>(i) * static_cast<double>(fs) / static_cast<double>(nfft);
         if (f < 20.0 || f > fmax) continue;
-        const double w = weight(f, static_cast<double>(fs)) / f;
+        const double w = weight(f, static_cast<double>(meter_fs)) / f;
         norm += w;
         for (int c = 0; c < 4; ++c) {
             sum += 0.5 * w * std::norm(h[static_cast<size_t>(c)][i]);
@@ -377,15 +377,18 @@ inline std::vector<room::Arrival> trace_room(const RoomModel& m, const room::Aco
     return arrivals;
 }
 
+// Loudspeakers at +-`angle_deg`, or the one at 0 or 180 degrees, whose responses then stand in both halves of the result.
+// The stereo pair at +-`front_deg` sets the time for all of them.
 inline RoomParts render_room(const RoomModel& m, const room::Acoustics& ac, const std::vector<room::Arrival>& arrivals,
-                             int head_id, double angle_deg, int fs, const Tone& tone) {
+                             int head_id, double angle_deg, int fs, const Tone& tone, double front_deg) {
+    const bool pair = angle_deg == front_deg, single = angle_deg == 0.0 || angle_deg == 180.0;
     const hrtf::Head head(head_id);
     const double fsd = fs;
     const RoomLength len = room_length(m, fs);
     // The near ear hears a loudspeaker half the interaural delay early. Starting everything that much later puts it at
     // `delay`, where the dry signal is added; otherwise the two would cancel in the presence range at mixes below 1.
     // To a fraction of a sample: rounded, the sum with the dry signal would jump from one angle to the next.
-    const double front_itd = 0.5 * (head.front_itd_sec(0, angle_deg) - head.front_itd_sec(1, angle_deg));
+    const double front_itd = 0.5 * (head.front_itd_sec(0, front_deg) - head.front_itd_sec(1, front_deg));
     const double onset = static_cast<double>(len.lead) + 0.5 * front_itd * fsd;
     const int n_len = static_cast<int>(len.total);
 
@@ -408,17 +411,24 @@ inline RoomParts render_room(const RoomModel& m, const room::Acoustics& ac, cons
         #pragma omp for schedule(dynamic, 8)
         for (int i = 0; i < count; ++i) {
             const auto& a = arrivals[static_cast<size_t>(i)];
-            const bool direct = i < 2;
+            if (single && a.side) continue;
+            // Only the directions of the stereo pair are known in detail. Straight ahead and behind, both ears hear the same.
+            const bool direct = i < 2, fine = direct && pair, centred = direct && single;
             const auto basis = hrtf::sh_basis(a.az, a.el);
-            const double itd = (direct ? head.front_itd_sec(a.side, angle_deg) : head.excess_itd_sec(basis)) * fsd;
+            const double itd = (fine ? head.front_itd_sec(a.side, angle_deg) : centred ? 0.0 : head.excess_itd_sec(basis)) * fsd;
             const double t = since_direct(a.range) * fsd;
             const int keep = static_cast<int>(std::nearbyint((direct ? kDirectSec : a.late.empty() ? kAtomSec : kAtomSec + kLateSec) * fsd));
             grid.shape(a, fsd / kSoundSpeed, shape);
             for (int ear = 0; ear < 2; ++ear) {
                 const auto front = head.front_db(a.side, ear, angle_deg);
-                auto level = direct ? hrtf::Nodes{} : head.level_db(ear, basis);
-                for (size_t k = 0; k < level.size(); ++k) level[k] += a.level_db[k] + tone.db[k] + tone.ear_db[ear];
-                grid.render(level, direct ? &front : nullptr, shape, onset + t - std::floor(t) + (ear ? 0.5 : -0.5) * itd, h, x);
+                auto level = fine ? hrtf::Nodes{} : head.level_db(ear, basis);
+                if (centred) {
+                    const auto other = head.level_db(1 - ear, basis);
+                    for (size_t k = 0; k < level.size(); ++k) level[k] = 0.5 * (level[k] + other[k]);
+                }
+                const double trim = centred ? 0.0 : tone.ear_db[ear];
+                for (size_t k = 0; k < level.size(); ++k) level[k] += a.level_db[k] + tone.db[k] + trim;
+                grid.render(level, fine ? &front : nullptr, shape, onset + t - std::floor(t) + (ear ? 0.5 : -0.5) * itd, h, x);
                 auto& y = atoms[static_cast<size_t>(2 * i + ear)];
                 y.assign(x.begin(), x.begin() + keep);
                 for (int n = keep - fade; n < keep; ++n) y[static_cast<size_t>(n)] *= 0.5 * (1.0 + std::cos(kPi * (n - keep + fade) / fade));
@@ -427,7 +437,7 @@ inline RoomParts render_room(const RoomModel& m, const room::Acoustics& ac, cons
     }
     // Keep the measured phase correction separate from the shared arrival loop. Only the
     // two far-ear direct atoms change, so partial mixes retain their dry/near-ear alignment.
-    for (int side = 0; side < 2; ++side) {
+    for (int side = 0; pair && side < 2; ++side) {
         const size_t far = static_cast<size_t>(2 * side + (1 - side));
         grid.correct_far_ear(head.far_phase(side, angle_deg), atoms[far]);
     }
@@ -483,6 +493,7 @@ inline RoomParts render_room(const RoomModel& m, const room::Acoustics& ac, cons
     for (auto& v : noise) v.assign(static_cast<size_t>(n_len), 0.0);
     #pragma omp parallel for schedule(static)
     for (int side = 0; side < 2; ++side) {
+        if (single && side) continue;
         const int seed = m.seed + (side ? 5000 : 4000);
         CVec h[2] = {CVec(static_cast<size_t>(hop + 1)), CVec(static_cast<size_t>(hop + 1))};
         Vec x(static_cast<size_t>(2 * hop));
@@ -528,6 +539,9 @@ inline RoomParts render_room(const RoomModel& m, const room::Acoustics& ac, cons
             y[static_cast<size_t>(n)] *= 0.5 * (1.0 + std::cos(kPi * (n - n_len + end_fade + 1.0) / end_fade));
         }
     }
+    if (single) {
+        for (auto* part : {&out.direct, &out.tail}) std::copy_n(part->begin(), 2, part->begin() + 2);
+    }
     return out;
 }
 
@@ -535,7 +549,7 @@ inline RoomParts render_room(const RoomModel& m, const room::Acoustics& ac, cons
 inline Tone neutral_tone(const RoomModel& m, const room::Acoustics& ac, const std::vector<room::Arrival>& arrivals,
                          int head_id, double angle_deg) {
     constexpr int kRate = 48000;
-    const auto parts = render_room(m, ac, arrivals, head_id, angle_deg, kRate, Tone{});
+    const auto parts = render_room(m, ac, arrivals, head_id, angle_deg, kRate, Tone{}, angle_deg);
     IR wet = parts.direct;
     for (size_t c = 0; c < 4; ++c) {
         for (size_t n = 0; n < wet[c].size(); ++n) wet[c][n] += parts.tail[c][n];
@@ -600,6 +614,35 @@ inline Tone neutral_tone(const RoomModel& m, const room::Acoustics& ac, const st
     return tone;
 }
 
+// A room around a listener. All loudspeakers have the tone that suits the stereo pair in front.
+class RoomSynth {
+    RoomModel m;
+    room::Acoustics ac;
+    int head_id;
+    double front;
+    std::vector<room::Arrival> arrivals; // from the stereo pair
+    Tone tone;
+
+public:
+    // `centred` puts the listener halfway between the side walls.
+    RoomSynth(int room_id, int head, double front_deg, bool centred = false)
+        : m(kRooms[static_cast<size_t>(room_id)]), ac(m), head_id(head), front(front_deg) {
+        if (centred) m.listener_x = 0.5;
+        arrivals = trace_room(m, ac, front);
+        tone = neutral_tone(m, ac, arrivals, head_id, front);
+    }
+
+    RoomParts stereo_pair(int fs) const { return render_room(m, ac, arrivals, head_id, front, fs, tone, front); }
+
+    // Other loudspeakers in the same room. Each place has random numbers of its own: with the same reverberation, what is
+    // alike in two channels would come from a point between them.
+    RoomParts others(double angle_deg, int fs) const {
+        RoomModel own = m;
+        own.seed += 101 * (1 + static_cast<int>(angle_deg));
+        return render_room(own, ac, trace_room(own, ac, angle_deg), head_id, angle_deg, fs, tone, front);
+    }
+};
+
 } // namespace detail
 
 // Deterministic, un-normalised room matrix with wet(ambience) = direct + ambience * tail; ambience 1 is the natural room.
@@ -612,11 +655,7 @@ inline void synthesize_room_parts(int room_id, int head_id, double angle_deg, in
         throw std::invalid_argument("BRIR unsupported sample rate (requires 44100..768000 Hz)");
     }
     const double angle = std::clamp(angle_deg, 15.0, 45.0);
-    const auto& m = kRooms[static_cast<size_t>(room_id)];
-    const room::Acoustics ac(m);
-    const auto arrivals = detail::trace_room(m, ac, angle);
-    const auto tone = detail::neutral_tone(m, ac, arrivals, head_id, angle);
-    auto parts = detail::render_room(m, ac, arrivals, head_id, angle, fs, tone);
+    auto parts = detail::RoomSynth(room_id, head_id, angle).stereo_pair(fs);
     direct_out = std::move(parts.direct);
     tail_out = std::move(parts.tail);
     out_delay = parts.delay;

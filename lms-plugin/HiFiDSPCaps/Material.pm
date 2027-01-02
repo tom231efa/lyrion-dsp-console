@@ -84,10 +84,9 @@ sub _homeExtraAlbums {
             $artist = Encode::decode('utf8', $artist) if defined $artist && !Encode::is_utf8($artist);
             my $badge = '';
             if ($kind eq 'dsd') {
-                if (($sr || 0) >= 22579200) { $badge = 'DSD512'; }
-                elsif (($sr || 0) >= 11289600) { $badge = 'DSD256'; }
-                elsif (($sr || 0) >= 5644800) { $badge = 'DSD128'; }
-                else { $badge = 'DSD64'; }
+                my $times = 64;
+                $times *= 2 while ($sr || 0) >= 88200 * $times;
+                $badge = "DSD$times";
             } else {
                 my $khz = ($sr || 0) >= 1000 ? sprintf('%.1f kHz', $sr / 1000.0) : '';
                 $khz =~ s/\.0 kHz/ kHz/;

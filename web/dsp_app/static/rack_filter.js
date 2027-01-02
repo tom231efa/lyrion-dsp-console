@@ -1,8 +1,8 @@
 /* Strictly binary Headphone / Speaker rack view filter (display-only, never mutates preset config). */
 
 const RACK_MODE_STORAGE_KEY = 'hifi_dsp_rack_mode_v1';
-const RACK_HP_ONLY_IDS = new Set([...FX_HP_ONLY, 'brir']);
-const RACK_SP_ONLY_IDS = new Set(FX_SP_ONLY);
+const RACK_HP_ONLY_IDS = new Set([...RULES.groups.headphones, 'brir']);
+const RACK_SP_ONLY_IDS = new Set(RULES.groups.speakers);
 
 let RACK_MODE = 'headphone';
 let VIEW_GEN = 0;

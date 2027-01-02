@@ -58,16 +58,20 @@ data = b"data" + struct.pack("<Q", 12 + len(bits)) + bits
 open("x.dsf", "wb").write(b"DSD " + struct.pack("<QQQ", 28, 28 + len(fmt) + len(data), 0) + fmt + data)
 P
 "$app/bin/dsd-plus" x.dsf --mode dsd-30k --rate 176400 > dsd.s32
-modulate() { "$app/bin/sox-dsd" -q "${@:2}" -t raw -r 176400 -e signed-integer -b 32 -c 2 -L out.s32 -t dsf -b 1 "$1" rate -v -s 11289600 sdm -f clans-7; }
-modulate new.dsf
-OMP_NUM_THREADS=2 modulate threads.dsf --multi-threaded --input-buffer 8192 --buffer 32768  # as output_stages.py starts it
-cmp new.dsf threads.dsf
+"$app/bin/sox-dsd" modulate 176400 32 11289600 clans-7 0 new.dsf < out.s32  # as the pipeline starts it, and what SoX itself makes of the same
+"$app/bin/sox-dsd" -q -t raw -r 176400 -e signed-integer -b 32 -c 2 -L out.s32 sox.dsf rate -v -s 11289600 sdm -f clans-7
+"$app/bin/sox-dsd" decode 176400 new.dsf > new.s32
+"$app/bin/sox-dsd" -q new.dsf -t raw -e signed-integer -b 32 -c 2 -L sox.s32 gain -6.0 rate -v -s 176400
+cmp new.dsf sox.dsf
+cmp new.s32 sox.s32
+"$app/bin/hyper-sinc" --in-rate 44100 --ratio 4 --taps 262144 --dsd 11289600 --threads 2 --cache-dir /tmp/cache < tone.s32 > own.dsf  # the modulator of the engine
+cmp -n 92 new.dsf own.dsf  # the same head, and so the same length
 mkdir plugin
 ln -s "$app/python" "$scripts" plugin
-HIFI_DSP_BIN="$app/bin" "$app/python/bin/python3" -ISB - <<'P'  # as the plug-in starts the pipeline
-import os, sys
+HIFI_DSP_BIN="$app/bin" PATH="$app/bin:$PATH" "$app/python/bin/python3" -ISB - <<'P'  # as the plug-in starts the pipeline
+import os, subprocess, sys
 sys.path.insert(0, "/tmp/plugin/scripts")
-from hifi_pipeline import constants
+from hifi_pipeline import constants, discrete, effect_resolver
 from hifi_pipeline.camilla import room_of
 from hifi_pipeline.room_file import why_not
 open("camilladsp", "w").write("#!/bin/sh\ncat $3 > asked\nexec cat\n")
@@ -79,7 +83,13 @@ assert "samplerate: 96000" in open("asked").read() and why_not(room) == "", (roo
 open("c.yml", "w").write("devices: [")
 assert room_of("c.yml") == ("", "cannot be used (ParserError)"), room_of("c.yml")
 assert why_not("c.yml") == "cannot be read", why_not("c.yml")
+tape = effect_resolver.resolve_active_effects({"analog_tape": {"enabled": True}}, constants.FALLBACK_EFFECTS, "", "", False, 44100, False)
+assert "--tape" in effect_resolver.build_hyper_sinc_cmd(tape, "p", 44100, 44100, 1, 32, "wav", -3.0), tape
+pairs = [open("out.s32", "rb") for _ in range(4)]  # four pairs of channels become one file
+merge = discrete._merge_cmd(176400, 24, list(discrete.PAIRS), [pair.fileno() for pair in pairs], 8, set(sum(discrete.PAIRS, ())))
+subprocess.run(merge, stdout=open("eight.flac", "wb"), pass_fds=[pair.fileno() for pair in pairs], check=True)
 P
 "$app/bin/ffprobe" -v error -show_entries stream=codec_name,sample_rate -of csv=p=0 out.flac
-sizes=$(stat -c %s out.s32 dsd.s32 new.dsf | tr '\n' ' ')
-[ "$sizes" = "1411200 327680 2826332 " ] && echo "engine, DSD decoder, encoder and modulator: ok" || { echo "unexpected lengths: $sizes"; exit 1; }
+[ "$("$app/bin/ffprobe" -v error -show_entries stream=codec_name,channel_layout -of csv=p=0 eight.flac)" = flac,7.1 ]
+sizes=$(stat -c %s out.s32 dsd.s32 new.dsf own.dsf | tr '\n' ' ')
+[ "$sizes" = "1411200 327680 2826332 2826332 " ] && echo "engine, DSD decoder, encoder and both modulators: ok" || { echo "unexpected lengths: $sizes"; exit 1; }

@@ -22,6 +22,7 @@ import unittest
 from unittest import mock
 
 from tests import test_effect_schema as schema, test_pipeline
+from tests.test_effect_rules import PERL
 from tests.test_effect_schema import web_constants
 from hifi_pipeline import camilla, route_plan
 from tests.test_engine import np
@@ -336,7 +337,7 @@ class CheckTest(unittest.TestCase):
             self.assertTrue(self.effects().conv_wav)
         names, real = set(), os.replace
         with mock.patch.object(os, "replace", lambda a, b: (names.add(a), real(a, b))):
-            both = [threading.Thread(target=camilla._keep, args=(str(made), array("d", [0, 0]), 44100)) for _ in range(2)]
+            both = [threading.Thread(target=camilla.keep, args=(str(made), camilla.wave_of(array("d", [0, 0]), 44100))) for _ in range(2)]
             for one in both:
                 one.start()
             for one in both:
@@ -356,7 +357,7 @@ class CheckTest(unittest.TestCase):
         self.assertEqual([route_plan.unreported_effects(fx, plan) for fx in (self.effects(), schema.effect_resolver.ResolvedEffects(conv_wav="r.wav"))], [["camilladsp"], []])
         on = {"enabled": True}
         for fx, fatal in (({"camilladsp": on, "declip_restore": on}, False), ({"camilladsp": on, "brir": on}, False), ({"sox_chain": on, "declip_restore": on}, True)):
-            self.assertEqual(bool(schema.run_perl("judge", [fx])[0]["fatal"]), fatal)
+            self.assertEqual(bool(schema.run_perl("", [fx], PERL)[0]["fatal"]), fatal)
 
     @unittest.skipUnless(lms_bridge, "needs aiohttp")
     def test_the_page_says_where_to_fill_it_in(self):

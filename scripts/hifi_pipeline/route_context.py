@@ -17,7 +17,6 @@ except ImportError:
 from . import constants
 
 _HEX32_RE = re.compile(r"\A[0-9a-f]{32}\Z")
-_SAFE_WAV_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,123}\.[Ww][Aa][Vv]\Z")
 _STREAM_FILE_RE = re.compile(r"\A(?:route|speed|telemetry_client)_[0-9a-f]{12}_([0-9a-f]{32})\.json\Z")
 _TICKET_RE = re.compile(r"\Ajoin_([0-9a-f]{32})(?:\.off|\.claimed|\.done)?\Z")
 _TICKET_MAX_AGE_SEC = 86400.0  # normally the plugin removes them; no track lasts a day
@@ -50,12 +49,6 @@ def canonical_mac_colon(raw: str) -> str:
     if not m12:
         return ""
     return ":".join(m12[i : i + 2] for i in range(0, 12, 2))
-
-
-def is_safe_brir_basename(name: str) -> bool:
-    if not isinstance(name, str) or not name or "/" in name or "\\" in name or ".." in name:
-        return False
-    return bool(_SAFE_WAV_RE.fullmatch(name))
 
 
 def compute_track_gain(
@@ -300,7 +293,7 @@ def enqueue_lufs_miss(file_path: str, method: str) -> bool:
         return False
     qpath = os.environ.get("HIFI_LUFS_MISS_QUEUE") or os.path.join(_telemetry_dir(), "lufs_miss_queue.jsonl")
     qdir = os.path.dirname(os.path.abspath(qpath))
-    line = (json.dumps({"path": file_path, "method": method, "ts": int(time.time())}, ensure_ascii=False) + "\n").encode("utf-8")
+    line = (json.dumps({"path": file_path, "method": method, "ts": int(time.time())}) + "\n").encode()  # the name need not be UTF-8
     persisted = False
     with _MISS_Q_THREAD_LOCK:
         qlock_fd: int | None = None

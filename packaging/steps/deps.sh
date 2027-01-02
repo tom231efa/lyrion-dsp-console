@@ -50,7 +50,7 @@ cmake_lib() { # <directory> <options...>   for the baseline x86-64: these librar
  demuxers=(flac wav w64 aiff mov wv dsf iff nut 'pcm_*')
  encoders=(flac libmp3lame 'pcm_[sf]*')
  muxers=(flac mp3 nut null 'pcm_[sf]*')
- filters=(adeclip aformat ametadata anull aresample asetnsamples asetpts asplit astats atrim biquad ebur128 pan volume)
+ filters=(adeclip aformat amerge ametadata anull aresample asetnsamples asetpts asplit astats atrim biquad ebur128 pan volume)
  protocols=(file pipe fd concatf data subfile)  # nothing that reaches the network
  quiet ./configure --prefix=$P --toolchain=hardened --pkg-config-flags=--static --extra-cflags="-I$P/include" --extra-ldflags="-L$P/lib" --extra-libs=-lm \
      --disable-autodetect --disable-everything --disable-doc --disable-debug --disable-ffplay --disable-network \
@@ -61,21 +61,21 @@ cmake_lib() { # <directory> <options...>   for the baseline x86-64: these librar
  quiet make -j "$JOBS"; quiet make install)
 
 (echo sox; unpack sox
- # The SoX of LMS makes DSD too, but at a sixth of the speed: DSD256 would not keep up with playback. This one reads and writes raw samples,
+ # The SoX of LMS makes DSD too, but far more slowly: DSD256 would not keep up with playback. This one reads and writes raw samples,
  # DSF and DSDIFF without other libraries. Its results are the same to the last bit as long as FMA may be used.
  quiet autoreconf -i
- mkdir static; ln -s "$(g++ -print-file-name=libgomp.a)" static/  # found before the shared one
  without=()
  for format in oggvorbis opus flac amrwb amrnb wavpack sndio coreaudio alsa ao pulseaudio waveaudio sndfile oss sunaudio mp3 gsm lpc10; do
      without+=("--with-$format=no")
  done
  for part in magic png ladspa mad id3tag lame twolame libltdl; do without+=("--without-$part"); done
- quiet ./configure --disable-shared --enable-static "${without[@]}" CFLAGS="-O3 -march=x86-64-v3 -fPIE" \
-     LIBS="-lpthread -ldl" LDFLAGS="-L$PWD/static -pie -Wl,-z,relro,-z,now,-z,x86-64-v3"
- grep -q "^OPENMP_CFLAGS='-fopenmp'" config.log  # or it would quietly be built without threads
+ quiet ./configure --disable-shared --enable-static "${without[@]}" CFLAGS="-O3 -march=x86-64-v3 -fPIE"
+ grep -q "^OPENMP_CFLAGS='-fopenmp'" config.log  # or threads would quietly share its tables without a lock
  for folder in libgsm lpc10; do quiet make -j "$JOBS" -C "$folder"; done
- quiet make -j "$JOBS" -C src sox
- cp src/sox $P/bin/sox-dsd)
+ quiet make -j "$JOBS" -C src libsox.la sox.o
+ # What src/sox_dsd.cpp takes: the library, and the program with another name for its main()
+ cp src/sox.h $P/include/; cp src/.libs/libsox.a $P/lib/
+ objcopy --redefine-sym main=sox_main src/sox.o $P/lib/sox-main.o)
 
 mkdir -p $P/licenses/gcc-runtime
 cp /usr/share/licenses/gcc/COPYING3 /usr/share/licenses/gcc/COPYING.RUNTIME $P/licenses/gcc-runtime/

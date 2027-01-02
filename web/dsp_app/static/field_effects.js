@@ -1,57 +1,28 @@
-/* Sound-field effects: parameter table, rules, response preview, and card bodies.
- * Mirrors web/dsp_app/field_effects.py and src/hyper_sinc/field_fir.hpp. */
+/* Sound-field effects: response preview, labels and card bodies. The response mirrors src/hyper_sinc/field_fir.hpp. */
 
-const FIELD_FX = Object.freeze({
-  speaker_xtc: { mode: 'regularized', span_deg: 30, strength: 0.6 },
-  stereo_field: { width_db: 4, centre: 0 },
-  speaker_phase: { xo1_hz: 2500, xo1_order: 4, xo2_hz: 300, xo2_order: 0, box: 'none', box_hz: 45, box_q: 0.707 },
-  headphone_target: { model: 'hd820', target: 'auto', strength: 1, bass_db: 0 },
-});
-const SPEAKER_FIELD_FX = ['speaker_xtc', 'stereo_field', 'speaker_phase'];
-
-const isFieldEffect = fid => Object.prototype.hasOwnProperty.call(FIELD_FX, fid);
-const fieldParams = (fid, st) => ({ ...FIELD_FX[fid], ...(st || {}) });
-
-function isFieldEffective(p, fid) {
-  const st = fieldParams(fid, p?.effects?.[fid]);
-  if (!st.enabled) return false;
-  if (fid === 'speaker_xtc') return st.strength > 0;
-  if (fid === 'stereo_field') return st.width_db > 0 || st.centre > 0;
-  if (fid === 'speaker_phase') return st.xo1_order > 0 || st.xo2_order > 0 || st.box !== 'none';
-  return st.strength > 0 || st.bass_db > 0;
-}
+const isFieldEffect = fid => fid === 'headphone_target' || RULES.groups.soundstage.includes(fid);
 
 /* Percentage of the correction for the HD 820's dip alone, which the engine applies next to the output impedance. */
 function hd820ChamberPct(p) {
-  const st = fieldParams('headphone_target', p?.effects?.headphone_target);
+  const st = settings(p, 'headphone_target');
   return st.enabled && st.target === 'chamber' ? 100 * st.strength : 0;
 }
 
-/* Conflicts beyond the switch groups in models_rules.js. */
-function fieldConflicts(p) {
-  const out = [];
-  if (isBrirEffective(p)) {
-    const bad = SPEAKER_FIELD_FX.filter(fid => isFieldEffective(p, fid));
-    if (bad.length) out.push(tr('Binaural room (BRIR) cannot be active with {effects}', { effects: fxNames(bad) }));
-  }
-  return out;
+const headphone = id => (STATE?.headphones || []).find(h => h.id === id);
+
+/* The sections that play for a target, as chosen() in headphones.py has it. Without a file there are none. */
+function headphoneBands({ model, target }, measuredRoom = false) {
+  const wanted = { auto: measuredRoom ? ['diffuse', '', 'harman'] : ['harman', '', 'diffuse'], chamber: [] }[target] || [target, ''];
+  const curves = headphone(model)?.curves || {};
+  return curves[wanted.find(t => curves[t])] || [];
 }
 
-const HEADPHONE_MODELS = { hd820: 'HD 820', hd800s: 'HD 800 S', ie900: 'IE 900' };
-const HEADPHONE_PRESETS = {
-  hd820_harman: [['L', 105, -2.9, 0.70], ['P', 147, -8.6, 1.79], ['P', 294, 7.6, 2.24], ['P', 5732, 1.8, 0.18], ['P', 965, -3.9, 1.74],
-    ['H', 10000, -1.1, 0.70], ['P', 74, 6.7, 2.74], ['P', 69, -2.8, 0.80], ['P', 3823, 3.6, 5.33], ['P', 5091, -4.0, 5.68]],
-  hd820_diffuse: [['L', 83, -11.4, 0.86], ['P', 165, -4.2, 2.08], ['P', 8718, 3.5, 5.0], ['P', 274, 8.0, 2.24], ['P', 3066, 4.7, 0.58],
-    ['P', 972, -5.2, 1.13], ['P', 117, -12.0, 0.81], ['P', 5219, -5.3, 3.97], ['P', 75, 8.0, 2.13], ['H', 10616, 3.0, 0.90]],
-  hd800s_harman: [['L', 105, 6.6, 0.70], ['P', 142, -2.3, 0.30], ['P', 1959, 2.5, 0.88], ['P', 5679, -4.4, 4.36], ['P', 212, -0.5, 2.36],
-    ['H', 10000, -4.3, 0.70], ['P', 1043, -1.0, 2.89], ['P', 1445, 1.0, 3.43], ['P', 2640, -0.9, 4.01], ['P', 3421, 1.3, 5.47]],
-  hd800s_diffuse: [['L', 87, 3.4, 0.90], ['P', 1933, 2.3, 1.11], ['P', 261, -3.2, 0.54], ['P', 8812, 4.0, 4.3], ['P', 5694, -4.9, 2.58],
-    ['P', 43, -5.9, 0.44], ['P', 3343, 1.0, 5.0], ['P', 1014, -1.5, 2.32], ['P', 2503, 3.1, 0.69], ['H', 8999, 2.2, 0.90]],
-  ie900_harman: [['L', 105, -2.3, 0.70], ['P', 4081, 5.0, 2.86], ['P', 204, -2.6, 1.13], ['P', 1472, -2.7, 2.33], ['P', 2956, 5.2, 2.42],
-    ['H', 10000, -4.4, 0.70], ['P', 67, 0.6, 1.76], ['P', 26, -0.9, 3.19], ['P', 729, 0.4, 2.54], ['P', 376, -0.4, 2.69]],
-  ie900_diffuse: [['L', 40, -14.0, 0.61], ['P', 95, 1.8, 1.20], ['P', 139, 1.2, 3.65], ['P', 88, -14.0, 0.30], ['P', 401, -1.18, 1.30],
-    ['P', 1470, -8.03, 1.00], ['P', 3047, 7.46, 0.83], ['P', 5350, -4.81, 2.88], ['P', 6924, -4.43, 3.89], ['H', 7000, -3.06, 0.90]],
-};
+/* The targets that can be chosen for a headphone besides the automatic one. */
+function headphoneTargets(st) {
+  const { one_of, only } = settingsOf('headphone_target').target;
+  return one_of.filter(t => headphone(st.model)?.curves[t] || (only[t] && holds(only[t], st)));
+}
+
 const CENTRE_TONE_HZ = [630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 14000, 16000];
 const CENTRE_TONE_DB = [0, -0.2, -0.3, 0.1, -0.1, 0.5, 0.2, 0.15, -0.85, -1.6, -1.4, -0.4, -0.2, 0.8, -0.4, -1.1];
 
@@ -107,7 +78,7 @@ function crossfeedCentreDb(f, level, fs) {
     low: [650, 9.5], mid: [700, 6], high: [700, 4.5],
     'bs2b-default': [700, 4.5], 'bs2b-cmoy': [700, 6], 'bs2b-jmeier': [650, 9.5],
   }[level];
-  if (!spec || f >= fs / 2) return 0;
+  if (!spec || f > fs / 2) return 0;
   const [fc, feed] = spec, u = -3 - 5 * feed / 6;
   const G = 10 ** (u / 20), D = 1 - 10 ** ((-3 + feed / 6) / 20);
   const fh = fc * 2 ** ((u - 20 * Math.log10(D)) / 12);
@@ -125,29 +96,28 @@ function crossfeedCentreDb(f, level, fs) {
   return 20 * Math.log10(mag(n) / mag(d) / (1 - D + G));
 }
 
-/* Response of the whole sound-field stage for a centred sound. */
-function fieldPrepareCurve(p, fs, roomOn = isBrirEffective(p)) {
-  const fx = fid => fieldParams(fid, p?.effects?.[fid]);
-  const xtc = isFieldEffective(p, 'speaker_xtc') ? fx('speaker_xtc') : null;
-  const centre = isFieldEffective(p, 'stereo_field') ? fx('stereo_field').centre : 0;
+/* Response of the whole sound-field stage for a centred sound, with the centres of its filters. */
+function fieldPrepareCurve(p, fs, roomOn = acts(p, 'brir')) {
+  const xtc = acts(p, 'speaker_xtc') ? settings(p, 'speaker_xtc') : null;
+  const centre = acts(p, 'stereo_field') ? settings(p, 'stereo_field').centre : 0;
   const bands = [];
-  if (isFieldEffective(p, 'headphone_target')) {
-    const st = fx('headphone_target');
-    const target = st.target !== 'auto' ? st.target : (roomOn && p.effects.brir.room === 'custom' ? 'diffuse' : 'harman');
-    if (st.strength > 0) (HEADPHONE_PRESETS[`${st.model}_${target}`] || []).forEach(b => bands.push([b, st.strength]));
+  if (acts(p, 'headphone_target')) {
+    const st = settings(p, 'headphone_target');
+    if (st.strength > 0) headphoneBands(st, roomOn && settings(p, 'brir').room === 'custom').forEach(b => bands.push([b, st.strength]));
     if (st.bass_db > 0) bands.push([['L', 105, st.bass_db, 0.70], 1]);
   }
-  return f => {
-    if (f >= fs / 2) return 0;
+  const db = f => {
+    if (f > fs / 2) return 0;
     return (xtc ? xtcCentreDb(f, xtc) : 0) + centre * centreToneDb(f)
       + bands.reduce((sum, [b, k]) => sum + k * rbjDb(b, f, fs), 0);
   };
+  db.centres = bands.map(([[, hz]]) => Math.min(hz, 0.49 * fs));
+  return db;
 }
 
-/* Short label for the signal chain; empty when the effect does nothing. */
+/* Short label for the signal chain. Empty for a headphone without a file, unless there is more bass. */
 function fieldChainLabel(p, fid) {
-  if (!isFieldEffective(p, fid)) return '';
-  const st = fieldParams(fid, p.effects[fid]);
+  const st = settings(p, fid);
   if (fid === 'speaker_xtc') return tr('Crosstalk cancellation {angle}° ({strength})', { angle: st.span_deg.toFixed(0), strength: fmtPct(st.strength) });
   if (fid === 'stereo_field') {
     const parts = [];
@@ -160,33 +130,38 @@ function fieldChainLabel(p, fid) {
     return tr('Phase linearization ({settings})', { settings: [...xo, st.box !== 'none' && tr('Enclosure')].filter(Boolean).join(' · ') });
   }
   const labels = [];
-  if (st.strength > 0 && st.target !== 'chamber') labels.push(tr('{model} target curve', { model: HEADPHONE_MODELS[st.model] }));
-  if (hd820ChamberPct(p)) labels.push(tr('HD 820 dip correction ({strength})', { strength: fmtPct(hd820ChamberPct(p) / 100) }));
+  if (st.strength > 0 && headphoneBands(st).length) labels.push(tr('{model} target curve', { model: headphone(st.model).short || headphone(st.model).name }));
+  if (hd820ChamberPct(p)) labels.push(tr('HD 820 dip correction ({strength})', { strength: fmtPct(st.strength) }));
   if (st.bass_db > 0) labels.push(tr('Bass +{gain} dB', { gain: st.bass_db }));
   return labels.join(' · ');
 }
 
-function renderFieldBody(item, raw) {
-  const fid = item.id;
-  const st = fieldParams(fid, raw);
-  const slider = (key, label, range, fmt, more) => sliderRowHtml(fid, key, label, range, st[key], fmt, more);
+/* The headphones by group. One without a file is not among them: the list shows that nothing is chosen. */
+function headphoneMenuHtml(model) {
+  const groups = [];
+  for (const h of STATE?.headphones || []) addToGroup(groups, h.group || (h.own ? tr('Custom') : ''), [h.id, h.name]);
+  return (headphone(model) ? '' : '<option selected hidden></option>') + groupsHtml(groups, model);
+}
+
+function renderFieldBody(fid, st) {
+  const slider = (...args) => sliderRowHtml(fid, st, ...args);
+  const number = (...args) => numberFieldHtml(fid, st, ...args);
   const list = (key, label, choices, kind) => listFieldHtml(fid, key, label, optionsHtml(choices, st[key]), { kind });
-  const number = (key, label, ...range) => numberFieldHtml(fid, key, label, st[key], ...range);
 
   if (fid === 'speaker_xtc') {
     return `
       <div class="field-grid">${list('mode', tr('Style'), [['regularized', tr('Standard · flatter tone')], ['race', 'RACE']])}</div>
       <div class="mojo-grid">
-        ${slider('span_deg', tr('Speaker span angle'), [10, 70, 1], 'span')}
-        ${slider('strength', tr('Cancellation level'), [0, 1, 0.01], 'pct')}
+        ${slider('span_deg', tr('Speaker span angle'), 1, 'span')}
+        ${slider('strength', tr('Cancellation level'), 0.01, 'pct')}
       </div>
       <p class="fx-cfg fx-note">${tr('Enter the full L–R angle from the listening seat and stay centered')}</p>`;
   }
   if (fid === 'stereo_field') {
     return `
       <div class="mojo-grid">
-        ${slider('width_db', tr('Bass widening'), [0, 8, 0.5], 'db1', { small: tr('Below ~600 Hz') })}
-        ${slider('centre', tr('Center correction'), [0, 1, 0.01], 'pct')}
+        ${slider('width_db', tr('Bass widening'), 0.5, 'db1', { small: tr('Below ~600 Hz') })}
+        ${slider('centre', tr('Center correction'), 0.01, 'pct')}
       </div>`;
   }
   if (fid === 'speaker_phase') {
@@ -195,22 +170,24 @@ function renderFieldBody(item, raw) {
     const boxNote = st.box === 'sealed' ? tr('. With Linkwitz transform, enter target fp and Qp') : '';
     return `
       <div class="field-grid">
-        ${list('xo1_order', tr('Crossover 1'), orders, 'int')}${number('xo1_hz', tr('Crossover 1 freq. (Hz)'), 40, 12000, 10)}
-        ${list('xo2_order', tr('Crossover 2'), orders, 'int')}${number('xo2_hz', tr('Crossover 2 freq. (Hz)'), 40, 12000, 10)}
+        ${list('xo1_order', tr('Crossover 1'), orders, 'int')}${number('xo1_hz', tr('Crossover 1 freq. (Hz)'), 10)}
+        ${list('xo2_order', tr('Crossover 2'), orders, 'int')}${number('xo2_hz', tr('Crossover 2 freq. (Hz)'), 10)}
         ${list('box', tr('Enclosure'), [['none', tr('No correction')], ['sealed', tr('Sealed')], ['vented', tr('Ported')]])}
-        ${boxed ? number('box_hz', st.box === 'sealed' ? tr('System resonance Fc (Hz)') : tr('Tuning frequency Fb (Hz)'), 20, 200, 1) : ''}
-        ${st.box === 'sealed' ? number('box_q', tr('System Qtc'), 0.3, 2, 0.01) : ''}
+        ${boxed ? number('box_hz', st.box === 'sealed' ? tr('System resonance Fc (Hz)') : tr('Tuning frequency Fb (Hz)')) : ''}
+        ${st.box === 'sealed' ? number('box_q', tr('System Qtc'), 0.01) : ''}
       </div>
       <p class="fx-cfg fx-note">${tr('Use speaker specs (Linkwitz-Riley only); wrong values degrade transients{box_note}', { box_note: boxNote })}</p>`;
   }
+  const offered = headphoneTargets(st);
+  const targets = [['auto', tr('Auto (recommended)')], ['harman', 'Harman'], ['diffuse', tr('Diffuse field')], ['chamber', tr('Dip correction only')]]
+    .filter(([t]) => ['auto', st.target, ...offered].includes(t));
   return `
     <div class="field-grid">
-      ${list('model', tr('Headphone model'), Object.entries(HEADPHONE_MODELS).map(([id, name]) => [id, `Sennheiser ${name}`]))}
-      ${list('target', tr('Target curve'), [['auto', tr('Auto (recommended)')], ['harman', 'Harman'], ['diffuse', tr('Diffuse field')],
-        ...(st.model === 'hd820' ? [['chamber', tr('Dip correction only')]] : [])])}
+      ${listFieldHtml(fid, 'model', tr('Headphone model'), headphoneMenuHtml(st.model))}
+      ${offered.length ? list('target', tr('Target curve'), targets) : ''}
     </div>
     <div class="mojo-grid">
-      ${slider('strength', tr('Correction level'), [0, 1, 0.01], 'pct')}
-      ${slider('bass_db', tr('Extra bass'), [0, 6, 0.5], 'db1')}
+      ${slider('strength', tr('Correction level'), 0.01, 'pct')}
+      ${slider('bass_db', tr('Extra bass'), 0.5, 'db1')}
     </div>`;
 }

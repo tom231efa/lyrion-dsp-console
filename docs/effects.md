@@ -20,7 +20,7 @@ All product names belong to their respective owners and are cited only to identi
 - **Hardware-accurate mix**: Where a **Mix** or **Emulation depth** control is provided, **100%** matches the modeled hardware. Lower values reduce coloration.
 - **Headphone vs. speaker exclusivity**: Headphone-only effects (Headphone crossfeed, OTL tube headphone amp, Headphone target curve, and active Binaural room) cannot be combined with speaker-only effects (Linkwitz sealed-box bass, Room correction, Crosstalk cancellation, Stereo soundstage, Speaker phase linearization).
 - **Per-track independence**: Random components (vinyl defects, shellac noise, tape hiss, tube/R-2R noise) are seeded independently from CPU entropy for each track.
-- **Headroom & limiting**: When the settings of a preset first call for digital headroom, the console sets it from 0 to −4.5 dB, unless you have set it yourself. This can happen before the file of an effect is in place; a track in which nothing needs this automatic headroom plays without it. Polarity inversion, de-emphasis, and loudness matching need none. When true-peak limiting is active, the limiter uses a 5 ms smooth look-ahead attack, 12 ms hold, and 50 ms release.
+- **Headroom & limiting**: When the settings of a preset first call for digital headroom, the console sets it from 0 to −4.5 dB, unless you have set it yourself. This can happen before the file of an effect is in place; a track in which nothing needs this automatic headroom plays without it. Set back to 0 dB while nothing calls for it, it is automatic again. Polarity inversion, de-emphasis, and loudness matching need none. When true-peak limiting is active, the limiter uses a 5 ms smooth look-ahead attack, 12 ms hold, and 50 ms release.
 
 ---
 
@@ -46,6 +46,12 @@ All product names belong to their respective owners and are cited only to identi
     - **Meridian Apodizing** (fixed length): Minimum-phase apodizing filter (Craven, JAES 2004; calibrated to Meridian 808i.2 figs. 2, 3, and 11), length 448 × ratio + 1. Eliminates pre-ringing completely (moving ringing after the transient) and remains active even at 1×. Attenuation is roughly −0.2 dB at 20 kHz for 44.1/48 kHz sources and −1.0 dB at 38 kHz for 88.2/96 kHz sources.
     - **Gaussian 150 dB / 180 dB** (fixed length): Linear-phase Gaussian-sinc filters with 150 dB (`gauss150`) or 189 dB (`gauss180`) stopband rejection. For 44.1 kHz sources, both are flat within 0.1 dB up to 19.6 kHz; attenuation at 20 kHz is roughly −1.9 dB and −1.6 dB.
     - **NOS (no filter)** (fixed length): Zero-order hold upsampling that preserves original sample-and-hold texture with natural high-frequency sinc roll-off and an analog character.
+    - **Gaussian and flat-top** (fixed length): Linear-phase windowed-sinc filters, with cutoffs and lengths fitted to Sautium's published HQPlayer measurements (HQPlayer atlas, CC BY 4.0); these are not the original coefficients. The response scales with the sample rate. Sources of 64 kHz and above get a gentler edge and shorter ringing: at 88.2 kHz, **Gaussian 2 ms** is flat to 26.8 kHz and the others to 35 kHz. At 44.1 kHz:
+      - **Gaussian 5 ms**: −0.09 dB at 20 kHz, more than 100 dB down from 21.45 kHz.
+      - **Flat-top 7 ms**: −0.02 dB at 20 kHz, more than 100 dB down from 21.22 kHz.
+      - **Flat-top 320 ms**: Flat to 21.02 kHz, more than 100 dB down from 21.04 kHz.
+      - **Gaussian 2 ms**: The shortest ringing of the five; flat to 18.1 kHz, −3 dB at 19.1 kHz, −16.8 dB at 20 kHz.
+      - **Gaussian 330 ms**: Flat to 20.5 kHz, more than 100 dB down from 20.52 kHz.
     - **Sony SCD-1** (fixed length): The five digital filter positions of the 1999 SACD player for CD, worked out from the structure of its filter chip that Sony published and from Stereophile's measurements of the SCD-1 and the SCD-C333ES, which has the same chip. The coefficients of the factory are not public. Apart from the slope common to all positions, the curves agree with the clearer of the two measurements within 0.013 dB rms; the ultrasonic part of **Plain** is the least certain. At 44.1 kHz:
       - **Standard**: Steep and flat to 20 kHz, images below −125 dB.
       - **Clear** (position 1): Falls slowly from about 8 kHz, −2.7 dB at 20 kHz.
@@ -59,7 +65,11 @@ All product names belong to their respective owners and are cited only to identi
       - **Swift**: The curve of **Lucid** with most of the ringing after the transient instead of before it.
     - **Custom**: Your own filters, see [Filter styles as files](filter-styles.md).
   - **Noise shaping**: `Auto`, `11th-order (192k)`, `15th-order (384k+)`, `Standard dither` (TPDF), or `Off`. Applies to 24-bit PCM output.
-  - **DSD modulator** (shown for DSD256 / DSD512): `CLANS-7` (7th-order) or `CLANS-5` (5th-order) via `sox-dsd`. Modulation runs on two threads, one per channel, and DSD512 needs two fast cores; DoP players capped at 768 kHz reach at most DSD256.
+  - **DSD modulator** (shown for DSD256 / DSD512; DoP players capped at 768 kHz reach at most DSD256):
+    - **CLANS-7** (7th-order, default) and **CLANS-5** (5th-order): Run in `sox-dsd`, with a thread for each step of each channel. For DSD512 they reach about 1.8 times playback speed on two cores of a Zen 2 processor, and about 3 times on four.
+    - **Low noise** (7th-order): Measured noise is lower than with **CLANS-7** up to 1.6 MHz at DSD512, and up to 800 kHz at DSD256 with a few exceptions, all at −113 dBFS or less. Takes less processor time. [Figures and exceptions](dsd-modulators.md#low-noise-and-clans-7-compared).
+    - **Custom**: Your own modulators, see [DSD modulators as files](dsd-modulators.md).
+    - At unusual sample rates, such as 37.8 or 50 kHz, **CLANS-7** plays instead of **Low noise** or custom modulators.
 - **Compatibility**: When **Discrete R-2R DAC** is active, tap length and filter style do not apply (R-2R uses either NOS or its own OS digital filter).
 
 ### WTA Filter Voicing (`chord_voicing`)
@@ -78,12 +88,12 @@ All product names belong to their respective owners and are cited only to identi
 
 ### DSD+ Native Demodulation (`dsd_plus`)
 
-- **What it does**: Demodulates 1-bit DSD64, DSD128, DSD256, and DSD512 files (DSF and uncompressed DFF, 44.1 kHz and 48 kHz families) directly into high-rate PCM (352.8 / 384 kHz, or 176.4 / 192 kHz when the output is at that rate) with deep ultrasonic noise rejection before further DSP.
-- **Basis**: Two-stage 64-bit linear-phase Kaiser (β = 38) FIR decimator with ≥277 dB stopband attenuation and exact SACD 0 dB → −6.000 dBFS level scaling.
+- **What it does**: Demodulates 1-bit DSD files from DSD64 to DSD2048 (DSF and uncompressed DFF, 44.1 kHz and 48 kHz families) directly into high-rate PCM (352.8 / 384 kHz, or 176.4 / 192 kHz when the output is at that rate) with deep ultrasonic noise rejection before further DSP.
+- **Basis**: Two-stage (three-stage for DSD1024 and DSD2048) 64-bit linear-phase Kaiser FIR decimator with ≥277 dB stopband attenuation and exact SACD 0 dB → −6.000 dBFS level scaling.
 - **Settings**:
   - **30 kHz standard bandwidth (recommended)**: Flat to 30 kHz, ≥277 dB stopband from 50 kHz upward. Removes more ultrasonic sigma-delta noise.
   - **50 kHz wide bandwidth**: Flat to 50 kHz, ≥277 dB stopband from 85 kHz upward. Retains more ultrasonic content.
-- **Scope**: Active on DSD tracks only; PCM tracks bypass this stage. Multichannel 5.1 DSD currently plays front left and front right channels.
+- **Scope**: Active on DSD tracks only, and only if the player accepts 176.4 kHz or more; PCM tracks bypass this stage. Files with up to six channels (5.1) are supported; see [Multichannel](#7-multichannel).
 
 ---
 
@@ -265,16 +275,17 @@ All product names belong to their respective owners and are cited only to identi
 ### Parametric EQ (`peq`)
 
 - **What it does**: Applies multiband parametric EQ rules loaded from `filters/peq.txt` (in the Lyrion `hifi-dsp` preferences folder) to correct headphone or room peaks and dips.
-- **Format**: Supports REW and Equalizer APO text formats (`Filter N:` or unnumbered `Filter:`, `ON`/`OFF`, types `PK`, `PEQ`, `LS`, `LSC`, `HS`, `HSC`, `LP`, `HP`, `NOTCH`, `Q` or `BW Oct`, and `Channel: L / R / all` for independent left/right equalization).
+- **Format**: Supports REW and Equalizer APO text formats (`Filter N:` or unnumbered `Filter:`, `ON`/`OFF`, types `PK`, `PEQ`, `LS`, `LSC`, `HS`, `HSC`, `LP`, `HP`, `NOTCH`, `NO`, `Q` or `BW Oct`, and `Channel: L / R / all` for independent left/right equalization; when every channel goes to the player, L and R are the two in front). The decimal mark may be a point or a comma. Write frequencies without a thousands separator: `1000 Hz`, not `1,000 Hz` or `1.000 Hz`. `NO` is Equalizer APO's notch filter, with a Q of 30 unless the rule specifies one.
 - **Settings (Phase mode)**:
   - **Minimum phase** (recommended default): 80-bit extended-precision transposed Direct Form II biquads. Natural transient behavior at all frequencies.
-  - **Linear phase**: Converts the combined magnitude response to a symmetric FIR (65,537 taps at ≤48 kHz, doubling with rate up to 1,048,577 taps). Preserves phase linearity, but narrow high-Q low-frequency boosts or cuts can introduce 10–50 ms of audible pre-ringing (bass arriving slightly early).
+  - **Linear phase**: Converts the combined magnitude response to a symmetric FIR (65,537 taps at ≤48 kHz, doubling with rate up to 1,048,577 taps). Preserves phase linearity, but narrow high-Q low-frequency boosts or cuts can introduce 10–50 ms of audible pre-ringing (bass arriving slightly early). A narrow notch in the bass is too shallow in this mode (`NO` at 50 Hz is only about 13 dB deep); use minimum phase instead.
 - **Updating the file**: Changes to `peq.txt` take effect on the next track (or immediately after toggling the card off, saving, toggling back on, and saving).
 
 ### Room Correction (`room_fir`)
 
 - **What it does**: Convolves stereo audio with a measured mono or stereo WAV room-correction impulse response generated by REW, Acourate, or rePhase.
 - **Limits**: Files with more than two channels, such as true-stereo corrections (LL, LR, RL, RR), and damaged files are not applied; music plays without correction.
+- **Multichannel output**: The correction applies only to the two loudspeakers in front. The others get the same delay and the same headroom, so that all channels stay in sync and in balance.
 - **Setup**: Place the WAV file in `filters/` under the `hifi-dsp` preferences folder and set `config.wav` for `room_fir` in `configs/effects.json` to its full path. A changed file takes effect as with **Parametric EQ**.
 - **Compatibility**: Speaker-only; mutually exclusive with **CamillaDSP extension** and headphone effects.
 
@@ -302,20 +313,21 @@ All product names belong to their respective owners and are cited only to identi
     - **Symphony concert hall**: 1.2 s reverb, large volume (22 × 34 × 13 m), upholstered seating, deep soundstage.
   - **Head models** (built-in rooms only): **Neumann KU 100** (SADIE II subject D1, Apache 2.0) and **FABIAN** (TU Berlin, CC BY 4.0). Head shape affects vertical and distance cues; if the image sounds too high or too close, try the other head model.
   - **Custom room import**: Accepts WAV (2, 4, 7, or 14 channels; PCM or IEEE Float; 44.1–384 kHz; ≤2.5 s; ≤128 MiB) or AES69 SOFA (`SimpleFreeFieldHRIR` or `SingleRoomSRIR`; ≤64 MiB; extracted at 15–45° single-side azimuth via an isolated `libmysofa` worker and baked with fractional delays into a 4-channel WAV).
+  - **Multichannel tracks**: The built-in rooms have a virtual loudspeaker in the direction of each channel: surrounds at 110° for 5.1, and at the sides and behind the listener for 7.1. An imported room does the same if its WAV file has 7 or 14 channels in the HeSuVi order, such as the rooms of the [ASH Listening Set](https://github.com/ShanonPearce/ASH-Listening-Set). With any other imported room, tracks are played as a stereo mix.
 - **Settings**: **Room mix** (default 100% for natural room balance), **Reflections and reverb** (default 100%), **Speaker azimuth** (15–45° single-side angle, built-in rooms only), **Head model**.
 - **Scope & limits**: Built-in rooms require a processing sample rate of at least 44.1 kHz (tracks played below 44.1 kHz without upsampling bypass the room). Active BRIR enables smooth true-peak limiting (−0.6 dBTP target) and hands off room decay tails seamlessly into the next gapless track. Without head tracking, centered vocals are externalized less completely than panned instruments.
 - **Compatibility**: Mutually exclusive with active **Headphone crossfeed** and speaker effects.
 
 ### Headphone Target Curve (`headphone_target`)
 
-- **What it does**: Equalizes supported headphone models toward a neutral Harman or diffuse-field reference curve, automatically reserving headroom to avoid overload.
+- **What it does**: Equalizes a headphone toward a neutral Harman or diffuse-field reference curve, automatically reserving headroom to avoid overload.
 - **Basis**:
   - **Harman**: 10-band parametric presets from AutoEq based on oratory1990 measurements (MIT license) for Sennheiser **HD 820**, **HD 800 S**, and **IE 900**.
   - **Diffuse field**: Fitted from the same oratory1990 measurements against AutoEq's GRAS KEMAR diffuse-field target (HD 820 top shelf limited to +3 dB; IE 900 tracks the broad trend above 7 kHz within +2.5 dB of 1 kHz).
   - **Dip correction only** (HD 820 only): 7-band EQ correcting the HD 820's ~280–300 Hz glass-chamber dip while preserving the rest of the headphone's tonal balance.
 - **Settings**:
-  - **Headphone model**: Sennheiser HD 820, HD 800 S, or IE 900.
-  - **Target curve**: **Auto (recommended)** selects **Diffuse field** only when an imported custom BRIR room is active (since measured rooms already contribute room tilt) and **Harman** in all other cases (including with the neutral built-in BRIR rooms). You can also select **Harman**, **Diffuse field**, or (for HD 820) **Dip correction only** explicitly.
+  - **Headphone model**: Sennheiser HD 820, HD 800 S, or IE 900, and every headphone whose curve you add as a file; [Headphone curves as files](headphones.md) tells how.
+  - **Target curve**: **Auto (recommended)** selects **Diffuse field** only when an imported custom BRIR room is active (since measured rooms already contribute room tilt) and **Harman** in all other cases (including with the neutral built-in BRIR rooms). You can also select **Harman**, **Diffuse field**, or (for HD 820) **Dip correction only** explicitly, as far as there is such a curve for the headphone. A file that names no target is used for every one.
   - **Correction level**: 0–100%.
   - **Extra bass**: 0–6 dB low shelf at 105 Hz.
 - **Compatibility**: Headphone-only; works together with BRIR, crossfeed, and OTL tube headphone amp.
@@ -369,10 +381,18 @@ All product names belong to their respective owners and are cited only to identi
 - **Basis**: ITU-R BS.1770-4 / EBU R128 K-weighted integrated loudness and true-peak measurement stored in a local SQLite cache (`lufs_cache.sqlite`), separated by decode method.
 - **Settings**:
   - **Compensate for volume changes from effects**: Automatically offsets gain changes caused by active DSP stages.
-  - **Track loudness alignment**: `Off`, `By track` (normalizes every track independently), or `By album` (applies one gain per album to preserve relative loudness between tracks).
+  - **Track loudness alignment**: `Off`, `By track` (normalizes every track independently), or `By album` (applies one gain per album to preserve relative loudness between tracks). Tracks of a CUE sheet are not aligned.
   - **Target loudness**: −23 to −14 LUFS (default −18 LUFS); shown when alignment is on.
   - **Prevent clipping**: Caps upward loudness gain so tracks do not clip; shown when alignment is on.
-  - **Scan new tracks / Rescan all**: Triggers background library loudness measurement immediately. In bundled-plugin mode, new music is also scanned automatically after each library scan of LMS and twice a day, if a preset in use has **Track loudness alignment** on or the library has been scanned before. Results are kept while a music folder or network share is offline.
+- **Scans**: Alignment needs the measured loudness of each track. See **Loudness scan** below.
+
+### Loudness Scan
+
+- **What it does**: Scans the library in the background, so that tracks and albums can be aligned. The **Loudness** tab shows the progress, the number of tracks and albums scanned, and the times of the last and the next scan. It also lists the tracks that could not be measured, with the reason.
+- **Manual scans**: **Scan new tracks** scans new and changed files; **Rescan all** scans the whole library. **Stop** ends a scan; everything measured up to that point is kept.
+- **Automatic scans**: Scans can run after each library update in LMS and on a schedule: every 12 hours, or every day or week at a time of your choice (on the server's clock). Either can be turned off. Until you change these settings, scans start only if a preset in use has **Track loudness alignment** on or the library has been scanned before.
+- **Tracks at the same time**: 1, 2, or 4 (default 2). Scans use only processor time that nothing else needs. If the music is on a hard disk, 1 puts less strain on it.
+- **Not in the library**: Tracks that were scanned earlier but cannot be found at the moment, for example because a network share is offline. Their results are kept until you choose **Clear**.
 
 ### Redbook De-Emphasis (`deemphasis`)
 
@@ -390,3 +410,24 @@ All product names belong to their respective owners and are cited only to identi
 - **What it does**: Inserts custom SoX effect arguments (`config.args` of `sox_chain` in `configs/effects.json`) as a pre-stage before the main DSP engine.
 - **Level**: It runs ahead of the digital headroom. Lower the level among the arguments first if they raise it, for example with `gain -6`.
 - **Limits & compatibility**: Mutually exclusive with **Clipping repair**. Disables gapless track handover; when outputting DSD (DSF), the full track is rendered before playback starts.
+
+---
+
+## 7. Multichannel
+
+Tracks with more than two channels, up to 7.1 in PCM and 5.1 in DSD, are played in one of three ways:
+
+- **All channels**: If the player accepts them, each channel goes to its own loudspeaker. For a 5.1 player, the side and rear channels of a 7.1 track are combined. Loudspeakers without a channel in the track stay silent. The output is FLAC at up to 352.8 or 384 kHz, even if the preset is set to DSD.
+- **Binaural**: With **Binaural room (BRIR)**, each channel comes from its own direction in the room, and the low-frequency channel from both loudspeakers in front.
+- **Stereo**: In all other cases, the channels are mixed into two according to ITU-R BS.775, with the center at −3 dB on both sides and each surround at −3 dB on its own side. The low-frequency channel is added at −6 dB on both sides.
+
+For binaural and stereo playback, the level is 7.7 dB lower (1.6 dB for DSD), so that the sum of all channels keeps its full dynamics. **Track loudness alignment** makes up for the difference.
+
+**Settings** (below the effects; each preset has its own):
+
+- **Output channels**: `Follow the player` (default), `Stereo`, or `5.1 at most`. If a player is silent only with multichannel tracks, its sound card probably supports fewer channels than the player reports. Choose a lower setting. If it is silent with stereo tracks as well, lower its maximum sample rate in the player list.
+- **Center level**, **Surround level**, and **Subwoofer level**: −12 to +6 dB. 0 dB is the standard level, and the lowest position switches the channels off. They apply to all three playback modes.
+
+**Effects**: The turntable, the shellac gramophone, the OTL headphone amp, headphone target curve, headphone crossfeed, crosstalk cancellation, stereo soundstage, CamillaDSP, and the SoX chain are made for two channels. With any of them, the track is played in stereo, or in binaural if **Binaural room (BRIR)** is on as well. The SoX chain always gets the stereo mix. **Clipping repair** does not apply to multichannel tracks. The other effects work on every channel, apart from **Room correction** and equalizer rules for one side, which apply to the two front channels. With all channels, the peak and limiter readings are those of the two front channels.
+
+**Players**: Multichannel output requires a player that reports support for it (`mch8`); in a sync group, all players must do so. Official squeezelite (including the version bundled with piCorePlayer) and Squeezebox devices play only two channels. The unofficial variant [squeezelite-multichannel](https://github.com/gorman42/squeezelite-multichannel) plays 5.1 and 7.1. Set a larger buffer and have it open the sound card directly, for example with `-o hdmi:CARD={card name} -b 8192:65536 -r :200` (`-l` lists the cards). For a USB sound card, use `-o hw:CARD={card name}`; adding `-h 100` shortens the pause when the number of channels changes. With `-r :200`, the player detects which sample rates the card supports. If you enter a range yourself, do not exceed the card's maximum supported sample rate, or every track will be silent. Do not install lms-multichannel-audio, the companion LMS plug-in for squeezelite-multichannel. Otherwise, multichannel tracks will be played by that plug-in, bypassing the console.

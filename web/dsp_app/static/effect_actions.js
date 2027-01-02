@@ -5,17 +5,16 @@ function applyTurntableCondition(fx, defVal, wowVal) {
   const preset = STATE.config.presets[ACTIVE_PRESET];
   const eff = preset.effects;
   if (!eff[fx]) eff[fx] = { enabled: true };
-  const beforeConflicts = new Set(detectPresetConflicts(preset));
+  const beforeConflicts = conflictParts(preset);
   const wasProtected = needsHeadroomProtection(preset);
-  const prevDef = eff[fx].defects, prevWow = eff[fx].wow;
+  const before = { ...eff[fx] };
   eff[fx].defects = defVal;
   eff[fx].wow = wowVal;
-  const newConflicts = detectPresetConflicts(preset).filter(msg => !beforeConflicts.has(msg));
-  if (newConflicts.length) {
-    eff[fx].defects = prevDef;
-    eff[fx].wow = prevWow;
+  const conflict = addedConflict(preset, beforeConflicts);
+  if (conflict) {
+    eff[fx] = before;
     renderPresetEditor();
-    return toast(newConflicts[0], true);
+    return toast(conflict, true);
   }
   const notices = [];
   syncAutoHeadroom(preset, notices, wasProtected);
@@ -29,19 +28,19 @@ function onMojoBandSlide(fx, key, val) {
   const preset = STATE.config.presets[ACTIVE_PRESET];
   const eff = preset.effects;
   if (!eff[fx]) eff[fx] = { enabled: true };
-  const beforeConflicts = new Set(detectPresetConflicts(preset));
+  const beforeConflicts = conflictParts(preset);
   const wasProtected = needsHeadroomProtection(preset);
-  const wasEff = isEffectEffective(preset, fx);
-  const prevVal = eff[fx][key];
-  const nextVal = Math.max(-9, Math.min(9, Math.trunc(val)));
-  eff[fx][key] = nextVal;
-  const newConflicts = detectPresetConflicts(preset).filter(msg => !beforeConflicts.has(msg));
-  if (newConflicts.length) {
-    eff[fx][key] = prevVal;
+  const wasEff = acts(preset, fx);
+  const before = { ...eff[fx] };
+  const [lo, hi] = limitsOf(fx, key);
+  eff[fx][key] = Math.max(lo, Math.min(hi, Math.trunc(val)));
+  const conflict = addedConflict(preset, beforeConflicts);
+  if (conflict) {
+    eff[fx] = before;
     renderPresetEditor();
-    return toast(newConflicts[0], true);
+    return toast(conflict, true);
   }
-  const nowEff = isEffectEffective(preset, fx);
+  const nowEff = acts(preset, fx);
   const notices = [];
   const hrChanged = syncAutoHeadroom(preset, notices, wasProtected);
   setDirty(true);
@@ -58,10 +57,8 @@ function onMojoBandSlide(fx, key, val) {
 
 function stepMojoBand(fx, key, delta) {
   if (!isEditableState()) return;
-  const eff = STATE.config.presets[ACTIVE_PRESET].effects;
-  const cur = Number((eff[fx] || {})[key] || 0);
-  const nextVal = Math.max(-9, Math.min(9, cur + delta));
-  setEffectField(fx, key, nextVal);
+  const [lo, hi] = limitsOf(fx, key);
+  setEffectField(fx, key, Math.max(lo, Math.min(hi, settings(STATE.config.presets[ACTIVE_PRESET], fx)[key] + delta)));
 }
 
 function resetMojoBands(fx) {
@@ -82,11 +79,9 @@ function onQuartetBandSlide(fx, idx, val) {
   if (!isEditableState() || !Number.isFinite(val)) return;
   const preset = STATE.config.presets[ACTIVE_PRESET];
   const eff = preset.effects;
-  if (!eff[fx]) eff[fx] = { enabled: true, gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], strict: false, hf: 'off', lf: 'off' };
-  if (!Array.isArray(eff[fx].gains) || eff[fx].gains.length !== 10) eff[fx].gains = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
   const wasProtected = needsHeadroomProtection(preset);
   const v = quantizeQuartetGain(val);
-  eff[fx].gains[idx] = v;
+  (eff[fx] ??= { enabled: true }).gains = settings(preset, fx).gains.map((gain, at) => at === idx ? v : gain);
   const notices = [];
   const hrChanged = syncAutoHeadroom(preset, notices, wasProtected);
   setDirty(true);
@@ -104,15 +99,10 @@ function stepQuartetBand(fx, idx, delta) {
   if (!isEditableState() || !Number.isFinite(delta)) return;
   const preset = STATE.config.presets[ACTIVE_PRESET];
   const eff = preset.effects;
-  const gs = (eff[fx] && Array.isArray(eff[fx].gains) && eff[fx].gains.length === 10)
-    ? eff[fx].gains
-    : [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  const { gains } = settings(preset, fx);
   const wasProtected = needsHeadroomProtection(preset);
-  const cur = quantizeQuartetGain(gs[idx]);
-  const next = quantizeQuartetGain(cur + delta);
-  if (!eff[fx]) eff[fx] = { enabled: true, gains: gs.slice(), strict: false, hf: 'off', lf: 'off' };
-  else if (!Array.isArray(eff[fx].gains) || eff[fx].gains.length !== 10) eff[fx].gains = gs.slice();
-  eff[fx].gains[idx] = next;
+  const next = quantizeQuartetGain(quantizeQuartetGain(gains[idx]) + delta);
+  (eff[fx] ??= { enabled: true }).gains = gains.map((gain, at) => at === idx ? next : gain);
   syncAutoHeadroom(preset, null, wasProtected);
   setDirty(true);
   renderPresetEditor();
@@ -124,19 +114,19 @@ function resetQuartetBands(fx) {
   const eff = preset.effects;
   if (!eff[fx]) return;
   const wasProtected = needsHeadroomProtection(preset);
-  eff[fx].gains = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-  eff[fx].hf = 'off';
-  eff[fx].lf = 'off';
+  const { gains, hf, lf } = usual(fx);
+  Object.assign(eff[fx], { gains: [...gains], hf, lf });
   syncAutoHeadroom(preset, null, wasProtected);
   setDirty(true);
   renderPresetEditor();
 }
 
-/* Text shown beside a slider. `st` supplies the turntable model that its wow figure depends on. */
-function formatFxValue(val, fmt, st = {}) {
+/* Text shown beside a slider. `st` has the model and the place on the record that the wow figure of a turntable depends on. */
+function formatFxValue(val, fmt, st) {
   switch (fmt) {
     case 'db1': return (val >= 0 ? '+' : '') + val.toFixed(1) + ' dB';
     case 'db0': return val.toFixed(0) + ' dB';
+    case 'level': return val < -12 ? tr('Off') : formatFxValue(val, 'db1');
     case 'pct': return fmtPct(val);
     case 'pct0': return val.toFixed(0) + '%';
     case 'pct2': return val.toFixed(2) + '%';
@@ -151,7 +141,7 @@ function formatFxValue(val, fmt, st = {}) {
       const db = turntablePvcDbJs(val);
       return db === null ? tr('Off') : db.toFixed(0) + ' dBFS(A)';
     }
-    case 'tt_wow': return val <= 1e-9 ? tr('Off') : turntableWrmsPctJs(st.model || 'lp12_mc', val, st.groove).toFixed(3) + '%';
+    case 'tt_wow': return val <= 1e-9 ? tr('Off') : turntableWrmsPctJs(st.model, val, st.groove).toFixed(3) + '%';
     case 'f1': return val.toFixed(1);
     case 'f2s': return (val >= 0 ? '+' : '') + val.toFixed(2);
     default: return val.toFixed(2);
@@ -160,25 +150,34 @@ function formatFxValue(val, fmt, st = {}) {
 
 const rmeRangeText = ref => tr('Full boost below {full} dB; off above {none} dB', { full: ref.toFixed(0), none: (ref + 20).toFixed(0) });
 
+/* A setting of the preset itself. With `fmt` a slider is moving, which a new drawing would take from under the pointer. */
+function setPresetField(key, val, fmt = '') {
+  STATE.config.presets[ACTIVE_PRESET][key] = val;
+  setDirty(true);
+  if (!fmt) return renderPresetEditor();
+  document.getElementById(`fv--${key}`).textContent = formatFxValue(val, fmt);
+}
+
 function onFxFloatSlide(fx, key, val, fmt) {
   if (!isEditableState() || !Number.isFinite(val)) return;
+  if (!fx) return setPresetField(key, val, fmt);
   const preset = STATE.config.presets[ACTIVE_PRESET];
   const eff = preset.effects;
   if (!eff[fx]) eff[fx] = { enabled: true };
-  const beforeConflicts = new Set(detectPresetConflicts(preset));
+  const beforeConflicts = conflictParts(preset);
   const wasProtected = needsHeadroomProtection(preset);
-  const wasEff = isEffectEffective(preset, fx);
-  const prevVal = eff[fx][key];
+  const wasEff = acts(preset, fx);
+  const before = { ...eff[fx] };
   eff[fx][key] = val;
 
-  const newConflicts = detectPresetConflicts(preset).filter(msg => !beforeConflicts.has(msg));
-  if (newConflicts.length) {
-    eff[fx][key] = prevVal;
+  const conflict = addedConflict(preset, beforeConflicts);
+  if (conflict) {
+    eff[fx] = before;
     renderPresetEditor();
-    return toast(newConflicts[0], true);
+    return toast(conflict, true);
   }
 
-  const nowEff = isEffectEffective(preset, fx);
+  const nowEff = acts(preset, fx);
   const notices = [];
   const hrChanged = syncAutoHeadroom(preset, notices, wasProtected);
   setDirty(true);
@@ -188,8 +187,8 @@ function onFxFloatSlide(fx, key, val, fmt) {
   }
 
   // The render above waits while the pointer is down, so the visible values are refreshed here as well
-  const el = document.getElementById(`fv-${fx}-${key}`);
-  if (el) el.textContent = formatFxValue(val, fmt, eff[fx]);
+  const el = document.getElementById(`fv-${fx}-${key}`), st = settings(preset, fx);
+  if (el) el.textContent = formatFxValue(val, fmt, st);
   document.querySelectorAll(`[data-action="set-fx-float-val"][data-fx="${fx}"][data-key="${key}"]`).forEach(btn => {
     btn.classList.toggle('active', Number(btn.dataset.val) === val);
   });
@@ -199,15 +198,13 @@ function onFxFloatSlide(fx, key, val, fmt) {
   }
   if (fx === 'turntable_vinyl' && key === 'groove') {
     const angle = document.getElementById(`fv-${fx}-tracking`);
-    if (angle) angle.textContent = turntableTrackingDeg(eff[fx].model, val).toFixed(2) + '°';
+    if (angle) angle.textContent = turntableTrackingDeg(st.model, val).toFixed(2) + '°';
     const wow = document.getElementById(`fv-${fx}-wow`); // a record off its centre varies more in speed further in
-    if (wow) wow.textContent = formatFxValue(Number(eff[fx].wow ?? 0), 'tt_wow', eff[fx]);
+    if (wow) wow.textContent = formatFxValue(st.wow, 'tt_wow', st);
   }
   if (fx === 'turntable_vinyl' && (key === 'defects' || key === 'wow')) {
-    const dCur = Number(eff[fx].defects ?? 0);
-    const wCur = Number(eff[fx].wow ?? 0);
     document.querySelectorAll('[data-action="tt-condition"]').forEach(btn => {
-      const match = Math.abs(dCur - Number(btn.dataset.def)) < 1e-6 && Math.abs(wCur - Number(btn.dataset.wow)) < 1e-6;
+      const match = Math.abs(st.defects - Number(btn.dataset.def)) < 1e-6 && Math.abs(st.wow - Number(btn.dataset.wow)) < 1e-6;
       btn.classList.toggle('active', match);
     });
   }
@@ -254,7 +251,7 @@ function selectBrirRoom(fx, room, defAngle) {
   const preset = STATE.config.presets[ACTIVE_PRESET];
   const eff = preset.effects;
   if (!eff[fx]) eff[fx] = { enabled: true };
-  const beforeConflicts = new Set(detectPresetConflicts(preset));
+  const beforeConflicts = conflictParts(preset);
   const wasProtected = needsHeadroomProtection(preset);
   const snapshotEff = JSON.stringify(eff);
   const prevHeadroom = preset.headroom_db;
@@ -265,12 +262,12 @@ function selectBrirRoom(fx, room, defAngle) {
     eff[fx].angle_deg = defAngle;
   }
 
-  const newConflicts = detectPresetConflicts(preset).filter(msg => !beforeConflicts.has(msg));
-  if (newConflicts.length) {
+  const conflict = addedConflict(preset, beforeConflicts);
+  if (conflict) {
     preset.effects = JSON.parse(snapshotEff);
     preset.headroom_db = prevHeadroom;
     renderPresetEditor();
-    return toast(newConflicts[0], true);
+    return toast(conflict, true);
   }
 
   syncAutoHeadroom(preset, notices, wasProtected);

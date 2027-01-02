@@ -36,19 +36,27 @@ struct OutputQuantizer {
     // Convert `frames` interleaved stereo frames. `out` needs frames*bytes_per_frame + kPadBytes bytes.
     // The audio of a neighbouring track is not `counted`.
     void process(const double* x, size_t frames, uint8_t* out, bool counted = true) noexcept {
-        const auto stats = std::make_tuple(peak, clips, overloads);
         const size_t bpf = (mode == Mode::Pcm32) ? 8 : 6;
+        each_slice(x, frames, counted, [&](const double*, size_t n) {
+            switch (mode) {
+                case Mode::Ns192:  shape(WTA_NS_192, n, out); break;
+                case Mode::Ns768:  shape(WTA_NS_768, n, out); break;
+                case Mode::Tpdf:   flat<24, true>(n, out); break;
+                case Mode::None24: flat<24, false>(n, out); break;
+                case Mode::Pcm32:  flat<32, false>(n, out); break;
+            }
+            out += n * bpf;
+        });
+    }
+
+    // The metering alone: `take` gets one slice after the other, without what is no number or beyond full scale.
+    template<class Take>
+    void each_slice(const double* x, size_t frames, bool counted, Take&& take) {
+        const auto stats = std::make_tuple(peak, clips, overloads);
         for (size_t i = 0; i < frames; i += kSlice) {
             const size_t n = std::min(kSlice, frames - i);
             meter(x + 2 * i, n);
-            uint8_t* dst = out + i * bpf;
-            switch (mode) {
-                case Mode::Ns192:  shape(WTA_NS_192, n, dst); break;
-                case Mode::Ns768:  shape(WTA_NS_768, n, dst); break;
-                case Mode::Tpdf:   flat<24, true>(n, dst); break;
-                case Mode::None24: flat<24, false>(n, dst); break;
-                case Mode::Pcm32:  flat<32, false>(n, dst); break;
-            }
+            take(static_cast<const double*>(buf), n);
         }
         if (!counted) std::tie(peak, clips, overloads) = stats;
     }

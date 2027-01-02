@@ -15,8 +15,9 @@ from hifi_pipeline.camilla import room_of
 from hifi_pipeline.room_file import why_not
 
 from . import constants, lms_state, storage
+from .effective_rules import effective_dsp_signature, preset_output_container
 from .i18n import shipped, tr
-from .validation import effective_dsp_signature, preset_output_container
+from .live_sanitize import stream_owner
 
 _LAST_APPLIED_BRIR_SHA: dict[str, tuple[str, str]] = {}
 _HEX32_RE = re.compile(r"\A[0-9a-f]{32}\Z")
@@ -46,29 +47,39 @@ def _remember_brir(group_key: str, room: tuple[str, str]) -> None:
         _LAST_APPLIED_BRIR_SHA.pop(next(iter(_LAST_APPLIED_BRIR_SHA)))
 
 
-def _read_running_sidecar_brir_sha(group_key: str, live_cap: dict) -> tuple[str, str] | None:
-    lr = live_cap.get("live_route") if isinstance(live_cap, dict) else None
-    if not isinstance(lr, dict):
-        return None
-    sid = str(lr.get("stream_id") or "")
-    mac12 = re.sub(r"[^0-9a-f]", "", group_key.lower())
-    if len(mac12) != 12 or not _HEX32_RE.fullmatch(sid):
-        return None
-    sc_path = constants.PLAYER_CAPS_FILE.parent / f"route_{mac12}_{sid}.json"
+def _running_route(group_key: str, live_cap: dict) -> dict:
+    """What the conversion that is heard has noted about itself, or nothing if that cannot be read."""
+    live = live_cap.get("live_route") if isinstance(live_cap, dict) else None
+    stream = str(live.get("stream_id") or "") if isinstance(live, dict) else ""
+    mac12 = stream_owner(group_key, live) if stream else ""
+    if not mac12 or not _HEX32_RE.fullmatch(stream):
+        return {}
+    path = constants.PLAYER_CAPS_FILE.parent / f"route_{mac12}_{stream}.json"
     try:
-        if sc_path.is_symlink() or not sc_path.is_file() or sc_path.stat().st_size > 65536:
-            return None
-        doc = json.loads(sc_path.read_text(encoding="utf-8"))
-        if isinstance(doc, dict):
-            wf = str(doc.get("brir_wav_file") or "")
-            ws = str(doc.get("brir_wav_sha") or "")
-            if wf and ws:
-                return wf, ws
-            if doc.get("kind") == "hyper" and doc.get("brir_wav_file") == "" and doc.get("state") in ("running", "finished"):
-                return "", ""  # the pipeline bypassed the imported room
-    except Exception:
-        pass
-    return None
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
+            return {}
+        route = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return route if isinstance(route, dict) else {}
+
+
+def _room_of(route: dict) -> tuple[str, str] | None:
+    """The imported room that it plays, and the digest of that. Both are empty where it has left the room out."""
+    name, digest = (str(route.get(key) or "") for key in ("brir_wav_file", "brir_wav_sha"))
+    if name and digest:
+        return name, digest
+    left_out = route.get("kind") == "hyper" and route.get("brir_wav_file") == "" and route.get("state") in ("running", "finished")
+    return ("", "") if left_out else None
+
+
+def _has_more_channels(route: dict, live_cap: dict) -> bool | None:
+    """Whether what is heard has more than two. None if nobody tells."""
+    if route:
+        return "surround" in route
+    live = live_cap.get("live_route")
+    channels = live.get("channels") if isinstance(live, dict) else None  # the plug-in knows that of a track without a conversion as well
+    return channels > 2 if isinstance(channels, int) and channels > 0 else None
 
 
 def _emit_single_rule(lines: list[str], inf: str, container: str, player_model: str, target: str) -> None:
@@ -240,11 +251,12 @@ def summarize_effect_status(item: dict) -> dict:
     eng = item.get("engine", "")
     cfg = item.get("config") or {}
     out = dict(item)
+    out["name"] = out.get("name") or item.get("id", "")
     for key in ("name", "vendor", "official_desc"):
         if isinstance(out.get(key), str):
             out[key] = shipped(out[key])
-    opt = out.get("options")
-    if isinstance(opt, dict):
+    opt = out.pop("options", None)
+    if isinstance(opt, dict) and opt.get("key"):  # what is chosen from a list without one could not be saved
         out["options"] = opt = dict(opt)
         if isinstance(opt.get("label"), str):
             opt["label"] = shipped(opt["label"])
@@ -389,11 +401,13 @@ async def seamless_reapply_playing_players(old_cfg: dict | None, new_cfg: dict) 
                     if isinstance(sm, str) and sm.strip():
                         group_members.append(sm.strip())
 
-                live_brir = _read_running_sidecar_brir_sha(group_key, live_cap)
+                route = _running_route(group_key, live_cap)
+                live_brir = _room_of(route)
                 measured_room = bool(live_brir[0]) if live_brir is not None else None
+                surround = _has_more_channels(route, live_cap)
 
                 def signature(cfg):
-                    return effective_dsp_signature(cfg, target_pid, group_members, measured_room=measured_room)
+                    return effective_dsp_signature(cfg, target_pid, group_members, measured_room=measured_room, surround=surround)
 
                 new_sig = signature(new_cfg)
                 new_brir = _extract_custom_brir_identity(new_sig)

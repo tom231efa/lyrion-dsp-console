@@ -16,6 +16,14 @@ int main(int argc, char** argv) try {
         if (!why.empty()) std::cerr << why << "\n";
         return why.empty() ? 0 : 1;
     }
+    if (argc == 3 && std::string_view(argv[1]) == "--check-modulator") try { // the same for a modulator, at every rate that it names
+        const ModulatorFile file = ModulatorFile::load(argv[2]);
+        for (const auto& [rate, coefficients] : file.rates) file.tried(rate);
+        return 0;
+    } catch (const std::invalid_argument& e) {
+        std::cerr << e.what() << "\n";
+        return 1;
+    }
     UpsamplerConfig cfg;
     bool help_requested = false;
     const int cli_rc = parse_and_validate_cli(argc, argv, cfg, help_requested);

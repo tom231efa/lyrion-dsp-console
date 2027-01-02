@@ -14,9 +14,10 @@ player has a preset of its own, and tracks follow each other without a gap.
 - **Headphones and rooms**: a binaural room with four spaces or your own measurement (WAV or SOFA), headphone target curves, crossfeed,
   parametric EQ, stereo correction filters from REW, Acourate or rePhase.
 - **Speakers**: crosstalk cancellation, phase linearization, bass extension for sealed boxes, equal-loudness compensation.
+- **Multichannel** music up to 7.1 in PCM and 5.1 in DSD: for players that accept it, with virtual loudspeakers on headphones, or mixed into stereo.
 - **Classic equipment**: 300B and OTL tube amplifiers, Pultec EQP-1A, Neve 1073, reel-to-reel tape, four R-2R converters, four turntables,
   and gramophones of 1910 to 1938.
-- **Loudness matching** by track or album to EBU R128. If a preset in use aligns tracks or albums, or if the library has been measured before, new music is measured in the background after each scan of the library and twice a day; the console can start a measurement at once.
+- **Loudness matching** by track or album to EBU R128. Once a preset uses it, the library is scanned in the background, after each library update and on a schedule that you can set.
 - **A console** inside Lyrion that shows what is being done to the sound of each player, down to filter length, gain and peaks.
 - **Material skin**: a toolbar button that shows the preset in use, and two optional sections of the home page for DSD and Hi-Res albums.
 
@@ -69,7 +70,7 @@ The plug-in sends no music or usage data to external services.
 
 ## Your own filters
 
-Five effects work with filters of your own: [long-tap upsampling](docs/filter-styles.md), [parametric EQ](docs/effects.md#parametric-eq-peq), [room correction](docs/effects.md#room-correction-room_fir),
+Six effects work with filters of your own: long-tap upsampling ([filter styles](docs/filter-styles.md) and [DSD modulators](docs/dsd-modulators.md)), [headphone target curve](docs/headphones.md), [parametric EQ](docs/effects.md#parametric-eq-peq), [room correction](docs/effects.md#room-correction-room_fir),
 [CamillaDSP](docs/effects.md#camilladsp-extension-camilladsp) (installed separately) and [SoX](docs/effects.md#sox-extension-chain-sox_chain). Their descriptions say where each file or setting goes.
 
 ## If playback stops now and then
@@ -79,8 +80,8 @@ choose fewer taps, a lower output rate, or fewer simultaneous effects. Differenc
 
 ## Building it yourself
 
-Needs Docker, Git and Python 3.11 or later. The compilers and libraries come in a pinned container; every download is checked against a
-SHA-256 in `packaging/`.
+Needs Docker, Git and Python 3.11 or later. The programs are built in a pinned container, so no compiler or library has to be installed;
+every download is checked against a SHA-256 in `packaging/`.
 
 ```sh
 packaging/build.sh                                   # the programs and the Python runtime, into packaging/out/app

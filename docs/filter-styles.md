@@ -35,7 +35,7 @@ UTF-8, at most 256 KiB. Empty lines and lines that begin with `#` are skipped; t
 
 A filter that raises a part of the music turns the whole down by as much, so that nothing clips.
 
-Then one of these three ways to describe the filter, only one in a file or section:
+Then one of these four ways to describe the filter, only one in a file or section:
 
 ### An edge and a curve
 
@@ -54,6 +54,14 @@ Then one of these three ways to describe the filter, only one in a file or secti
 | `phase`, `reach` | As above. With `points rate` give a `reach`, so that the length is the same at every rate |
 
 Nothing is added to such a curve. If it does not fall far enough towards its end, images of the music come through up to half the output rate.
+
+### A windowed sinc
+
+| Line | Meaning |
+|---|---|
+| `sinc <cutoff> <length> <window>` | An ideal low-pass whose impulse response a window limits to `length` input samples on each side, 16 to 262144, decimals allowed. `cutoff` is where the level is −6 dB, in parts of the input rate, 0.05 to 0.5. With `gauss` the ringing dies away the fastest; with `flat`, a flat-top window, the edge is steeper at the same length |
+
+Such a filter scales with the input rate, and the edge is as narrow as the filter is long: with `gauss` the level is −0.1 dB at cutoff − 2.90 / length and −100 dB at cutoff + 5.43 / length, with `flat` at cutoff − 2.50 / length and cutoff + 4.05 / length. It has at most 1,048,576 taps, which at 16× are 32768 input samples on each side.
 
 ### Coefficients
 
@@ -76,9 +84,11 @@ For anybody who wants to compute the same filter; `tests/filter_style_reference.
 
 **Length.** R = `reach`, or min(1024, ⌈F/250⌉). L times the inverse transform of the spectrum (again with 1/n) is taken from −R L to +R L, 2 R L + 1 values, and faded with cos²(π u / 2), u = max(0, 4 |j| / (R L) − 3). Delay and tail are R input samples for every phase; the peak is not moved.
 
+**Windowed sinc.** With c = cutoff, T = length and d = ⌈T⌉, the value at j = −d L … ⌊T L⌋ is 2 c sinc(2 c j/L) w(j / (T L)), and zero where |j| > T L. `gauss`: w(x) = exp(−32 x²). `flat`: w(x) = Σₖ aₖ cos(π k x) / Σₖ aₖ, the window HFT248D of Heinzel, Rüdiger and Schilling (2002), a₀ … a₁₀ = 1, 1.985844164102, 1.791176438506, 1.282075284005, 0.667777530266, 0.240160796576, 0.056656381764, 0.008134974479, 0.000624544650, 0.000019808998, 0.000000132974. Delay and tail are d input samples.
+
 **Coefficients.** Each list is divided by its divisor, a `stage` is mirrored. From stage to stage, factor − 1 zeros go between the values so far, and the result is convolved with the next stage. This gives N values h with K per input sample, centered on m = (N − 1)/2, or on m = delay × K for `taps`.
 
 - For L = K they are used as they are. Delay d = ⌈m/K⌉ and tail t = ⌈(N − 1 − m)/K⌉ input samples; h starts at place d K − ⌈m⌉ of (d + t) K + 1 values, or of (d + t) K if m is not whole. A center between two values then lies between places d K − 1 and d K.
 - For other ratios, with c = min(K, L), d = ⌈m/K + 16/c⌉ and t = ⌈(N − 1 − m)/K + 16/c⌉, the value at j = −d L … t L is Σᵢ (c/K) h[i] sinc(x) w(x/16) with x = c (j/L − (i − m)/K), |x| ≤ 16, sinc(x) = sin(πx)/(πx), exactly zero at whole x other than 0, and the Kaiser window w of β = 15.
 
-**Level.** At the end every branch of the polyphase filter, that is every L-th value from the same start, is divided by its sum. A file is refused when such a sum is not between 0.5 and 2 before, when a branch could then raise the peak by more than 30 dB, or when delay and tail together exceed 4096 input samples. Mistakes in words and lists are found in all sections, these limits only for the rate and ratio that are played.
+**Level.** At the end every branch of the polyphase filter, that is every L-th value from the same start, is divided by its sum. A file is refused when such a sum is not between 0.5 and 2 before, when a branch could then raise the peak by more than 30 dB, when a windowed sinc has more than 1,048,576 taps, or when with coefficients delay and tail together exceed 4096 input samples. Mistakes in words and lists are found in all sections, these limits only for the rate and ratio that are played.

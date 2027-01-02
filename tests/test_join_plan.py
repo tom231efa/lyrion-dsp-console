@@ -20,7 +20,7 @@ import unittest
 from unittest import mock
 
 from tests.test_rule_table import PERL_PLUGIN
-from tests.test_effect_schema import effect_defaults, pipe_constants, resolve, run_perl, web_constants
+from tests.test_effect_schema import USUAL, pipe_constants, resolve, run_perl, web_constants
 from dsp_app import effective_rules
 from hifi_pipeline import gapless, join_ticket, lead_out, output_stages, route_context, settings
 
@@ -275,14 +275,16 @@ class JoinPlanTest(unittest.TestCase):
         """Conversion of a track of another kind; in these tests DSD is played 1.5 dB louder, by dsd-plus."""
         dsd = fmt == "dsf"
         rate = 176400 if dsd else rate
-        return mock.Mock(is_dsd_input=dsd, dsd_plus_active=dsd, declip_active=False, use_f32_input=False, dec_rate=rate, ratio=1, out_rate=rate, effective_headroom_db=-3.0 if dsd else -4.5)
+        return mock.Mock(is_dsd_input=dsd, dsd_plus_active=dsd, declip_active=False, use_f32_input=False, surround="", in_layout=(), in_peak=1.0, dec_rate=rate, measured_rate=rate, ratio=1, out_rate=rate,
+                         effective_headroom_db=-3.0 if dsd else -4.5)
 
     @contextlib.contextmanager
     def joins(self, effects, tracks, fx=None, other=None, **plan):
         """plan_join for a track `/me`, with the neighbours' headers taken from `tracks` and tickets in a private place."""
         fx = fx or resolve(effects)
-        plan = mock.Mock(**{"is_dsd_input": False, "dsd_plus_active": False, "dec_rate": 44100, "ratio": 1, "out_rate": 44100, "declip_active": False, "use_f32_input": False,
+        plan = mock.Mock(**{"is_dsd_input": False, "dsd_plus_active": False, "dec_rate": 44100, "ratio": 1, "out_rate": 44100, "declip_active": False, "use_f32_input": False, "surround": "", "in_layout": (), "in_peak": 1.0,
                             "effective_headroom_db": -4.5, **plan})
+        plan.measured_rate = plan.dec_rate
         me = tracks["/me"]
 
         def probe(path, _fmt):
@@ -479,7 +481,7 @@ class JoinPlanTest(unittest.TestCase):
                 subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anoisesrc=r=44100:a=0.1:d=2:seed=1", "-ac", "2", track], check=True)
                 ticket.touch()
                 profiles.write_text(json.dumps({"version": 15, "default_preset": "mine", "presets": presets}))
-                now = settings.Settings.read(settings.Order("a", "", "", "flc", 16, 2, 0))
+                now = settings.Settings.read(settings.Order("a", "", "", "flc", 16, 0))
                 noted = lead_out.note(now, str(track), (44100, "flc", False, False, 2))
                 decoded, decoding = os.pipe()
                 cmd = [sys.executable, "-I", lead_out.__file__, str(decoded), ticket, noted, sys.executable, "-c", code, str(size)]
@@ -637,7 +639,7 @@ class JoinPlanTest(unittest.TestCase):
         """A directory with settings, a track and a room, as the pipeline finds them."""
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as patched:
             box = Path(tmp)
-            places = {"CONFIG_PATH": "profiles.json", "EFFECTS_PATH": "effects.json", "PLAYER_CAPS_PATH": "caps.json", "BRIR_DIR": "."}
+            places = {"CONFIG_PATH": "profiles.json", "EFFECTS_PATH": "effects.json", "PLAYER_CAPS_PATH": "caps.json", "BRIR_DIR": ".", "HYPER_SINC": "no engine"}
             for name, place in places.items():
                 patched.enter_context(mock.patch.object(pipe_constants, name, str(box / place)))
             patched.enter_context(mock.patch.dict(os.environ, {"HIFI_BRIR_DIR": str(box), "HIFI_PLAYER_CAPS": str(box / "caps.json")}))
@@ -655,7 +657,7 @@ class JoinPlanTest(unittest.TestCase):
     def test_what_is_not_heard_does_not_end_the_join(self):
         room = {"brir": {"enabled": True, "room": "custom", "wav_file": "room.wav"}}
         flat = {"quartet_eq": {"enabled": True, "gains": [0] * 10}, "mojo2_uhd_dsp": {"enabled": True}, "pultec_eqp1a": {"enabled": True}}
-        order = settings.Order("aa:bb", "", "", "flc", 16, 2, 0)
+        order = settings.Order("aa:bb", "", "", "flc", 16, 0)
         with self.installed() as box:
             def sound(profile=None, rate=44100, preemph=False, limit=0, **more):
                 data = {"version": 15, "default_preset": "p", "presets": {"p": profile or self.profile(), "copy": profile or self.profile(), "other": self.profile(db=-6)}, **more}
@@ -687,7 +689,7 @@ class JoinPlanTest(unittest.TestCase):
 
     # Another value for every control, and what else has to be set to hear it, or not to.
     OTHER = {
-        "wta_upsampler": {"mode": "pcm192", "taps": 1048576, "window": "p20", "shaper": "tpdf", "dsd_modulator": "clans-5"},
+        "wta_upsampler": {"mode": "pcm192", "taps": 1048576, "window": "p20", "shaper": "tpdf", "dsd_modulator": "clans-5", "beta": 18.0},
         "chord_voicing": {"voicing": "hugo2-hf"}, "dsd_plus": {"mode": "dsd-50k"}, "peq": {"mode": "linear"}, "crossfeed": {"level": "high"},
         "brir": {"room": "concert_hall", "head": "fabian", "wav_file": "other.wav", "mix": 0.5, "ambience": 0.5, "angle_deg": 40.0},
         "headphone_target": {"model": "hd800s", "target": "diffuse", "strength": 0.5, "bass_db": 3.0},
@@ -718,13 +720,13 @@ class JoinPlanTest(unittest.TestCase):
 
     def test_a_change_that_the_panel_does_not_apply_keeps_the_join(self):
         """The panel starts the player anew when a change is heard. When it does not, the tracks have to stay joined."""
-        self.assertEqual({fid: set(v) for fid, v in self.OTHER.items()}, {fid: set(v) for fid, v in effect_defaults.EFFECT_DEFAULTS.items()})
+        self.assertEqual({fid: set(v) for fid, v in self.OTHER.items()}, {fid: set(v) for fid, v in USUAL.items()})
         with self.installed() as box, mock.patch.object(web_constants, "BRIR_DIR", box):
             def seen(fid, st, fmt):
-                profile = self.profile(**{fid: {**effect_defaults.EFFECT_DEFAULTS[fid], **st, "enabled": True}})
+                profile = self.profile(**{fid: {**USUAL[fid], **st, "enabled": True}})
                 data = {"version": 15, "default_preset": "p", "presets": {"p": profile}}
                 (box / "profiles.json").write_text(json.dumps(data))
-                now = settings.Settings.read(settings.Order("aa:bb", "", "", fmt, 16, 2, 0))
+                now = settings.Settings.read(settings.Order("aa:bb", "", "", fmt, 16, 0))
                 return effective_rules.effective_dsp_signature(data, "aa:bb"), settings.sound_of(now, str(box / "track.flac"), (44100, "flc", False, False, 2))
 
             heard = 0
@@ -753,7 +755,7 @@ class JoinPlanTest(unittest.TestCase):
             def signatures(**effects):
                 data = {"version": 15, "default_preset": "p", "presets": {"p": self.profile(**effects)}}
                 (box / "profiles.json").write_text(json.dumps(data))
-                now = settings.Settings.read(settings.Order("aa:bb", "", "", "flc", 16, 2, 0))
+                now = settings.Settings.read(settings.Order("aa:bb", "", "", "flc", 16, 0))
                 return effective_rules.effective_dsp_signature(data, "aa:bb"), settings.sound_of(now, str(box / "track.flac"), (44100, "flc", False, False, 2))
 
             for band in ("g20", "g125", "g3k", "g20k"):
@@ -774,6 +776,7 @@ class JoinPlanTest(unittest.TestCase):
             for a, b, changed in (
                 (up("wta", **nos), up("apodizing", **nos), False),
                 (up("wta", **own), up("kaiser", 262144, 18.0, **own), False),
+                (up("wta", **own), up("style:swift", **own), False),
                 (up("wta", **nos), up("wta", **own), True),
                 (up("wta"), up("apodizing"), True),
                 (up("wta", 2097152), up("p20", 2097152), False),
@@ -784,6 +787,11 @@ class JoinPlanTest(unittest.TestCase):
                 (up("wta"), up("wta", beta=18.0), False),
             ):
                 self.assertEqual([x != y for x, y in zip(a, b)], [changed] * 2)
+            with mock.patch("hifi_pipeline.filter_styles.FILES.own_dir", str(box)):
+                def with_file(text, **more):
+                    (box / "mine.txt").write_text(text)
+                    return up("style:mine", **more)[1]
+                self.assertEqual([with_file("a", **dac) != with_file("b", **dac) for dac in ({}, nos, own)], [True, False, False])
 
     def test_new_tags_leave_a_track_as_it_was(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,6 +1,6 @@
 package Plugins::HiFiDSPCaps::StrictJson;
 
-# Strict JSON reading shared by the plugin's validators: duplicate-key detection and typed field access.
+# What the decoder of JSON does not tell: keys that stand twice, and whether a value was written as a number or as a text.
 
 use strict;
 use warnings;
@@ -10,10 +10,7 @@ use Encode ();
 use Exporter qw(import);
 use JSON::PP ();
 
-our @EXPORT = qw(
-    _jsonHasDuplicateKeys _isJsonNumber _isJsonInt _isJsonBool
-    _strictNum _strictIntRange _strictIntIn _strictStr _hasOnlyKeys
-);
+our @EXPORT = qw(_jsonHasDuplicateKeys _isJsonNumber _isJsonInt _isJsonBool _isJsonString);
 
 my $WS = qr/[\x20\x09\x0A\x0D]*+/;
 my $JSON_STR = JSON::PP->new->utf8(1)->allow_nonref(1);
@@ -114,52 +111,9 @@ sub _isJsonBool {
     return ($r && $r =~ /Boolean/i) ? 1 : 0;
 }
 
-sub _strictNum {
-    my ($st, $key, $default) = @_;
-    return (1, $default) unless exists $st->{$key};
-    my $v = $st->{$key};
-    return (0, 0) unless _isJsonNumber($v);
-    return (1, $v + 0.0);
-}
-
-sub _strictIntRange {
-    my ($st, $key, $default, $lo, $hi) = @_;
-    return (1, $default) unless exists $st->{$key};
-    my $v = $st->{$key};
-    return (0, 0) unless _isJsonInt($v);
-    my $iv = int($v);
-    return (0, 0) if $iv < $lo || $iv > $hi;
-    return (1, $iv);
-}
-
-sub _strictIntIn {
-    my ($st, $key, $default, $allowed_ref) = @_;
-    return (1, $default) unless exists $st->{$key};
-    my $v = $st->{$key};
-    return (0, 0) unless _isJsonInt($v);
-    my $iv = int($v);
-    return (0, 0) unless grep { $_ == $iv } @$allowed_ref;
-    return (1, $iv);
-}
-
-sub _strictStr {
-    my ($st, $key, $default) = @_;
-    return (1, $default) unless exists $st->{$key};
-    my $v = $st->{$key};
-    return (0, '') if !defined($v) || ref($v);
-    my $flags = B::svref_2object(\$v)->FLAGS;
-    # Reject bare numbers masquerading as strings unless SVf_POK is set
-    return (0, '') unless ($flags & B::SVf_POK());
-    return (1, $v);
-}
-
-sub _hasOnlyKeys {
-    my ($st, @allowed) = @_;
-    my %ok = map { $_ => 1 } @allowed;
-    for my $key (keys %$st) {
-        return 0 unless $ok{$key};
-    }
-    return 1;
+sub _isJsonString {
+    my ($v) = @_;
+    return defined $v && !ref($v) && B::svref_2object(\$v)->FLAGS & B::SVf_POK() ? 1 : 0;
 }
 
 1;

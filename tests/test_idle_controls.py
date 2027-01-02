@@ -17,7 +17,8 @@ except ImportError:
     np = None
 
 from tests import test_engine, test_join_plan
-from tests.test_effect_schema import effect_defaults, web_constants
+from tests.test_effect_schema import USUAL, web_constants
+from tests.test_headphones import headphone_option
 from dsp_app import effective_rules
 from hifi_pipeline import settings
 
@@ -38,7 +39,7 @@ def options(fid: str, p: dict) -> list[str]:
     if fid == "loudness_match":
         return ["--loudness-match", f"{int(p['dsp_auto_gain'])},0,na,{p['target_lufs']},na,{p['track_mode']}"]
     if fid == "headphone_target":
-        return ["--headphone-eq", f"{p['model']}_{p['target'].replace('auto', 'harman')},{listed('strength', 'bass_db')}"]
+        return ["--headphone", headphone_option(p["model"], p["target"].replace("auto", "harman"), p["strength"], p["bass_db"])]
     if fid == "speaker_phase":  # the engine has no crossover or box that is off
         xo = [f"{p[f'xo{n}_hz']}:{p[f'xo{n}_order']}" for n in (1, 2) if p[f"xo{n}_order"]]
         return [*(["--xo-phase", ",".join(xo)] if xo else []), *(["--box-phase", listed("box", "box_hz", "box_q")] if p["box"] != "none" else [])]
@@ -114,7 +115,7 @@ class IdleControlTest(test_engine.EngineTest):
         profile = test_join_plan.JoinPlanTest.profile(**{"wta_upsampler": {"enabled": True, **up}, fid: {**params, "enabled": True}})
         data = {"version": 15, "default_preset": "p", "presets": {"p": profile}}
         (box / "profiles.json").write_text(json.dumps(data))
-        now = settings.Settings.read(settings.Order("", "", "", "flc", 16, 2, 0))
+        now = settings.Settings.read(settings.Order("", "", "", "flc", 16, 0))
         return effective_rules.effective_dsp_signature(data, ""), settings.sound_of(now, str(box / "track.flac"), (44100, "flc", False, False, 2))
 
     def test_the_engine_agrees(self):
@@ -126,9 +127,8 @@ class IdleControlTest(test_engine.EngineTest):
         with test_join_plan.JoinPlanTest.installed() as box, mock.patch.object(web_constants, "BRIR_DIR", box):
             for cases, heard in ((IDLE, False), (HEARD, True)):
                 for fid, params, more, up in cases:
-                    default = effect_defaults.EFFECT_DEFAULTS
                     base = {"window": "wta", "taps": 26368}
-                    first = {**default[fid], **(base if fid == "wta_upsampler" else {}), **params}
+                    first = {**USUAL[fid], **(base if fid == "wta_upsampler" else {}), **params}
                     second = {**first, **more}
                     with self.subTest(fid, params=params, more=more, up=up):
                         told = self.signatures(box, fid, first, base), self.signatures(box, fid, second, {**base, **up})

@@ -382,12 +382,17 @@ inline AutoGainResult compute_pipeline_dsp_auto_gain(const Pipeline& p, double p
     double w_sum = 0.0;
     double e_sum = 0.0;
 
-    if (p.brir.enabled && !p.brir.active_ir[0].empty()) {
+    // A room at the input comes before everything else, at the rate of the input. Its front pair stands for all of it, because
+    // every loudspeaker is as loud there.
+    const bool room_first = p.surround.enabled;
+    const brir::Stage& room = room_first ? p.surround : p.brir;
+    const size_t room_up = room_first ? static_cast<size_t>(p.r1) : 1;
+    if (room.enabled && !room.active_ir[0].empty()) {
         // Exact Parseval integration across EVERY FFT bin (df <= 0.25 Hz): exact BRIR spectrum + exact
         // Stage 1 UPOLS prototype spectrum on the same FFT grid (covers narrowband input and the Kaiser cutoff).
-        const size_t nfft = std::bit_ceil(std::max<size_t>(2 * p.brir.ir_len, static_cast<size_t>(4 * p.F_ana)));
+        const size_t nfft = std::bit_ceil(std::max<size_t>(2 * room.ir_len * room_up, static_cast<size_t>(4 * p.F_ana)));
         const size_t b_hi = std::min<size_t>(nfft / 2, static_cast<size_t>(std::floor(fmax * static_cast<double>(nfft) / fa)));
-        const auto brir_kept = calibration_spectra(p.brir.active_ir, nfft, b_hi + 1, p.cfg.cache_dir, res.save);
+        const auto brir_kept = calibration_spectra(room.active_ir, nfft / room_up, b_hi + 1, p.cfg.cache_dir, res.save);
         const auto& brir_spec = *brir_kept;
         std::vector<double> src_mag_bins;
         if (nonflat_upols_src) {
@@ -428,7 +433,7 @@ inline AutoGainResult compute_pipeline_dsp_auto_gain(const Pipeline& p, double p
             };
             const double post2 = tab_post2[j0] * (1.0 - fr) + tab_post2[j1] * fr;
             const Mat2 Mb = {brir_spec[0][b], brir_spec[1][b], brir_spec[2][b], brir_spec[3][b]};
-            const Mat2 T = mat_mul(Mb, T_pre);
+            const Mat2 T = room_first ? mat_mul(T_pre, Mb) : mat_mul(Mb, T_pre);
             const double p_unc = 0.5 * post2 * (src_m * src_m)
                                * (std::norm(T[0]) + std::norm(T[1]) + std::norm(T[2]) + std::norm(T[3]));
             w_sum += w;

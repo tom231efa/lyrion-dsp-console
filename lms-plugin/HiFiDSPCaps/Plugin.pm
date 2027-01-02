@@ -21,7 +21,7 @@ use Slim::Utils::Strings;
 
 BEGIN {
     my $dir = dirname(File::Spec->rel2abs(__FILE__));
-    for my $mod (qw(StrictJson FieldEffects DsdFormat ConfigValidator GaplessJoin LiveRoute RuleTable Host Panel Material)) {
+    for my $mod (qw(StrictJson EffectRules DsdFormat ConfigValidator GaplessJoin LiveRoute RuleTable Host Panel Material)) {
         my $inc_key = "Plugins/HiFiDSPCaps/$mod.pm";
         if (!$INC{$inc_key}) {
             my $sibling = File::Spec->catfile($dir, "$mod.pm");
@@ -120,6 +120,8 @@ sub initPlugin {
         $log->error(Slim::Utils::Strings::string(hostProblem()));
         return;
     }
+    my $why = _rules()->{missing};
+    $log->error("No preset can be played without the rules of the effects. $why") if $why;
     hostWriteState();
     Slim::Utils::Prefs::preferences('server')->setChange(sub { hostWriteState() }, qw(language httpport mediadirs ignoreInAudioScan authorize username password))
         unless $watching_prefs++;
@@ -287,10 +289,9 @@ sub _onPlaylistEvent {
     my $is_stop = ($request->can('isCommand') && $request->isCommand([['playlist'], ['stop']])) ? 1 : 0;
     # LMS reports the end of the old track after it has opened the one that was chosen instead.
     $is_stop = 0 if $is_stop && !eval { $c->controller->isStopped };
+    my $changed = _lrOnPlaylistEvent($c, $is_stop);    # what another player goes on with is its own from here on
     _gjForgetClient($c) if $is_stop;
-    if (_lrOnPlaylistEvent($c, $is_stop)) {
-        _exportCaps();
-    }
+    _exportCaps() if $changed;
 }
 
 sub _onQueueEvent {
@@ -445,6 +446,9 @@ sub _convertCommandForFile {
         }
     }
 
+    # Raw samples say nothing about themselves, and LMS tells the player the rate and the channels of the file.
+    my $never_raw = $needs_d || (($track && $track->can('channels') && $track->channels()) || 2) > 2;
+
     my $eff_need = $need;
     if ($needs_d) {
         my @n = ref($need) eq 'ARRAY' ? @$need : ();
@@ -477,7 +481,7 @@ sub _convertCommandForFile {
         return 1 unless defined $item;
         return 0 unless ref($item) eq 'HASH';
         my $fmt = $item->{streamformat} || $cand_fmt || '';
-        return 1 if $needs_d && $fmt eq 'pcm';
+        return 1 if $never_raw && $fmt eq 'pcm';
         my $has_cmd = defined($item->{command});
         my $cmd = $has_cmd ? $item->{command} : '';
         if ($has_cmd && $cmd eq '-') {
@@ -507,9 +511,9 @@ sub _convertCommandForFile {
 
     # Honor explicit $formatOverride while strictly enforcing downsampling & DSP route checks.
     if ($formatOverride) {
-        if ($needs_d && $formatOverride eq 'pcm') {
+        if ($never_raw && $formatOverride eq 'pcm') {
             _clearLiveRoute($client, $songOrTrack) unless $is_probe;
-            return wantarray ? (undef, 'UNSUPPORTED_SAMPLE_RATE') : undef;
+            return wantarray ? (undef, $needs_d ? 'UNSUPPORTED_SAMPLE_RATE' : 'UNSUPPORTED_FORMAT') : undef;
         }
         my @res = $ORIG_GET_CONVERT->(
             $songOrTrack, $type, $streamModes, $eff_need, $want, $formatOverride, $rateOverride
@@ -532,15 +536,14 @@ sub _convertCommandForFile {
         my @supported = Slim::Player::CapabilitiesHelper::supportedFormats($client);
         my %sup = map { $_ => 1 } @supported;
 
-        # Choose exact preset container if supported by the player/sync-group;
-        # skip raw pcm whenever downsampling is required (raw pcm strm cannot signal new rate).
-        my @candidates = ($desired, 'flc', 'wav', ($needs_d ? () : ('pcm')), 'mp3');
+        # Choose exact preset container if supported by the player/sync-group.
+        my @candidates = ($desired, 'flc', 'wav', ($never_raw ? () : ('pcm')), 'mp3');
         # "Bitrate limiting" of the player: only MP3 can keep to it.
         unshift @candidates, 'mp3' if eval { Slim::Player::TranscodingHelper::_rateLimit($client, $in_type, 0) };
         my %seen;
         for my $cand (@candidates) {
             next if $seen{$cand}++;
-            next if $needs_d && $cand eq 'pcm';
+            next if $never_raw && $cand eq 'pcm';
             next unless $sup{$cand};
             my @res = $ORIG_GET_CONVERT->(
                 $songOrTrack, $type, $streamModes, $eff_need, $want, $cand, $rateOverride
@@ -606,10 +609,12 @@ sub _exportCaps {
         my $vol = _extractClientVolume($client);
         my $curve = _volumeCurveForModel($client->model());
         _writeClientVolumeIfChanged($dir, $id, $vol, $curve);
-        my $lr = _lrGetLiveRoute($id);
+        my $lr = _lrGetLiveRoute($id, $client);
         $out{$id} = {
             max_rate       => $own_rate,
             group_max_rate => $group_rate,
+            channels       => _playerChannels($client),
+            group_channels => _groupChannels($client),
             model          => ($client->model() || ''),
             formats        => \@fmts,
             sync_members   => \@members,

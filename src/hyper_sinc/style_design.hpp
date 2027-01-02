@@ -31,7 +31,7 @@ public:
 
 // The filter of a style for one input rate and one ratio, which is that of the first stage of the pipeline.
 struct StyleFilter {
-    static constexpr size_t kMaxBytes = 262144;
+    static constexpr int kMaxTaps = 1 << 20; // of a windowed sinc
 
     int ratio = 1;
     int delay = 0, tail = 0;  // input samples in front of the centre of the impulse response and behind it
@@ -52,7 +52,9 @@ struct StyleFilter {
         f.ratio = ratio;
         if (ratio == 1 && rate < all.at_1x) return f;
         const int line = s.check(in, 0);
-        if (s.stages.empty()) f.from_levels(s, rate);
+        if (s.has("sinc")) {
+            if (!f.from_sinc(s)) in.refuse(line, "the filter has more than " + std::to_string(kMaxTaps) + " taps");
+        } else if (s.stages.empty()) f.from_levels(s, rate);
         else if (!f.from_taps(s)) in.refuse(line, "the filter is longer than " + std::to_string(s.kMaxSpan) + " input samples");
 
         const size_t L = static_cast<size_t>(ratio);
@@ -73,15 +75,7 @@ struct StyleFilter {
 
     static std::shared_ptr<const StyleFilter> load(const std::string& path, int rate, int ratio) {
         const std::string file = StyleReader::plain(fs::path(path).filename().string(), 64);
-        std::error_code ec;
-        std::ifstream in;
-        if (fs::is_regular_file(path, ec)) in.open(path, std::ios::binary); // a pipe could keep the music waiting
-        std::string text(kMaxBytes + 1, '\0');
-        in.read(text.data(), static_cast<std::streamsize>(text.size()));
-        if (!in.is_open() || in.bad()) throw std::invalid_argument(file + ": the file cannot be read");
-        text.resize(static_cast<size_t>(in.gcount()));
-        if (text.size() > kMaxBytes) throw std::invalid_argument(file + ": the file is larger than " + std::to_string(kMaxBytes) + " bytes");
-        return std::make_shared<const StyleFilter>(design(file, text, rate, ratio));
+        return std::make_shared<const StyleFilter>(design(file, small_file(path, file), rate, ratio));
     }
 
 private:
@@ -145,6 +139,31 @@ private:
             const double fade = std::cos(0.5 * PI * std::max(4.0 * std::abs(j) / side - 3.0, 0.0));
             taps[static_cast<size_t>(j + side)] = x[j < 0 ? n - static_cast<size_t>(-j) : static_cast<size_t>(j)] * fade * fade * ratio / static_cast<double>(n);
         }
+    }
+
+    // The flat-top window HFT248D of Heinzel, Ruediger and Schilling (2002), equation 194, for x from -1 to 1.
+    static double flat_top(double x) {
+        constexpr double c[] = {1.0, 1.985844164102, 1.791176438506, 1.282075284005, 0.667777530266, 0.240160796576,
+                                0.056656381764, 0.008134974479, 0.000624544650, 0.000019808998, 0.000000132974};
+        static const double sum = std::accumulate(std::begin(c), std::end(c), 0.0);
+        const double t = std::cos(PI * x);
+        double b1 = 0.0, b2 = 0.0; // the sum of c[k] cos(k pi x) after Clenshaw
+        for (size_t k = std::size(c) - 1; k > 0; --k) b2 = std::exchange(b1, c[k] + 2.0 * t * b1 - b2);
+        return (c[0] + t * b1 - b2) / sum;
+    }
+
+    // An ideal low-pass under a window. False if it is too long.
+    bool from_sinc(const StyleSection& s) {
+        const double half = s.side * ratio;
+        if (2.0 * half > kMaxTaps) return false;
+        delay = tail = static_cast<int>(std::ceil(s.side));
+        const int middle = delay * ratio, last = static_cast<int>(half);
+        taps.assign(static_cast<size_t>(middle + last + 1), 0.0);
+        for (int j = 0; j <= last; ++j) {
+            const double x = j / half, w = s.flat_top ? flat_top(x) : std::exp(-32.0 * x * x);
+            taps[static_cast<size_t>(middle - j)] = taps[static_cast<size_t>(middle + j)] = 2.0 * s.cutoff * sinc_norm(2.0 * s.cutoff * j / ratio) * w;
+        }
+        return true;
     }
 
     // False if it is too long.

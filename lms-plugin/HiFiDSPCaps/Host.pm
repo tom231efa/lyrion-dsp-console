@@ -192,6 +192,8 @@ sub hostInit {
     for my $name (keys %env) {
         $ENV{$name} = $env{$name} if $name =~ /^HIFI_/ || !defined $ENV{$name};
     }
+    # Not bound to cores: several programs work on a track at the same time, and each of them would take the same first cores.
+    delete @ENV{grep { /^(?:OMP_PROC_BIND|OMP_PLACES|GOMP_CPU_AFFINITY)/ } keys %ENV};    # OMP_PROC_BIND_ALL as well
     return _fastEnough(catfile($bin, 'hyper-sinc'), $cpu, $time, $ENV{OMP_NUM_THREADS});
 }
 

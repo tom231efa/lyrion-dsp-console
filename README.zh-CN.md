@@ -11,8 +11,9 @@
 - **升频**：最高升至 768 kHz 或 DSD512，配备 2.6 万至 1600 万抽头滤波器。若播放器支持的采样率较低，将自动按其可播放的最高采样率输出。
 - **耳机与房间**：双耳房间模拟（内置四种空间，也支持导入自有的 WAV 或 SOFA 测量文件）、耳机目标曲线、交叉馈送、参数均衡，以及由 REW、Acourate 或 rePhase 生成的立体声校正滤波器。
 - **音箱**：串扰消除、相位线性化、密闭箱低频延伸、等响度补偿。
+- **多声道**：PCM 最多 7.1，DSD 最多 5.1。播放器支持时逐声道送出；用耳机聆听时，可由虚拟音箱播放；其余情况混合为立体声。
 - **经典器材**：300B 与 OTL 胆机、Pultec EQP-1A、Neve 1073、开盘磁带、四款 R-2R 解码器、四款黑胶唱机，以及 1910 至 1938 年的留声机。
-- **响度匹配**：按单曲或按专辑对齐至 EBU R128 标准。若在用方案启用了曲目响度对齐，或音乐库此前已测量过，后台会在每次扫描音乐库后及每 12 小时自动测量新增曲目；也可在控制台中立即开始测量。
+- **响度匹配**：按单曲或按专辑对齐至 EBU R128 标准。启用后，曲库在后台自动扫描：每次更新曲库后进行，也可自行设定日程。
 - **控制台**：内置于 Lyrion，可查看每台播放器当前的音频处理状态，细至滤波器长度、增益与峰值。
 - **Material 皮肤**：工具栏中的按钮显示当前方案，首页可添加 DSD 专辑与高解析专辑两个分区。
 
@@ -58,7 +59,7 @@
 
 ## 自定义滤波器
 
-以下五项效果器可使用自备的滤波器：[超长抽头升频](docs/filter-styles.zh-CN.md)、[参数均衡 PEQ](docs/effects.zh-CN.md#参数均衡-peqpeq)、[房间声学校准](docs/effects.zh-CN.md#房间声学校准room_fir)、[CamillaDSP](docs/effects.zh-CN.md#camilladsp-扩展camilladsp)（需另行安装）与 [SoX](docs/effects.zh-CN.md#sox-扩展链sox_chain)。文件位置与配置方法见各自说明。
+以下六项效果器可使用自备的滤波器：超长抽头升频（[滤波风格](docs/filter-styles.zh-CN.md)与 [DSD 调制器](docs/dsd-modulators.zh-CN.md)）、[耳机目标曲线](docs/headphones.zh-CN.md)、[参数均衡 PEQ](docs/effects.zh-CN.md#参数均衡-peqpeq)、[房间声学校准](docs/effects.zh-CN.md#房间声学校准room_fir)、[CamillaDSP](docs/effects.zh-CN.md#camilladsp-扩展camilladsp)（需另行安装）与 [SoX](docs/effects.zh-CN.md#sox-扩展链sox_chain)。文件位置与配置方法见各自说明。
 
 ## 如果播放偶有中断
 
@@ -66,7 +67,7 @@
 
 ## 自行构建
 
-需要 Docker、Git 以及 Python 3.11 及以上版本。编译器与依赖库均封装在固定版本的容器中，所有下载文件均按 `packaging/` 中记录的 SHA-256 进行校验。
+需要 Docker、Git 以及 Python 3.11 及以上版本。各程序均在固定版本的容器中构建，无须另装编译器与依赖库；所有下载文件均按 `packaging/` 中记录的 SHA-256 进行校验。
 
 ```sh
 packaging/build.sh                                   # 构建可执行程序与 Python 运行时，输出至 packaging/out/app

@@ -68,6 +68,8 @@ struct DspPipeline : Coloration, HeadphoneStages {
     StereoInputConvolver input_conv;
     std::optional<tonal::Redbook> deemph_l;
     std::optional<tonal::Redbook> deemph_r;
+    brir::Surround surround; // in front of everything else
+    std::vector<double> front_buf[2]; // one planar channel of a block each
     PolyphaseUltraSincWTA up;
     brand_dsp::Stage2Upsampler stage2;
     r2r::R2RDacStage dac;
@@ -134,6 +136,7 @@ struct DspPipeline : Coloration, HeadphoneStages {
         quiet_prefix = true;
         dac_req = cfg.dac_params.mix > 0.0;
         brir_req = cfg.brir.active();
+        const bool any_room = brir_req || cfg.surround.active();
         loud_req = cfg.loudness.active();
         // An R-2R converter takes the samples as they are; what it has of a digital filter is its own.
         special_win = dac_req || PolyphaseUltraSincWTA::is_special_window(cfg.window);
@@ -180,7 +183,7 @@ struct DspPipeline : Coloration, HeadphoneStages {
             : plan1.B;
         // The converter's own filter needs no partition buffering. Start it sooner, leaving
         // the partition sizes of any other convolvers alone.
-        if (dac_req && !cfg.dac_params.nos && !brir_req && !cfg.field.active() && cfg.conv_wav.empty() &&
+        if (dac_req && !cfg.dac_params.nos && !any_room && !cfg.field.active() && cfg.conv_wav.empty() &&
             cfg.peq_file.empty() && cfg.quartet_eq == tonal::Gains{} && cfg.quartet_hf == "off" && cfg.deemph != DeemphMode::Linear) {
             B = std::min<size_t>(B, r1 == 1 ? 8192 : 4096);
         }
@@ -201,7 +204,9 @@ struct DspPipeline : Coloration, HeadphoneStages {
             );
         }
 
+        const bool several = cfg.pair != UpsamplerConfig::Pair::Only;
         std::array<std::vector<double>, 2> fir;
+        StereoInputConvolver::OtherPairs others{{}, cfg.pair == UpsamplerConfig::Pair::Other};
         bool stereo_fir = false;
         if (std::error_code unknown; !cfg.peq_file.empty() && fs::exists(cfg.peq_file, unknown)) {
             const auto specs = load_peq_file(cfg.peq_file, static_cast<double>(cfg.in_rate));
@@ -211,17 +216,18 @@ struct DspPipeline : Coloration, HeadphoneStages {
                 peq_chain.push_back(bf);
             }
             if (!peq_chain.empty()) {
-                const bool stereo = std::any_of(peq_chain.begin(), peq_chain.end(), [](const auto& bf) { return bf.channels != 3; });
-                const auto chain_of = [&](int ch) {
+                const bool stereo = std::any_of(peq_chain.begin(), peq_chain.end(), [](const auto& bf) { return (bf.channels & 3) != 3; });
+                const auto chain_of = [&](int channel) {
                     auto chain = peq_chain;
-                    std::erase_if(chain, [ch](const auto& bf) { return !(bf.channels & (1 << ch)); });
+                    std::erase_if(chain, [channel](const auto& bf) { return !(bf.channels & channel); });
                     return chain;
                 };
                 bool peq_works = true;
                 if (cfg.peq_mode == "linear") {
                     stereo_fir = stereo;
-                    fir[0] = build_linear_phase_peq_fir(chain_of(0), static_cast<double>(cfg.in_rate));
-                    fir[1] = stereo ? build_linear_phase_peq_fir(chain_of(1), static_cast<double>(cfg.in_rate)) : fir[0];
+                    fir[0] = build_linear_phase_peq_fir(chain_of(1), static_cast<double>(cfg.in_rate));
+                    fir[1] = stereo ? build_linear_phase_peq_fir(chain_of(2), static_cast<double>(cfg.in_rate)) : fir[0];
+                    if (several) others.fir = build_linear_phase_peq_fir(chain_of(4), static_cast<double>(cfg.in_rate));
                 } else {
                     use_min_peq = true;
                     std::vector<brand_dsp::BQLd> peq_secs;
@@ -233,17 +239,19 @@ struct DspPipeline : Coloration, HeadphoneStages {
                         const auto radius = brand_dsp::biquad_pole_radius_ld(sec);
                         if (!std::isfinite(sec.b0 + sec.b1 + sec.b2) || !(radius < 1.0L - 1e-9L)) peq_works = false;
                     }
-                    for (int ch = 0; peq_works && ch <= (stereo ? 1 : 0); ++ch) {
+                    for (const int channel : {1, 2, 4}) {
+                        if (!peq_works || (channel == 2 && !stereo) || (channel == 4 && !several)) continue;
                         min_peq_peak_db = std::max(min_peq_peak_db,
-                                                   compute_min_peq_peak_db(chain_of(ch), specs, static_cast<double>(cfg.in_rate)));
+                                                   compute_min_peq_peak_db(chain_of(channel), specs, static_cast<double>(cfg.in_rate)));
                     }
                 }
                 // Bands may ring for ever, or be fine one by one and add up to more gain than a number can hold.
                 const auto adds_up = [](const std::vector<double>& taps) { return std::isfinite(std::accumulate(taps.begin(), taps.end(), 0.0)); };
-                if (!peq_works || !std::isfinite(min_peq_peak_db) || !adds_up(fir[0]) || !adds_up(fir[1])) {
+                if (!peq_works || !std::isfinite(min_peq_peak_db) || !adds_up(fir[0]) || !adds_up(fir[1]) || !adds_up(others.fir)) {
                     std::cerr << "hyper-sinc: PEQ is not stable or its gains add up to infinity, ignoring the file\n";
                     peq_chain.clear();
                     fir = {};
+                    others.fir = {};
                     stereo_fir = use_min_peq = false;
                     min_peq_peak_db = 0.0;
                 }
@@ -257,6 +265,7 @@ struct DspPipeline : Coloration, HeadphoneStages {
         const auto add_fir = [&](const std::vector<double>& more) {
             fir[0] = StereoInputConvolver::linear_convolve_1d(fir[0], more);
             fir[1] = stereo_fir ? StereoInputConvolver::linear_convolve_1d(fir[1], more) : fir[0];
+            if (several) others.fir = StereoInputConvolver::linear_convolve_1d(others.fir, more);
         };
         const auto quartet_fir = tonal::build_linear_phase_quartet_fir(
             static_cast<double>(cfg.in_rate),
@@ -270,7 +279,7 @@ struct DspPipeline : Coloration, HeadphoneStages {
         if (r1 <= 1 && has_fir_voicing(cfg.voicing)) {
             add_fir(PolyphaseUltraSincWTA::build_voicing_fir(static_cast<double>(cfg.in_rate), cfg.voicing, 1));
         }
-        input_conv.init(cfg.conv_wav, fir, cfg.in_rate, B);
+        input_conv.init(cfg.conv_wav, fir, cfg.in_rate, B, several ? &others : nullptr);
         field_fir.configure(cfg.field, cfg.in_rate, B, std::max(1, omp_get_max_threads()));
 
         if (cfg.deemph == DeemphMode::Minimum) {
@@ -327,12 +336,6 @@ struct DspPipeline : Coloration, HeadphoneStages {
 
         compute_coloration_peak_and_headroom();
 
-        if (dac.enabled) {
-            // Full scale of the file is full scale of the converter: the reserve for equalisers in front of it counts, what
-            // is kept for the stages behind it does not.
-            dac.begin_track(brand_dsp::tt_ext::acquire_entropy(true, cfg.turntable_seed).seed,
-                            headroom_lin * std::pow(10.0, front_boost_db / 20.0));
-        }
         if (tape.enabled) tape.set_drive_ref(headroom_lin);
         if (shellac.enabled) shellac.set_drive_ref(headroom_lin);
         if (neve_1073.enabled) {
@@ -348,20 +351,33 @@ struct DspPipeline : Coloration, HeadphoneStages {
             brir.configure(cfg.brir, F_ana, B * static_cast<size_t>(r1),
                            std::max(1, up.omp_team_size), cfg.cache_dir, cfg.brir_dir);
         }
+        double room_gain = 1.0; // of a room in front of the converter; that of stereo stands behind it
+        if (cfg.surround.active()) {
+            const auto responses = surround.configure(cfg.surround, cfg.in_rate, stereo_room_rate(cfg), B, std::max(1, up.omp_team_size), cfg.cache_dir, cfg.brir_dir);
+            if (dac.enabled) room_gain = surround.loudest(responses);
+        }
+        if (dac.enabled) {
+            // Full scale of the file is full scale of the converter: the reserve for what stands in front of it counts, equalisers
+            // and the room of more than two channels, and what is kept for the stages behind it does not.
+            dac.begin_track(brand_dsp::tt_ext::acquire_entropy(true, cfg.turntable_seed).seed,
+                            headroom_lin * std::pow(10.0, front_boost_db / 20.0) * room_gain * cfg.in_peak);
+        }
+        for (auto& x : front_buf) x.assign(B, 0.0);
 
         // Compute ITU-R BS.1770-4 K-weighted DSP Auto-Gain & final post-gain before releasing BRIR time IR
         // Return the player's own reserve behind the amplifiers. It can exceed 12 dB on the
         // mica machine. Only the balance, including the room, belongs to the automatic control.
         shellac.makeup_db = shellac.peak_db;
         auto_gain = loudness::compute_pipeline_dsp_auto_gain(*this, passband_boost_db - shellac.makeup_db);
-        if (brir.enabled) brir.release_time_ir();
+        brir.release_time_ir();
+        surround.release_time_ir();
         const double total_post_db = shellac.makeup_db + (loud_req ? (auto_gain.dsp_gain_db + cfg.loudness.track_gain_db) : 0.0);
         post_gain_lin = std::pow(10.0, total_post_db / 20.0);
         if (!std::isfinite(post_gain_lin) || post_gain_lin <= 0.0) {
             throw std::invalid_argument("Computed loudness post-gain is invalid");
         }
 
-        total_delay_in = up.delay_in_samples + linear_delay_in();
+        total_delay_in = up.delay_in_samples + linear_delay_in() + surround.delay;
         d_tape_ana   = tape.enabled      ? static_cast<uint64_t>(tape.delay)          : 0ULL;
         d_neve_ana   = neve_1073.enabled ? static_cast<uint64_t>(neve_1073.dry_delay) : 0ULL;
         d_pultec_ana = pultec.enabled    ? static_cast<uint64_t>(pultec.dry_delay)    : 0ULL;
@@ -383,15 +399,15 @@ struct DspPipeline : Coloration, HeadphoneStages {
             tube_300b.enabled || pass_h2.enabled || pultec.enabled ||
             neve_1073.enabled || otl_hd820.enabled || turntable.enabled || shellac.enabled || dac_req || brir.enabled;
         const bool style_over = style.over_db > 0.0 && style.over_db + cfg.headroom_db > 0.0;
-        const bool need_proof = brir.enabled || loud_req || cfg.force_proof || style_over;
+        const bool need_proof = any_room || loud_req || cfg.force_proof || style_over;
         const bool qhf_on = (tonal::quartet_hf_cutoff_hz(cfg.quartet_hf, static_cast<double>(cfg.in_rate)) > 0.0);
         // The headroom of a Linkwitz transform is that of a sine. A transient can need more than the base headroom adds.
         const bool lt_over = linkwitz.enabled && linkwitz.l1_reserve_db - linkwitz.sine_peak_db + cfg.headroom_db > 0.0;
         const bool iso226_over = cfg.rme_iso226 && rme_loudness.enabled && rme_loudness.l1_reserve_db - rme_loudness.peak_boost_db + cfg.headroom_db > 0.0;
-        limiter_on = any_analog || field_fir.enabled || otl_hd820.enabled || loud_req || cfg.force_proof || qhf_on || quartet_lf.enabled || lt_over || iso226_over ||
+        limiter_on = any_analog || any_room || field_fir.enabled || otl_hd820.enabled || loud_req || cfg.force_proof || qhf_on || quartet_lf.enabled || lt_over || iso226_over ||
                      style_over;
-        limiter.configure(limiter_on, static_cast<double>(out_rate), rail, any_analog || field_fir.enabled || loud_req || cfg.force_proof || otl_hd820.damp_on || style_over);
-        proof.configure(need_proof, out_rate, rail, limiter, B * static_cast<size_t>(L), cfg.trim_delay && brir.enabled);
+        limiter.configure(limiter_on, static_cast<double>(out_rate), rail, any_analog || any_room || field_fir.enabled || loud_req || cfg.force_proof || otl_hd820.damp_on || style_over);
+        proof.configure(need_proof, out_rate, rail, limiter, B * static_cast<size_t>(L), cfg.trim_delay && any_room);
         // The last stage can only turn the gain down abruptly, so the limiter leaves nothing for it to do.
         if (need_proof) limiter.ceil_lin = proof.cap;
         if (proof.enabled) limiter_gain.assign(static_cast<size_t>(proof.W) + B * static_cast<size_t>(L), 1.0);
@@ -412,7 +428,7 @@ struct DspPipeline : Coloration, HeadphoneStages {
         total_delay_out = total_delay_in * static_cast<uint64_t>(L) + d_post_out + limiter_delay_out;
         brir_tail_out = (brir.enabled && brir.ir_len > brir.delay)
             ? (static_cast<uint64_t>(brir.ir_len - 1 - brir.delay) * r2_u)
-            : 0ULL;
+            : static_cast<uint64_t>(surround.tail) * static_cast<uint64_t>(L);
         brir_fade_len = (cfg.trim_delay && brir_tail_out > 0)
             ? std::min<uint64_t>(brir_tail_out, static_cast<uint64_t>(std::max(1, out_rate / 100)))
             : 0ULL;
@@ -425,7 +441,9 @@ struct DspPipeline : Coloration, HeadphoneStages {
             priming_end_out = total_delay_out > priming_refill_out ? total_delay_out - priming_refill_out : 0;
         }
 
-        if (cfg.out_bits == 24) {
+        if (cfg.dsd_rate > 0) {
+            active_shaper = "none"; // the modulator takes the samples as they are
+        } else if (cfg.out_bits == 24) {
             if (cfg.shaper == "auto") {
                 if (out_rate >= 352800) active_shaper = "ns768";
                 else if (out_rate >= 176400) active_shaper = "ns192";
@@ -524,14 +542,14 @@ struct DspPipeline : Coloration, HeadphoneStages {
     }
     int64_t room_memory() const noexcept { return brir.enabled ? static_cast<int64_t>(brir.ir_len) : 0; }
     size_t filter_memory_in() const noexcept {
-        return std::max(static_cast<size_t>(cfg.in_rate), static_cast<size_t>((otl_hd820.decay + r1 - 1) / r1));
+        return std::max({static_cast<size_t>(cfg.in_rate), field_fir.length, static_cast<size_t>((otl_hd820.decay + r1 - 1) / r1)});
     }
     // Input frames of the previous track that can still be heard after it: what the upsampler and the room remember, and
     // the headphone decay and at least a second for the rest. Bass filters may ring longer, and tape stays magnetised, so
     // equalisers, imported corrections, tape and worn records get all there is.
     size_t run_up(uint64_t extra_out) const noexcept {
         if (use_min_peq || channel_peq.enabled || input_conv.enabled || linkwitz.enabled || tape.enabled || shellac.enabled || tt_addon.enabled) return SIZE_MAX;
-        return static_cast<size_t>(filter_memory_in() + (extra_out + L - 1) / L + up.delay_in_samples + static_cast<uint64_t>(room_memory()) / static_cast<uint64_t>(r1) + 1);
+        return static_cast<size_t>(filter_memory_in() + (extra_out + L - 1) / L + up.delay_in_samples + static_cast<uint64_t>(room_memory()) / static_cast<uint64_t>(r1) + surround.ir_len + 1);
     }
     // A long room correction still plays what was heard long ago. The stages behind it only need the last of that: what the
     // filters remember, and two seconds or, if that is more, the `least` frames that are put out again. So many of the
@@ -578,8 +596,15 @@ struct DspPipeline : Coloration, HeadphoneStages {
              + (brir.enabled ? static_cast<uint64_t>(brir.mat.memory_frames()) * r2_u : 0ULL);
     }
 
-    // The stages in front of the upsampler. With `history_only` a room correction takes note of the block, and that is all.
-    void run_front(double* left, double* right, bool history_only = false) {
+    // The stages in front of the upsampler, from a block of the input to `front_buf`. With `history_only` a room correction takes
+    // note of the block, and that is all.
+    void run_front(double* in, bool history_only = false) {
+        if (surround.enabled) surround.play(in, B, surround.mat.own);
+        double *left = front_buf[0].data(), *right = front_buf[1].data();
+        for (size_t i = 0; i < B; ++i) {
+            left[i] = in[2 * i];
+            right[i] = in[2 * i + 1];
+        }
         if (deemph_l || quartet_lf.enabled || linkwitz.enabled) {
             for (size_t i = 0; i < B; ++i) {
                 double &s0 = left[i], &s1 = right[i];
@@ -593,9 +618,10 @@ struct DspPipeline : Coloration, HeadphoneStages {
         }
         rme_loudness.process_block(left, right, B, up.omp_team_size);
         if (use_min_peq) {
+            const bool other = cfg.pair == UpsamplerConfig::Pair::Other;
             for (auto& bf : peq_chain) {
-                if (bf.channels & 1) bf.process_block(left, B, 0);
-                if (bf.channels & 2) bf.process_block(right, B, 1);
+                if (bf.channels & (other ? 4 : 1)) bf.process_block(left, B, 0);
+                if (bf.channels & (other ? 4 : 2)) bf.process_block(right, B, 1);
             }
         }
         channel_peq.process_block(left, right, up.omp_team_size);
@@ -604,11 +630,11 @@ struct DspPipeline : Coloration, HeadphoneStages {
     }
 
     // Input-rate stages and upsampling of one block starting at output frame `fo_block_abs`. Returns false for a block
-    // inside the filter delay that is trimmed anyway: it only has to enter the filter history.
-    bool render_block(double* left, double* right, double* out_ana, uint64_t fo_block_abs) {
-        run_front(left, right);
+    // inside the filter delay that is trimmed anyway: it only has to enter the filter history. `in` is overwritten.
+    bool render_block(double* in, double* out_ana, uint64_t fo_block_abs) {
+        run_front(in);
         const bool priming = fo_block_abs + static_cast<uint64_t>(B) * static_cast<uint64_t>(L) <= priming_end_out;
-        up.process_block(left, right, out_ana, priming);
+        up.process_block(front_buf[0].data(), front_buf[1].data(), out_ana, priming);
         return !priming;
     }
 

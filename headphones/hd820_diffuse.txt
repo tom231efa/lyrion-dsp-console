@@ -1,0 +1,16 @@
+name Sennheiser HD 820
+short HD 820
+order 10
+# Fitted to the measurements that AutoEq uses against the diffuse field of the GRAS KEMAR, for a measured room behind it, which
+# already provides what the Harman curve adds. The top shelf is held at 3 dB (fit: 5.8 dB), because measurement rigs
+# disagree above 10 kHz
+Filter 1: ON LSC Fc 83 Hz Gain -11.4 dB Q 0.86
+Filter 2: ON PK Fc 165 Hz Gain -4.2 dB Q 2.08
+Filter 3: ON PK Fc 8718 Hz Gain 3.5 dB Q 5.0
+Filter 4: ON PK Fc 274 Hz Gain 8.0 dB Q 2.24
+Filter 5: ON PK Fc 3066 Hz Gain 4.7 dB Q 0.58
+Filter 6: ON PK Fc 972 Hz Gain -5.2 dB Q 1.13
+Filter 7: ON PK Fc 117 Hz Gain -12.0 dB Q 0.81
+Filter 8: ON PK Fc 5219 Hz Gain -5.3 dB Q 3.97
+Filter 9: ON PK Fc 75 Hz Gain 8.0 dB Q 2.13
+Filter 10: ON HSC Fc 10616 Hz Gain 3.0 dB Q 0.90

@@ -1,0 +1,13 @@
+fir 1
+# Made to agree with measurements published by Sautium, HQPlayer atlas, dataset hqp-atlas v1, HQPlayer engine 6.2.3 (CC BY 4.0): https://sautium.net/hqplayer/filters/sinc-mga/ and https://sautium.net/hqplayer/filters/poly-sinc-gauss-hires-lp/
+name Gaussian 330 ms · Very steep, flat to 20.5 kHz
+name.zh 高斯 330 ms · 极陡，20.5 kHz 以内平直
+short Gaussian 330 ms
+short.zh 高斯 330 ms
+group Gaussian and flat-top
+group.zh 高斯与平顶
+order 50
+rate 44100
+sinc 0.465136 32767.5 gauss
+rate 64000
+sinc 0.421875 130.45 gauss

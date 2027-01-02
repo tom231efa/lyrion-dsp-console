@@ -11,10 +11,7 @@ let LIVE_PRESET = '';
 
 function liveFmtRate(hz) {
   const r = Number(hz || 0);
-  if (r >= 22000000) return 'DSD512';
-  if (r >= 11000000) return 'DSD256';
-  if (r >= 5000000) return 'DSD128';
-  if (r >= 2000000) return 'DSD64';
+  if (r >= 2000000) return `DSD${64 * 2 ** Math.round(Math.log2(r / 2822400))}`;
   if (!(r > 0)) return '—';
   const k = r / 1000;
   if (r === 11025 || r === 22050) return String(k) + '\u00a0kHz';
@@ -166,6 +163,9 @@ function liveClearUi(why, sub = '', isFault = false) {
 
 const LIVE_LOSSLESS = new Set(['flc', 'wav', 'aif', 'alc', 'alcx', 'wvp', 'ape', 'pcm', 'dsf', 'dff']);
 
+/* Files hardly ever have six or eight channels that are anything else. */
+const liveChannels = count => ({ 6: '5.1', 8: '7.1' })[count] || `${count}ch`;
+
 /* `brief` leaves out what goes without saying. */
 function liveInputText(pl, brief = false) {
   const track = pl.track || {}, isDsd = track.type === 'dsf' || track.type === 'dff';
@@ -173,22 +173,28 @@ function liveInputText(pl, brief = false) {
   if (track.type && !(brief && LIVE_LOSSLESS.has(track.type))) parts.push(liveFmtType(track.type));
   if (track.samplerate > 0) parts.push(liveFmtRate(track.samplerate));
   if (isDsd && !brief) parts.push('1-bit');
-  else if (!isDsd && track.samplesize > 0) parts.push(`${track.samplesize}-bit`);
-  if (track.channels > 0 && !(brief && track.channels === 2)) parts.push(`${track.channels}ch`);
+  else if (!isDsd && track.samplesize > 0 && LIVE_LOSSLESS.has(track.type)) parts.push(`${track.samplesize}-bit`); // LMS has one for AAC as well
+  if (track.channels > 0 && !(brief && track.channels === 2)) parts.push(liveChannels(track.channels));
   return parts.join(' · ');
 }
 
 const LIVE_SHAPERS = { ns192: tr('11th-order noise shaper'), ns768: tr('15th-order noise shaper'), tpdf: tr('Standard dither') };
 
-/* No bogus 24-bit on MP3 or PCM DSD64 on DSF slice. */
+/* What becomes of more than two channels is said as well. */
 function liveOutputText(route, tel, brief = false) {
+  const heard = { mix: tr('Stereo'), room: tr('Binaural'), discrete: liveChannels(route.channels) }[route.surround];
+  return [liveOutputFormat(route, tel, brief), heard].filter(Boolean).join(' · ');
+}
+
+/* No bogus 24-bit on MP3 or PCM DSD64 on DSF slice. */
+function liveOutputFormat(route, tel, brief) {
   if (route.native_passthrough) { // the badge says so
     return brief ? '' : [route.format && liveFmtType(route.format), liveFmtRate(route.out_rate), tr('Bit-perfect')].filter(Boolean).join(' · ');
   }
   if (route.dsd_out_rate > 0) {
     if (brief) return liveFmtRate(route.dsd_out_rate);
     const isRealPcmMid = route.out_rate > 0 && route.out_rate < 2000000 && route.out_rate !== route.dsd_out_rate;
-    const modPart = (route.kind !== 'slice_dsf' && route.dsd_modulator) ? ` · ${String(route.dsd_modulator).toUpperCase()}` : '';
+    const modPart = (route.kind !== 'slice_dsf' && route.dsd_modulator) ? ` · ${route.modulator_name || String(route.dsd_modulator).toUpperCase()}` : '';
     const output = `${liveFmtRate(route.dsd_out_rate)} ${route.kind === 'slice_dsf' ? tr('DSF slice passthrough') : 'DSF'}${modPart}`;
     return isRealPcmMid ? tr('{output} (PCM {rate})', { output, rate: liveFmtRate(route.out_rate) }) : output;
   }
@@ -281,8 +287,12 @@ function liveGainBadges(tel) {
   if (!tel.loudness_match_active || !tel.loudness_track_mode || tel.loudness_track_mode === 'off') return '';
   const badges = [];
   if (tel.loudness_cache === 'miss') {
-    const why = /^album_/.test(tel.loudness_miss_reason) ? tr('The loudness data of this album is incomplete') : tr('The loudness of this track has not been measured');
-    badges.push(tel.loudness_miss_reason === 'declip_unmeasured' ? badge(tr('Unmeasured after repair')) : badge(tr('Not cached'), '', why));
+    const why = tel.loudness_miss_reason ?? '';
+    if (why === 'declip_unmeasured') badges.push(badge(tr('Unmeasured after repair')));
+    else if (why === 'cue_slice') badges.push(badge(tr('Not aligned'), '', tr('Tracks of a CUE sheet are not aligned')));
+    else badges.push(badge(tr('Not cached'), '', /^album_/.test(why) ? tr('The loudness data of this album is incomplete')
+      : why === 'track_unavailable' ? tr('The loudness of this track cannot be measured')
+      : /^(db_error|stat_error|budget_)/.test(why) ? tr('The loudness data could not be read') : tr('The loudness of this track has not been measured')));
   } else if (tel.loudness_cache === 'unavailable') badges.push(badge(tr('Invalid measurement'), 'warn'));
   if (tel.loudness_clip_capped) badges.push(badge(tr('Peak-limited'), 'on', tr('Gain reduced to prevent clipping')));
   return badges.join(' ');
@@ -306,8 +316,8 @@ function liveTotalGain(tel) {
 function livePatchLevels(pl, tel, route, none = '') {
   const num = v => (typeof v === 'number' && Number.isFinite(v) ? v : null);
   const peak = num(tel.peak_dbfs), gain = liveTotalGain(tel), clips = Number(tel.clipped_samples || 0), limited = num(tel.limiter_peak_reduction_db);
-  // Before DSD output, the modulator follows the engine. The slower of the two sets the pace.
-  const rt = Math.min(num(tel.dsp_realtime_factor) || 0, route && route.dsd_out_rate > 0 ? num(route.dsd_speed) || 0 : Infinity);
+  // DSD is made in the engine, which then tells its rate, or by a program behind it. The slower of the two sets the pace.
+  const rt = Math.min(num(tel.dsp_realtime_factor) || 0, route && route.dsd_out_rate > 0 && !tel.dsd_rate ? num(route.dsd_speed) || 0 : Infinity);
   liveSetLevel('live-gain', gain === null ? none : liveFmtDb(gain, 1), { hint: [liveGainText(tel), liveLufsText(tel)].filter(Boolean).join('\n') });
   liveSetLevel('live-peak', peak === null ? none : `${peak.toFixed(1)}\u00a0dBFS`);
   liveSetLevel('live-rt', rt > 0 ? `${rt.toFixed(rt < 2 ? 2 : 1)}×` : none, { warn: rt > 0 && rt < 1.5, hint: tr('Processing speed') });
@@ -340,13 +350,6 @@ function patchLiveDom(data) {
   if (!liveEnsureMount()) return;
   LIVE_SNAPSHOT = data;
   LIVE_SNAPSHOT_AT = typeof performance !== 'undefined' ? performance.now() : Date.now();
-
-  if (data && data.scanner && typeof patchLufsStatusDom === 'function') {
-    LUFS_STATUS_CACHE = { ...(LUFS_STATUS_CACHE || {}), ...data.scanner, active: isScanning(data.scanner) };
-    patchLufsStatusDom(LUFS_STATUS_CACHE);
-    // How many tracks are measured now. A short scan can begin and end between two answers.
-    if (!LUFS_STATUS_CACHE.active && data.scanner.updated_at !== LUFS_COUNTED && Date.now() - LUFS_ASKED > 30000) fetchLufsStatus();
-  }
 
   const players = (data && Array.isArray(data.players)) ? data.players : [];
   const picked = livePickPlayer(players);
@@ -416,7 +419,8 @@ function patchLiveDom(data) {
     const volume = players.find(p => p.id === mac)?.volume;
     liveSetSource({ preset: route.preset_id, mac, player: pl.id, track: track.id, rate,
       volume: Number.isFinite(volume) ? Math.min(100, Math.abs(volume)) : null,
-      passband: mode ? Number(mode[1]) * 1000 : null, peqSkipped: tel?.peq_bands === 0 });
+      passband: mode ? Number(mode[1]) * 1000 : null, peqSkipped: tel?.peq_bands === 0,
+      notStereo: track.channels > 0 && track.channels !== 2, allChannels: route.surround === 'discrete' });
   } else if (PLAYING_SOURCE && (PLAYING_SOURCE.player !== pl.id || PLAYING_SOURCE.track !== track.id ||
              unprocessed || (route && route.preset_id !== PLAYING_SOURCE.preset))) {
     liveSetSource(null);

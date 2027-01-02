@@ -68,9 +68,19 @@ The DSP engine embeds tables and figures derived from the works below. Each keep
   Denoising of Historical Recordings", ICASSP 2022
 - Only the rate, level and duration of clicks were measured on 90 excerpts. No recordings are included.
 
+## Measurements of HQPlayer
+
+- Files: `filter-styles/gauss-2ms.txt`, `gauss-5ms.txt`, `gauss-330ms.txt`, `flat-7ms.txt`, `flat-320ms.txt`; `dsd-modulators/low-noise.txt`
+- Source: Sautium, HQPlayer atlas, dataset hqp-atlas v1, HQPlayer engine 6.2.3 / 6.3.3, <https://sautium.net/hqplayer/atlas/>
+- Licence: Creative Commons Attribution 4.0 International (`LICENSES/CC-BY-4.0.txt`)
+- Changes: the five filter styles are windowed sincs whose cutoff and length were fitted to the published figures. The modulator
+  is of the same kind as those measured, of the seventh order with weights that follow the level; its coefficients come from a
+  search of this project's own. Neither the measured data nor any coefficients or code of HQPlayer are included. HQPlayer is a
+  product of Signalyst, which has no part in this project.
+
 ## AutoEq parametric presets (Sennheiser HD 820, HD 800 S, IE 900)
 
-- Files: `src/hyper_sinc/field_fir.hpp`, `web/dsp_app/static/field_effects.js`
+- Files: `headphones/*.txt`
 - Source: <https://github.com/jaakkopasanen/AutoEq>, results based on measurements by oratory1990
   ([IE 900 parameters](https://github.com/jaakkopasanen/AutoEq/blob/master/results/oratory1990/in-ear/Sennheiser%20IE%20900/Sennheiser%20IE%20900%20ParametricEQ.txt)).
 - Licence: MIT, Copyright (c) 2018-2022 Jaakko Pasanen (`LICENSES/AutoEq-MIT.txt`)

@@ -11,7 +11,7 @@ import sys
 
 from aiohttp import web
 
-from . import constants, lufs_api, storage
+from . import constants, lufs_schedule, storage
 
 PARENT_CHECK_SEC = 2.0
 
@@ -39,7 +39,7 @@ def middleware(key: str):
 
 async def _follow_lms(parent: int) -> None:
     """Ends with LMS. Looks for new music on the same occasion, so that the panel does not wake up more often."""
-    music = lufs_api.NewMusic()
+    music = lufs_schedule.begin()
     while os.getppid() == parent:
         await music.measure_when_due()
         await asyncio.sleep(PARENT_CHECK_SEC)

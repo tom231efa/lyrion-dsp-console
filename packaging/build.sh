@@ -10,8 +10,8 @@
 #   out/app/licenses/  licence texts, and components.tsv with version, source, SHA-256 and licence of every part
 #
 # Everything runs in the official PyPA image, pinned by digest. sources.tsv and python-requirements.txt name every download with
-# its SHA-256. Downloads stay in cache/, so only the first build uses the network; libraries, FFmpeg and SoX are kept in cache/deps
-# until their versions or steps/deps.sh change. hyper-sinc and dsd-plus are compiled from ../src every time.
+# its SHA-256. Downloads stay in cache/, so only the first build uses the network; libraries and FFmpeg are kept in cache/deps until
+# their versions or steps/deps.sh change. hyper-sinc, sox-dsd and dsd-plus are compiled from ../src every time.
 # The same inputs give the same files. check.sh tests the result.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)

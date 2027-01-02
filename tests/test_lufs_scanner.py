@@ -3,26 +3,30 @@
     python3 -m unittest tests.test_lufs_scanner
 """
 
+import contextlib
 import errno
+import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
-from hifi_lufs import measure as measure_mod, scanner, scanner_fs, store  # noqa: E402
+from hifi_lufs import measure as measure_mod, measuring, missing, progress, scanner, scanner_fs, stopping, store  # noqa: E402
 
 PCM = "pcm_v2_native"
 ALBUMS = {"one/a": 3, "one/b": 2, "nas/deep/c": 3, "nas/deep/d": 2}  # tracks of each
-
+STEREO = b"fLaC\x80\0\0\x22" + bytes(12) + b"\x02" + bytes(21)  # the head of a FLAC file, so that nobody has to ask FFmpeg for its channels
 
 class LibraryTest(unittest.TestCase):
     def setUp(self):
@@ -40,7 +44,7 @@ class LibraryTest(unittest.TestCase):
     def add(self, name, size=100):
         file = self.music / name
         file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_bytes(b"x" * size)
+        file.write_bytes(STEREO.ljust(size, b"x"))
 
     def scan(self, *roots, **options):
         def measure(path, method, **_):
@@ -52,7 +56,8 @@ class LibraryTest(unittest.TestCase):
             return measure_mod.MeasureResult(ok=True, track_lufs=self.level, track_tp_dbtp=-1.0, block_energies=[0.04, 0.05], duration_frames=2, raw_rate=44100)
 
         self.measured.clear()
-        with mock.patch.object(scanner, "measure_file_lufs", measure):
+        self.log = io.StringIO()
+        with mock.patch.object(measuring, "measure_file_lufs", measure), contextlib.redirect_stderr(self.log):
             return scanner.scan_folders([str(self.music / r) for r in roots] or [str(self.music)], workers=1, db_path=str(self.box / "db"),
                                         status_path=str(self.box / "status"), miss_queue_path=str(self.box / "queue"), **options)
 
@@ -238,7 +243,7 @@ class LibraryTest(unittest.TestCase):
                 self.add("nas/deep/c/7.flac")
                 self.add("nas/deep/c/8.flac")
                 self.fails = {"nas/deep/c/8.flac": lambda: "timeout"} if end == "error" else {}
-                with mock.patch.object(scanner, "recompute_album_lufs", side_effect=KeyboardInterrupt if end == "killed" else scanner.recompute_album_lufs):
+                with mock.patch.object(measuring, "recompute_album_lufs", side_effect=KeyboardInterrupt if end == "killed" else measuring.recompute_album_lufs):
                     try:
                         self.scan(scope="missing")
                     except KeyboardInterrupt:
@@ -428,7 +433,7 @@ class LibraryTest(unittest.TestCase):
         self.fails = {"nas/deep/c/7.flac": lambda: "worker_io_error"}
         self.scan(scope="missing")
         self.fails, real = {}, store._fetch_album_row
-        with mock.patch.object(scanner, "recompute_album_lufs", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+        with mock.patch.object(measuring, "recompute_album_lufs", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             self.scan(scope="missing")  # measured, and not in the album yet
 
         def meanwhile(*args):
@@ -538,7 +543,7 @@ class LibraryTest(unittest.TestCase):
         """Killed, or with a database that is busy for long: an album has its old value until the new one is computed."""
         self.level = -13.0
         for stop in (KeyboardInterrupt, sqlite3.OperationalError):
-            real, calls = scanner.recompute_album_lufs, []
+            real, calls = measuring.recompute_album_lufs, []
 
             def busy(*args, **options):
                 calls.append(1)
@@ -546,9 +551,217 @@ class LibraryTest(unittest.TestCase):
                     raise stop("database is locked")
                 return real(*args, **options)
 
-            with self.subTest(stop=stop), mock.patch.object(scanner, "recompute_album_lufs", busy), self.assertRaises(stop):
+            with self.subTest(stop=stop), mock.patch.object(measuring, "recompute_album_lufs", busy), self.assertRaises(stop):
                 self.scan(force=True)
             self.assertEqual([self.stats(), self.lookup("nas/deep/c/0.flac")], [(10, 4), "album_hit"])
+
+    def failures(self):
+        """The list of the page, and what it is told of the last scan."""
+        db = str(self.box / "db")
+        return [(f["path"], f["reason"]) for f in progress.read_failures(db)], [progress.read_last(db)[key] for key in ("state", "failed", "error")]
+
+    def test_what_could_not_be_measured_is_listed_with_the_reason(self):
+        self.assertEqual(self.failures(), ([], ["done", 0, ""]))
+        self.fails = {"one/b/1.flac": lambda: "pcm_rc_1_0", "one/a/2.flac": lambda: "timeout", "one/a/0.flac": (self.music / "one/a/0.flac").unlink, "nas/deep/d/0.flac": lambda: "no_gating_blocks(I=None,TP=None)"}
+        got = self.scan(force=True)
+        self.assertEqual(self.failures(), ([("nas/deep/d/0.flac", "other"), ("one/a/0.flac", "changed"), ("one/a/2.flac", "timeout"), ("one/b/1.flac", "broken")], ["done", 4, ""]))
+        self.assertEqual([got["failed"], sorted(self.log.getvalue().splitlines())[-1]], [4, "Loudness scan: one/b/1.flac: pcm_rc_1_0"])
+        # A folder, a file in another one, and one that is measured in the same scan.
+        self.fails = {}
+        real_scandir, real_open = os.scandir, scanner_fs._open_safe_regular_under_root_ex
+
+        def refuse(path="."):
+            if str(path).endswith("/deep"):
+                raise OSError(errno.EIO, "no", str(path))
+            return real_scandir(path)
+
+        with mock.patch.object(os, "scandir", refuse), mock.patch.object(scanner_fs, "_open_safe_regular_under_root_ex",
+                                                                          lambda path, root: (None, errno.EIO) if path.endswith("one/b/0.flac") else real_open(path, root)):
+            self.assertEqual(self.scan(scope="missing")["failed"], 2)
+        self.assertEqual(self.failures(), ([("nas/deep", "unreadable"), ("one/b/0.flac", "unreadable")], ["done", 2, ""]))
+        with mock.patch.object(scanner, "_methods_for_file", side_effect=OSError(errno.EIO, "no")):
+            self.assertEqual(self.scan(scope="missing")["failed"], 9)
+        self.assertEqual(len(self.failures()[0]), 9)
+        self.scan(scope="missing")
+        self.assertEqual(self.failures(), ([], ["done", 0, ""]))
+
+    def test_every_error_has_its_reason(self):
+        for reason, codes in {
+            "changed": ("file_changed", "file_changed_during_scan", "unsafe_or_missing", "unsafe_after_scan", "not_a_regular_file"),
+            "unreadable": ("worker_io_error", "fd_stat_error", "discover_io_error", "probe_error:OSError"), "timeout": ("timeout",),
+            "broken": ("probe_rate_failed", "pcm_rc_1_0", "dsd_plus_rc_1_0", "dsd_sox_rc_0_1", "ffmpeg_dsd_rc_1_1"),
+            "other": ("no_gating_blocks(I=-70.0,TP=-inf)", "unavailable(I=-70.0,TP=None)", "dsd_plus_missing", "sox_dsd_missing", "dsd_plus_stat_error", "sox_dsd_stat_error",
+                      "ffmpeg_exec:[Errno 2]", "dsd_plus_exec:x", "dsd_sox_exec:x", "ffmpeg_dsd_exec:x", "unsupported_method:x", "measure_failed", "queue_read_error"),
+        }.items():
+            self.assertEqual({code: progress.reason_of(code) for code in codes}, dict.fromkeys(codes, reason))
+            for code in codes:
+                self.known = getattr(self, "known", set()) | {re.match(r"[a-z_]*[a-z]", code)[0].removesuffix("_rc")}
+        sources = "".join((SCRIPTS / f"hifi_lufs/{name}.py").read_text() for name in ("measure", "measuring"))
+        named = set(re.findall(r'(?:error=f?|err_code = |None, )"([a-z_]+[a-z])', sources)) - {"stopped"}
+        self.assertGreater(len(named), 20)
+        self.assertEqual({name.removesuffix("_rc") for name in named} - self.known, set())
+
+    def test_a_long_list_of_failures_is_cut(self):
+        """As when a share goes away. The number is still that of all."""
+        self.assertEqual(progress.MOST_FAILURES, 200)
+        self.fails = {name: lambda: "worker_io_error" for name in [f"{album}/{n}.flac" for album, tracks in ALBUMS.items() for n in range(tracks)]}
+        with mock.patch.object(progress, "MOST_FAILURES", 7):
+            self.assertEqual(self.scan(force=True)["failed"], 10)
+        listed = [path for path, _ in self.failures()[0]]
+        self.assertEqual([len(listed), listed, self.log.getvalue().count("\n"), self.failures()[1]], [7, sorted(listed), 7, ["done", 10, ""]])
+
+    def test_a_scan_that_cannot_go_on_says_why(self):
+        for change, error in ((lambda: self.scan("gone"), "root_unavailable"), (lambda: self.scan("gone", "one"), "root_unavailable")):
+            self.assertEqual([change()["state"], self.failures()[1]], ["failed", ["failed", 0, error]])
+        before = progress.read_last(str(self.box / "db"))["settled"]
+        with mock.patch.object(measuring, "upsert_track_lufs", side_effect=sqlite3.OperationalError("disk is full")), self.assertRaises(sqlite3.OperationalError):
+            self.scan(force=True)
+        self.assertEqual(self.failures()[1], ["failed", 0, "disk is full"])
+        self.assertEqual(json.loads((self.box / "status").read_text())["state"], "failed")
+        self.assertEqual(progress.read_last(str(self.box / "db"))["settled"], before)
+
+    def test_only_a_scan_that_looked_at_the_library_settles_what_was_missed(self):
+        db = str(self.box / "db")
+        for scope, state, settles in (("misses", "done", False), ("missing", "done", True), ("library", "done", True), ("missing", "stopped", True), ("missing", "failed", False)):
+            told = progress.Progress(str(self.box / "status"), db, scope, False, "x")
+            self.assertEqual(progress.read_last(db)["error"], "interrupted")  # until it has ended
+            told.doc["started_at"] = 7
+            told._settled = 3
+            told.end(state)
+            settled = progress.read_last(db)["settled"]
+            self.assertEqual(settled > 7 if state == "stopped" else settled == (7 if settles else 3), True, (scope, state, settled))
+
+    def test_the_second_folder_is_not_begun_after_a_stop(self):
+        """Nor is the track after the one that is measured, and the albums that are complete by then have their value."""
+        (self.box / "db").unlink()
+        stop = stopping.Stop()
+        self.fails = {"nas/deep/d/0.flac": lambda: setattr(stop, "asked", True)}
+        got = self.scan("nas", "one", stop=stop)
+        self.assertEqual([got["state"], self.measured[-1], got["measured"], got["failed"], self.stats()], ["stopped", "nas/deep/d/0.flac", 4, 0, (4, 1)])
+        self.assertEqual(self.failures(), ([], ["stopped", 0, ""]))
+
+    def test_a_stop_before_the_first_track_and_after_the_last(self):
+        early, late, later = stopping.Stop(), stopping.Stop(), stopping.Stop()
+        early()
+        self.assertEqual([self.scan(force=True, stop=early)["state"], self.measured], ["stopped", []])
+        self.fails = {"one/b/1.flac": late}
+        self.assertEqual([self.scan(force=True, stop=late)["state"], len(self.measured)], ["stopped", 10])
+        self.assertEqual([self.stats(), self.lookup("one/b/1.flac")], [(10, 4), "album_hit"])
+        self.fails, albums, real = {}, [], measuring.recompute_album_lufs
+
+        def compute(*args, **options):
+            albums.append(args[1])
+            if len(albums) == 5:  # each of the four was computed after its last track, and now they are once more
+                later()
+            return real(*args, **options)
+
+        with mock.patch.object(measuring, "recompute_album_lufs", compute):
+            self.assertEqual([self.scan(force=True, stop=later)["state"], len(albums)], ["stopped", 5])
+        self.assertEqual([self.stats(), self.scan(scope="missing")["reused"]], [(10, 4), 10])
+
+    def test_a_stop_does_not_wait_for_the_track(self):
+        stop = stopping.Stop()
+
+        def endless():
+            stop.programs.start(["sleep", "60"]).wait()
+            return "pcm_rc_-9_-9"
+
+        self.fails = {"nas/deep/d/0.flac": endless}
+        with mock.patch.object(measuring, "LOOK_SEC", 30.0):
+            threading.Timer(0.5, stop).start()
+            began = time.monotonic()
+            got = self.scan("nas/deep/d", force=True, stop=stop)
+        self.assertEqual([got["state"], got["measured"], got["failed"], self.measured], ["stopped", 0, 0, ["nas/deep/d/0.flac"]])
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertRaises(OSError, stop.programs.start, ["true"])
+
+    def test_how_far_a_scan_is(self):
+        """The tracks that are measured now and the time left, once a second at most and only when something is new."""
+        now, written, real = [100.0], [], progress.write_json
+        with mock.patch.object(progress, "time", mock.Mock(monotonic=lambda: now[0], time=lambda: now[0])), \
+                mock.patch.object(progress, "write_json", lambda path, data: written.append(path) or real(path, data)):
+            told = progress.Progress(str(self.box / "status"), str(self.box / "db"), "library", True, "x")
+            told.folder("/music")
+
+            def shown():
+                return json.loads((self.box / "status").read_text())
+
+            told.measuring([(f"/music/a/{n}.flac", 100) for n in range(10)], 1, True)
+            self.assertEqual([shown()[key] for key in ("state", "force", "current", "eta_sec")], ["running", True, [], None])
+            etas = []
+            for n in range(6):
+                told.started(n, f"/music/a/{n}.flac")
+                now[0] += 10
+                told.tell()
+                self.assertEqual(shown()["current"], [f"a/{n}.flac"])
+                told.took(f"/music/a/{n}.flac", 100, n != 4)  # one that could not be read in no time says nothing about the speed
+                told.finished(n)
+                now[0] += 2
+                told.tell()
+                etas.append(shown()["eta_sec"])
+            self.assertEqual(etas, [None, None, 77, 67, 44, 54])  # so many tracks at 34/3, 46/4, 46/4 and 70/5 seconds each, without the time since
+            written.clear()
+            for _ in range(20):
+                now[0] += 0.5
+                told.tell()
+            self.assertEqual(written, [])
+            for n in range(20):
+                now[0] += 0.25
+                told.started(n, f"/music/b/{n}.flac")
+                told.tell()
+            self.assertLessEqual(len(written), 5)
+            # Beside one that is not done yet, the same file measured in another way is one file. Other folders may hold more music.
+            told.measuring([(f"/music/b/{n}.flac", 100) for n in range(10)], 2, False)
+            told.started("one way", "/music/b/0.flac")
+            for n in range(9):
+                told.took(f"/music/b/{n}.flac", 100, True)
+            told.write()
+            self.assertEqual([shown()["current"], shown()["eta_sec"]], [[f"b/{n}.flac" for n in range(20)], None])
+            with contextlib.redirect_stderr(io.StringIO()):
+                told.fail("worker_io_error", os.fsdecode(b"/music/caf\xe9.flac"), "/music")  # a name that is no text, and the folder itself
+            told.end("done")
+            self.assertEqual([shown()["current"], shown()["eta_sec"], self.failures()[0]], [[], None, [("caf\ufffd.flac", "unreadable"), ("music", "unreadable")]])
+        self.assertLess((self.box / "status").stat().st_size, 600)
+
+    def test_the_time_left_is_known_only_in_the_last_folder(self):
+        with mock.patch.object(progress.Progress, "measuring", autospec=True, side_effect=progress.Progress.measuring) as told:
+            self.scan("nas", "one", force=True)
+        self.assertEqual([(len(call.args[1]), *call.args[2:]) for call in told.call_args_list], [(5, 1, False), (5, 1, True)])
+
+    def test_music_that_does_not_come_back_can_be_forgotten(self):
+        def forget():
+            conn = store.open_rw(str(self.box / "db"))
+            self.addCleanup(conn.close)
+            return missing.forget_missing(conn)
+
+        self.assertEqual([forget(), self.kept()], [0, (10, 4)])
+        (self.music / "one/a/2.flac").unlink()
+        shutil.rmtree(self.music / "nas")
+        self.scan(scope="missing")
+        before, others = store.count_cached_stats(str(self.box / "db")), self.sql("SELECT * FROM albums_lufs WHERE album_key LIKE '%/one/%'")
+        self.assertEqual([before["tracks"], before["missing"], self.kept()], [4, 6, (10, 4)])
+        self.assertEqual(forget(), 6)
+        self.assertEqual(store.count_cached_stats(str(self.box / "db")), before | {"missing": 0})
+        self.assertEqual([self.kept(), self.sql("SELECT * FROM albums_lufs")], [(4, 2), others])
+        for table in ("tracks_lufs", "lufs_variants", "lufs_blocks", "lufs_channels", "lufs_missing", "lufs_not_in_album"):
+            self.assertEqual(self.sql(f"SELECT path FROM {table} WHERE path LIKE '%/nas/%' OR path LIKE '%/a/2.flac'"), [], table)
+        self.assertEqual([self.lookup(f"one/{name}.flac") for name in ("a/0", "a/1", "b/0")], ["album_hit"] * 3)
+        self.assertEqual([self.scan(scope="missing")["queued"], forget()], [0, 0])
+
+    def test_how_loud_the_library_is(self):
+        self.assertEqual([store.count_cached_stats(str(self.box / "none"))[key] for key in ("median_lufs", "range_lufs")], [None, None])
+        for name, level in (("one/a/0", -20.04), ("one/a/1", -9.96), ("one/a/2", -12.0)):
+            self.sql("UPDATE lufs_variants SET track_lufs=? WHERE path LIKE ?", (level, f"%/{name}.flac"))
+        self.sql("UPDATE lufs_variants SET track_lufs=NULL WHERE path LIKE '%/one/b/%'")
+        self.sql("INSERT INTO lufs_variants SELECT path, 'pcm_v2_ar48000', size, mtime_ns, track_lufs, track_tp_dbtp, album_key, updated_at, raw_rate, dev, ino FROM lufs_variants "
+                 "WHERE path LIKE '%/one/a/1.flac'")  # counts once
+        got = store.count_cached_stats(str(self.box / "db"))
+        self.assertEqual([got["median_lufs"], got["range_lufs"]], [-14.0, [-20.0, -10.0]])
+        self.away("nas")
+        self.scan("one", "nas", scope="missing")
+        self.sql("UPDATE lufs_variants SET track_lufs=NULL WHERE path LIKE '%/one/b/%' OR path LIKE '%/one/a/2.flac'")
+        got = store.count_cached_stats(str(self.box / "db"))
+        self.assertEqual([got["median_lufs"], got["range_lufs"]], [-15.0, [-20.0, -10.0]])
 
     @unittest.skipUnless(hasattr(os, "SCHED_IDLE"), "needs Linux")
     def test_a_scan_takes_only_time_that_is_left_over(self):

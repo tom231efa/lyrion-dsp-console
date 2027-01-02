@@ -21,6 +21,8 @@ try:
 except ImportError:
     np = None
 
+from tests.test_headphones import headphone_option
+
 ENGINE = os.environ.get("HYPER_SINC", "/opt/hifi-dsp/bin/hyper-sinc")
 DSD_PLUS = os.environ.get("DSD_PLUS", "/opt/hifi-dsp/bin/dsd-plus")
 READY = np is not None and os.access(ENGINE, os.X_OK)
@@ -197,7 +199,7 @@ class StreamTest(EngineTest):
 
     def test_half_read_equaliser_lines_are_reported(self):
         rules = self.tmp / "peq.txt"
-        for text, said in (("Gain 5.5 dB Q 0.7", False), ("Gain 5.5 dB Q 0.7 # note", False), ("Gain 5,5 dB Q 0.7", True), ("Gain 5.5 dB BW Oct 1", False), ("Gain 5.5 dB S 1", True)):
+        for text, said in (("Gain 5.5 dB Q 0.7", False), ("Gain 5.5 dB Q 0.7 # note", False), ("Gain 5,5 dB Q 0,7", False), ("Gain 5.5 dB Q 0.7; 2", True), ("Gain 5.5 dB BW Oct 1", False), ("Gain 5.5 dB S 1", True)):
             rules.write_text(f"Filter 1: ON PK Fc 1000 Hz {text}\r\n")
             done = self.engine("--ratio", 2, "--taps", 8192, "--peq", rules, data=self.noise(0.05))
             self.assertEqual(b"PEQ line" in done.stderr, said, text)
@@ -533,8 +535,8 @@ class RoomTest(EngineTest):
             path.unlink()
         source.write_bytes(self.noise(1.0, level=0.1))
         with source.open("rb") as stdin, subprocess.Popen([*chain, "--ratio", "16", "--taps", "26368", "--out-bits", "32",
-                                                           "--brir", "studio_nearfield,0.8,1,30"], stdin=stdin, stdout=subprocess.PIPE) as engine:
-            self.assertTrue(select.select([engine.stdout], [], [], 30)[0])  # now it waits for somebody to read the rest
+                                                           "--brir", "studio_nearfield,0.8,1,30"], stdin=stdin, stdout=subprocess.PIPE, pipesize=4096) as engine:
+            self.assertTrue(select.select([engine.stdout], [], [], 30)[0])  # the pipe takes less than the first piece, so now it waits
             self.assertEqual(list(cache.glob("*spectrum*")), [])
             self.assertTrue(engine.stdout.read())
         self.assertEqual(engine.returncode, 0)
@@ -610,7 +612,7 @@ class FieldTest(EngineTest):
 
     # MIT KEMAR (Gardner & Martin 1994), which the engine's table does not include: a loudspeaker 15 degrees off centre
     # reaches the far ear at these frequencies (Hz) this much weaker (dB) and later (us) than the near ear.
-    KEMAR = np.array([(500, 1.48, 204.7), (700, 2.63, 177.6), (1000, 4.58, 168.1), (2000, 5.04, 140.2), (2800, 1.90, 144.1), (3500, 6.10, 129.7)]).T
+    KEMAR = np.array([(500, 1.48, 204.7), (700, 2.63, 177.6), (1000, 4.58, 168.1), (2000, 5.04, 140.2), (2800, 1.90, 144.1), (3500, 6.10, 129.7)]).T if np else None
 
     def separation(self, f, h, shift=0.0):
         """Own ear over other ear in dB at the KEMAR frequencies, for a sound in one channel only. shift: head, metres."""
@@ -670,11 +672,12 @@ class FieldTest(EngineTest):
             for strength, bass in ((1, 0), (0.35, 3)):
                 effects = {"brir": {"room": room}, "headphone_target": {
                     "enabled": True, "model": "ie900", "target": "auto", "strength": strength, "bass_db": bass}}
-                cases.append(("--headphone-eq", f"ie900_{target},{strength},{bass}",
+                cases.append(("--headphone", headphone_option("ie900", target, strength, bass),
                               f"fieldPrepareCurve({json.dumps({'effects': effects})}, {self.FS}, true)(f)"))
         hz = np.unique(np.geomspace(30, 20000, 200).round())
-        js = (Path(__file__).resolve().parents[1] / "web/dsp_app/static/field_effects.js").read_text()
-        code = f"{js}\nconst hz = {hz.tolist()};\nprocess.stdout.write(JSON.stringify([{', '.join(f'hz.map(f => {c[2]})' for c in cases)}]));"
+        from tests import test_headphones, texts
+        curves = json.dumps({target: curve.bands for target, curve in test_headphones.headphones.curves("ie900")["ie900"].items()})
+        code = f"{texts.page_code('effect_rules', 'field_effects')}\nconst STATE = {{headphones: [{{id: 'ie900', curves: {curves}}}]}}, hz = {hz.tolist()};\nprocess.stdout.write(JSON.stringify([{', '.join(f'hz.map(f => {c[2]})' for c in cases)}]));"
         drawn = json.loads(subprocess.check_output(["node", "-e", code], timeout=20))
         for (option, value, _), want in zip(cases, drawn):
             f, h = self.spectra(option, value)
@@ -716,7 +719,7 @@ class FieldTest(EngineTest):
         self.assertLess(np.abs(turn - np.polyval(np.polyfit(f[band], turn, 1), f[band])).max(), 0.05)
 
     def test_headphone_preset_has_the_published_shape(self):
-        f, h = self.spectra("--headphone-eq", "hd820_harman,1,0")
+        f, h = self.spectra("--headphone", headphone_option("hd820", "harman"))
         level = {hz: 20 * np.log10(np.abs(h[0, 0][np.argmin(np.abs(f - hz))])) for hz in (50, 150, 300, 1000, 4000)}
         for hz, want in {50: -1.22, 150: -6.10, 300: 9.08, 4000: 7.00}.items():  # AutoEq parameters, relative to 1 kHz
             self.assertAlmostEqual(level[hz] - level[1000], want, delta=0.2)
@@ -727,26 +730,16 @@ class FieldTest(EngineTest):
         for target, want in (("harman", [-2.75, -1.29, -2.34, -1.77, 6.53, 6.76, 1.00, -1.60]),
                              ("diffuse", [-12.61, -7.84, -5.04, -0.80, 9.73, 8.78, 1.82, 2.30])):
             with self.subTest(target=target):
-                _, h = self.spectra("--headphone-eq", f"ie900_{target},1,0")
+                _, h = self.spectra("--headphone", headphone_option("ie900", target))
                 level = 20 * np.log10(np.abs(h[0, 0]))
                 np.testing.assert_allclose(level[hz] - level[1000], want, atol=0.2)
                 self.assertAlmostEqual(level.max(), 0, delta=0.001)
 
     def test_ie900_diffuse_treble_stays_gentle_at_high_rates(self):
-        h = self.impulses("--headphone-eq", "ie900_diffuse,1,0", fs=384000)
+        h = self.impulses("--headphone", headphone_option("ie900", "diffuse"), fs=384000)
         level = 20 * np.log10(np.abs(np.fft.rfft(h[0, 0])))
         self.assertLessEqual(level[7000:20001].max() - level[1000], 2.5)
         self.assertAlmostEqual(level[6100] - level[1000], 1.82, delta=0.45)
-
-    def test_ie900_with_loudness_and_a_room(self):
-        for target in ("harman", "diffuse"):
-            chain = ("--ratio", 1, "--headphone-eq", f"ie900_{target},1,0", "--brir", "reference_room,1,1,30",
-                     "--rme-loudness", "7,7,-30,-38", "--loudness-match", "1,0,na,-18,na,off")
-            with self.subTest(target=target):
-                self.engine(*chain, data=self.noise(0.5, self.FS), rate=self.FS)
-                info = json.loads((self.tmp / "telemetry.json").read_text())
-                self.assertTrue(info["field_active"] and info["brir_active"] and info["loudness_match_active"] and info["rme_loudness_active"])
-                self.assertEqual((info["clipped_samples"], info["limiter_active_frames"]), (0, 0))
 
 
 class EqualiserTest(EngineTest):

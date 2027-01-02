@@ -9,6 +9,7 @@ import unittest
 
 from tests import test_engine
 from tests.test_engine import FULL, np
+from tests.test_headphones import headphone_option
 
 ACOUSTIC, ORTHO, RADIO = MODELS = ("acoustic_1910", "orthophonic_1926", "radiogram_1938")
 NEEDLES = ("soft", "medium", "loud")
@@ -118,7 +119,7 @@ class ShellacTest(test_engine.EngineTest):
     def test_amplifiers_room_and_automatic_gain(self):
         chain = ("--neve-1073", "0.45,1", "--pultec", "60,4,2,8000,3,5,10000,0",
                  "--tube-300b", "0.5,1", "--pass-h2", "1,neg", "--otl-hd820", "43,50",
-                 "--headphone-eq", "hd820_harman,1,0", *MATCH)
+                 "--headphone", headphone_option("hd820", "harman"), *MATCH)
         for more in (("--brir", "studio_nearfield,1,1,30"), ("--crossfeed", "low")):
             with self.subTest(more):
                 y = self.play(tone(597, -20, 0.24), *chain, *more, noise=1, crackle=1, wow=1)
@@ -204,7 +205,7 @@ class ShellacTest(test_engine.EngineTest):
         cases = [(model, needle, rate) for model in MODELS for needle in NEEDLES for rate in (44100, 96000)]
         code = f"""
         const at = {hz.tolist()};
-        if (shellacPrepare(44100)(1000) || shellacPrepare(44100, {{enabled:false}})(50)) throw Error();
+        if (shellacPrepare(44100, {{enabled:false}})(50)) throw Error();
         process.stdout.write(JSON.stringify({json.dumps(cases)}.map(([model,needle,rate]) =>
             at.map(shellacPrepare(rate, {{enabled:true, model, needle}})))));
         """

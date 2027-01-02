@@ -9,6 +9,7 @@ import re
 import shutil
 import unittest
 
+from tests.test_effect_schema import validation, web_constants
 from tests.test_live_text import live_api, page
 
 A, B = "02:00:00:00:00:0a", "02:00:00:00:00:0b"
@@ -19,7 +20,7 @@ CONFIG = {"version": 15, "default_preset": "p", "device_bindings": {A: "q"}, "de
 OPEN = """
     const kept = {...stored}, said = [], server = {state: {config: JSON.parse(JSON.stringify(config)), config_digest: 'one', players: [], player_caps: {}, effects_catalog: []}};
     Object.defineProperty(globalThis, 'sessionStorage', {configurable: true, value: {getItem: k => kept[k] ?? null, setItem(k, v) { kept[k] = v; }, removeItem(k) { delete kept[k]; }}});
-    for (const name of ['renderAll', 'renderPresetBar', 'renderPresetEditor', 'renderDevicesTab', 'updateTabIndicator', 'startLiveMonitor', 'fetchBrirFiles', 'fetchLufsStatus']) globalThis[name] = () => {};
+    for (const name of ['renderAll', 'renderPresetBar', 'renderPresetEditor', 'renderDevicesTab', 'updateTabIndicator', 'startLiveMonitor', 'fetchBrirFiles']) globalThis[name] = () => {};
     globalThis.toast = (msg, bad = false) => said.push([msg, bad]);
     globalThis.CSS = {escape: x => x};
     globalThis.fetch = async (url, request) => {
@@ -45,12 +46,13 @@ class PageStateTest(unittest.TestCase):
             await wait(330);
             return kept;
         }""", CONFIG, {})
+        self.assertEqual(json.loads(stored["hifi_dsp_draft_v1"])["headroom"], [])  # without it the console of 1.4.2 does not open
         reopen = "async (config, stored, change) => {" + OPEN + """
             const own = STATE => [STATE.config.presets.p.effects.pass_h2.enabled, STATE.config.presets.p.headroom_db, Object.keys(STATE.config.device_bindings).length];
             (0, eval)('(' + change + ')')(server);
             load('app_controller.js'); await wait(10);
             if (server.down) { server.down = false; await refreshState(false); }
-            const seen = [own(STATE), ACTIVE_PRESET, PRESET_HEADROOM_MODE.get('p')?.mode ?? '', DIRTY, said.map(x => x[0])];
+            const seen = [own(STATE), ACTIVE_PRESET, STATE.config.presets.p.headroom_auto ?? '', DIRTY, said.map(x => x[0])];
             await wait(330);
             seen.push(Boolean(draft())); await refreshState(false); seen.push(draft(), own(STATE), DIRTY);
             return seen;
@@ -58,9 +60,9 @@ class PageStateTest(unittest.TestCase):
         edited, plain, lost = [True, -4.5, 2], [False, 0, 1], "设置在此期间已更改，未保存的更改无法恢复"
         gone = [None, plain, False]
         for change, wanted in (
-                ("server => {}", [edited, "p", "auto", True, [], True, *gone]),
+                ("server => {}", [edited, "p", True, True, [], True, *gone]),
                 # The first answer never came; "Recheck" opens the page.
-                ("server => { server.down = true; }", [edited, "p", "auto", True, None, True, *gone]),
+                ("server => { server.down = true; }", [edited, "p", True, True, None, True, *gone]),
                 ("server => { server.state.config_digest = 'two'; }", [plain, "p", "", False, [lost], False, *gone])):
             with self.subTest(change):
                 got = page(reopen, CONFIG, stored, change)
@@ -69,6 +71,34 @@ class PageStateTest(unittest.TestCase):
                     got[4] = None
                 self.assertEqual(got, wanted)
         self.assertEqual(page(reopen, CONFIG, {"hifi_dsp_draft_v1": "{ broken"}, "server => {}")[3:5], [False, []])
+
+    def test_headroom_set_by_hand_stays(self):
+        """0 dB as well, when the last effect goes off and one comes on again. Set to 0 dB while none is on, it is automatic again."""
+        run = "async (config, stored, jobs) => {" + OPEN + """
+            load('app_controller.js'); await wait(10); prompt = () => 'Copy';
+            const field = {value: '0', type: 'number', dataset: {input: 'preset-headroom', change: 'preset-headroom'}, closest: () => field};
+            const act = {on: () => setEffectField('pass_h2', 'enabled', true), off: () => setEffectField('pass_h2', 'enabled', false), copy: createPreset, polarity: () => setEffectField('phase_invert', 'enabled', true), type: () => on.input.forEach(f => f({target: field})),
+                half: () => { for (const value of ['-3', '']) { field.value = value; act.type(); } on.change.forEach(f => f({target: field})); }};
+            const step = name => { (act[name] ?? (() => setPresetHeadroom(name)))(); const p = STATE.config.presets[ACTIVE_PRESET]; return [p.headroom_db, p.headroom_auto ?? null]; }, done = [];
+            for (const [config, preset, steps] of jobs) {
+                server.state.config = config; setDirty(false); await refreshState(true); ACTIVE_PRESET = preset;
+                done.push([steps.map(step), STATE.config, ACTIVE_PRESET]);
+            }
+            return done;
+        }"""
+        auto, usual, own, kept, typed = [-4.5, True], [0, None], [0, None], [0, False], [-4.5, None]
+        cases = [(["on", "off", "on"], [auto, usual, auto]), (["on", 0, "off", "on", "off"], [auto, own, kept, own, kept]),
+                 (["on", 0, "off", "copy", "on"], [auto, own, kept, kept, own]), (["on", 0, "off", 0, "on"], [auto, own, kept, usual, auto]),
+                 (["on", 0, "off", "type", "on"], [auto, own, kept, usual, auto]), (["on", -4.5, "off", "on"], [auto, typed, typed, typed]),
+                 (["polarity", "on"], [usual, auto]), (["on", 0, "off", "half", "on"], [auto, own, kept, kept, own]), (["on", "half", "off"], [auto, auto, usual])]
+        self.assertEqual([seen for seen, *_ in page(run, CONFIG, {}, [[CONFIG, "p", steps] for steps, _ in cases])], [wanted for _, wanted in cases])
+        # The same when every step is saved and the page opened anew for the next.
+        at = [(CONFIG, "p")] * len(cases)
+        for i in range(5):
+            jobs = [[*at[n], steps[i:i + 1]] for n, (steps, _) in enumerate(cases)]
+            for n, (seen, config, preset) in enumerate(page(run, CONFIG, {}, jobs)):
+                self.assertEqual(seen, cases[n][1][i:i + 1], (cases[n][0], i))
+                at[n] = validation.validate_and_sanitize_config(config, web_constants.DEFAULT_EFFECTS_CATALOG["effects"]), preset
 
     def test_page_works_without_storage(self):
         self.assertEqual(page("async (config, stored) => {" + OPEN + """
@@ -293,9 +323,9 @@ class PageStateTest(unittest.TestCase):
             const slider = {value: '1', dataset: {input: 'fx-float-slide', fx: 'pass_h2', key: 'level_pct', fmt: 'pct2'}, closest: s => (s === '.mojo-row' ? null : slider),
                 dispatchEvent: () => fire('input')};
             const fire = (name, more) => on[name].forEach(f => f({target: slider, ...more}));
-            for (const [pointerType, end, dirty] of [['touch', 'pointercancel', false], ['touch', 'pointerup', false], ['mouse', 'pointercancel', false], ['touch', 'pointercancel', true]]) {
+            for (const [pointerType, end, dirty, to = '3'] of [['touch', 'pointercancel', false], ['touch', 'pointerup', false], ['mouse', 'pointercancel', false], ['touch', 'pointercancel', true], ['touch', 'pointercancel', false, '0']]) {
                 st.level_pct = 1; slider.value = '1'; setDirty(dirty); const rev = EDIT_REV;
-                fire('pointerdown', {pointerType}); slider.value = '3'; fire('input'); fire(end); seen.push([st.level_pct, slider.value, DIRTY, EDIT_REV === rev]);
+                fire('pointerdown', {pointerType}); slider.value = to; fire('input'); fire(end); seen.push([st.level_pct, slider.value, DIRTY, EDIT_REV === rev]);
             }
             fire('pointercancel'); seen.push(st.level_pct);
             // The settings are saved while the finger is down: the server has the value that is taken back.
@@ -305,7 +335,7 @@ class PageStateTest(unittest.TestCase):
             setDeviceMaxRate('02:00:00:00:00:0a', '96000'); await saving; await wait(20);
             seen.push([STATE.config.presets.p.effects.pass_h2.level_pct, STATE.config.device_max_rates, DIRTY, server.state.config.presets.p.effects.pass_h2.level_pct]); return seen;
         }""", CONFIG, {})
-        self.assertEqual(got, [[1, "1", False, True], [3, "3", True, False], [3, "3", True, False], [1, "1", True, False], 1, [1, {A: 96000}, True, 3]])
+        self.assertEqual(got, [[1, "1", False, True], [3, "3", True, False], [3, "3", True, False], [1, "1", True, False], [1, "1", False, True], 1, [1, {A: 96000}, True, 3]])
 
     def test_errors_stay_long_enough_to_be_read(self):
         self.assertEqual(page("""() => { const times = []; globalThis.setTimeout = (f, ms) => times.push(ms); toast('a'); toast('b', true); return times; }"""), [3600, 10000])
@@ -334,9 +364,13 @@ class PageStateTest(unittest.TestCase):
             const tel = {loudness_match_active: true, loudness_track_mode: 'album', loudness_track_gain_db: -3};
             for (const more of [{loudness_cache: 'hit'}, {loudness_cache: 'miss', loudness_clip_capped: true}, {loudness_cache: 'unavailable'}, {loudness_track_mode: 'off', loudness_cache: 'miss'}])
                 seen.push([liveGainText({...tel, ...more}).replace('\\u00a0', ' '), liveGainBadges({...tel, ...more})]);
-            return [...seen, figured];
+            const why = ['track_miss', 'db_missing', 'album_incomplete', 'track_unavailable', 'db_error:DatabaseError', 'cue_slice', 'declip_unmeasured'].map(reason => liveGainBadges({...tel, loudness_cache: 'miss', loudness_miss_reason: reason}));
+            return [...seen, why, figured];
         }""")
         self.assertEqual([figures[:1] if figures[0] else figures for figures in got.pop()], [[False, "-3.0\u00a0dB", "-1.0\u00a0dBFS", "9.0×"], *[[False, "—", "—", "—"]] * 3, *[[True]] * 3])
+        self.assertEqual([re.sub(r'<span class="badge "(?:[^>]*title="([^"]*)")?[^>]*>([^<]+)</span>', r"\2: \1", badges) for badges in got.pop()],
+                         [*["缺少响度数据: 此曲目的响度尚未测量"] * 2, "缺少响度数据: 此专辑的响度数据不完整", "缺少响度数据: 此曲目无法测出响度", "缺少响度数据: 未能读取响度数据",
+                          "未对齐: CUE 分轨不进行响度对齐", "削波重建后未测量: "])
         # Playing through the DSP is the usual state, of which nothing is said.
         self.assertEqual([x[:2] + x[3:] for x in got[:8]], [["", "badge ok", "p"]] * 2 + [["已暂停", "badge ", "p"], ["原码直通", "badge ok", "p"], ["已暂停", "badge ", "p"]]
                          + [["未处理", "badge ", ""]] * 2 + [["待机", "badge ", ""]])

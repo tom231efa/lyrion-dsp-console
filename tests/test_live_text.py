@@ -6,6 +6,8 @@ every effect by itself and without upsampling, and the signal chain of the prese
 """
 
 import asyncio
+import contextvars
+import itertools
 import json
 import os
 from pathlib import Path
@@ -18,11 +20,12 @@ import unittest
 from unittest import mock
 
 from tests import test_pipeline
-from tests.test_effect_schema import effect_defaults, web_constants
+from tests.test_effect_schema import USUAL, web_constants
 from tests.test_engine import DSD_READY, np, one_bit, write_dsf
 
 try:
     from dsp_app import api, i18n, live_api, lms_bridge, presets
+    from hifi_pipeline import headphones, modulators
 except ImportError:
     live_api = None
 
@@ -36,6 +39,7 @@ window.self = window.top = window;
 const blank = () => ({dataset: {}, style: {}, classList: {add() {}, toggle() {}}, querySelectorAll: () => [], addEventListener() {}, setAttribute() {}, removeAttribute() {}});
 global.document = {...blank(), addEventListener, body: blank(), getElementById: id => elements[id] ??= blank()};
 global.load = name => vm.runInThisContext(fs.readFileSync(`${process.argv[1]}/${name}`, 'utf8'));
+vm.runInThisContext(`const RULES = ${process.argv[4]}`);
 process.argv[3].split(' ').forEach(load);
 const run = vm.runInThisContext(`(${process.argv[2]})`);
 (async () => console.log(JSON.stringify(await run(...JSON.parse(fs.readFileSync(0, 'utf8'))))))();"""
@@ -43,7 +47,8 @@ const run = vm.runInThisContext(`(${process.argv[2]})`);
 
 def page(function, *data, lang="zh_CN"):
     scripts = (*([f"{lang}.js"] if lang != "en" else []), *api.JS_BUNDLE_ORDER[:-1])
-    done = subprocess.run(["node", "-e", PAGE, str(STATIC), function, " ".join(scripts)], input=json.dumps(data).encode(), capture_output=True)
+    rules = contextvars.copy_context().run(lambda: (i18n.use(lang), api.page_rules())[1])
+    done = subprocess.run(["node", "-e", PAGE, str(STATIC), function, " ".join(scripts), rules], input=json.dumps(data).encode(), capture_output=True)
     if done.returncode:
         raise AssertionError(done.stderr.decode())
     return json.loads(done.stdout)
@@ -93,6 +98,18 @@ def catalog_in(lang):
 
 
 CATALOG = catalog_in("zh_CN") if live_api else []
+
+
+def shipped_headphones():
+    """The target curves as the page has them from /api/state."""
+    out = []
+    for model, curves in headphones.curves().items():
+        told = dict(re.findall(r"^(name|short|order) (.+)$", Path(next(iter(curves.values())).path).read_text("utf-8"), re.M))
+        out.append((int(told.pop("order")), {"id": model, **told, "group": "", "own": False, "curves": {t: curve.bands for t, curve in curves.items()}}))
+    return [h for _, h in sorted(out, key=lambda entry: entry[0])]
+
+
+HEADPHONES = shipped_headphones() if live_api else []
 # Settings that are heard, and what the page says when that is not the name of the effect.
 EFFECTS = {
     "wta_upsampler": ({"taps": 1048576}, "1M P20"), "chord_voicing": ({}, None), "dsd_plus": ({}, None), "declip_restore": ({}, "削波重建"),
@@ -116,10 +133,10 @@ class LiveTextTest(unittest.TestCase):
         i18n.use("zh_CN")
         self.addCleanup(i18n.use, "en")
 
-    def played(self, effects, *options, out="flc", path=None, max_rate=768000, headroom_db=-4.5, stdout=subprocess.DEVNULL, mode="play"):
+    def played(self, effects, *options, out="flc", path=None, max_rate=768000, headroom_db=-4.5, stdout=subprocess.DEVNULL, mode="play", player="02:00:00:00:00:01"):
         """Route and telemetry of a conversion as the panel's server passes them on."""
         path = path or self.track("song", test_pipeline.PipelineJoinTest.recording(0.3, self.RATE))
-        effects = {fid: {**effect_defaults.EFFECT_DEFAULTS.get(fid, {}), **st, "enabled": True} for fid, st in effects.items()}
+        effects = {fid: {**USUAL.get(fid, {}), **st, "enabled": True} for fid, st in effects.items()}
         preset = {"name": "p", "headroom_db": headroom_db, "headroom_auto": headroom_db == -4.5, "effects": effects}
         (self.box / "profiles.json").write_text(json.dumps({"version": web_constants.CURRENT_PROFILE_VERSION, "default_preset": "p", "presets": {"p": preset}}))
         route_id, stream_id = os.urandom(16).hex(), os.urandom(16).hex()
@@ -127,10 +144,10 @@ class LiveTextTest(unittest.TestCase):
         subprocess.run(**{**call, "stdout": stdout}, stderr=subprocess.PIPE, check=True)
         kind = "dsf" if path.suffix == ".dsf" else "flc"
         song = {"id": "1", "url_sha": "", "type": kind, "samplerate": 0, "samplesize": 16, "index": 0}
-        told = {"epoch": "e", "generation": 1, "track_id": "1", "kind": "hyper", "format": out, "in_type": kind, "preset_id": "p", "route_id": route_id, "stream_id": stream_id}
+        self.told = told = {"client": "02:00:00:00:00:01", "epoch": "e", "generation": 1, "track_id": "1", "kind": "hyper", "format": out, "in_type": kind, "preset_id": "p", "route_id": route_id, "stream_id": stream_id}
         with mock.patch.object(web_constants, "PLAYER_CAPS_FILE", self.box / "caps.json"):
             route, telemetry, _fresh, _age, reason = live_api._merge_live_telemetry(
-                "02:00:00:00:00:01", mode, song, {"live_route": told}, None, int(time.time() * 1000), int(time.monotonic() * 1000))
+                player, mode, song, {"live_route": told}, None, int(time.time() * 1000), int(time.monotonic() * 1000))
         self.assertIsNotNone(telemetry, reason)
         return route, telemetry
 
@@ -160,6 +177,15 @@ class LiveTextTest(unittest.TestCase):
         self.assertEqual(self.texts([self.played(dip), self.played({**dip, "otl_hd820": {}})]), ["耳机目标曲线", "OTL 胆机耳放 · 耳机目标曲线"])
         self.assertEqual(self.texts([several], catalog=None), [""])  # until the page has the names
 
+    def test_a_stream_is_found_when_another_player_goes_on_with_it(self):
+        second = "02:00:00:00:00:02"
+        self.assertEqual(self.texts([self.played({"tube_300b": {}}, player=second)]), ["WE 300B 单端三极管"])
+        with mock.patch.object(web_constants, "PLAYER_CAPS_FILE", self.box / "caps.json"):
+            read = live_api._read_live_disk_bundle({second: {"live_route": self.told}}, self.box)[0]
+            self.assertEqual([(key, bool(files[0]), bool(files[2])) for key, files in read.items()], [(("020000000001", self.told["stream_id"]), True, True)])
+            self.assertEqual(lms_bridge._running_route(second, {"live_route": self.told})["route_id"], self.told["route_id"])
+            self.assertEqual(lms_bridge._running_route(second, {"live_route": {**self.told, "client": ""}}), {})
+
     def test_the_engine_takes_camilladsp_for_a_room_correction(self):
         room = {"room_conv_active": True}
         self.assertEqual(self.texts([({"unreported_effects": more}, room) for more in ([], ["camilladsp"])]), ["房间声学校准", "CamillaDSP 扩展"])
@@ -176,7 +202,7 @@ class LiveTextTest(unittest.TestCase):
             self.assertEqual(live_api.filter_styles.with_title(telemetry, route)["window_name"], want)
             asked = {"players": {"players_loop": [{"playerid": "02:00:00:00:00:01", "connected": 1}]}, "status": {"mode": "play"}}
             with (mock.patch.object(live_api, "_rpc_call", mock.AsyncMock(side_effect=lambda _sess, _who, cmd, **_: asked[cmd[0]])),
-                  mock.patch.object(live_api, "_read_live_disk_bundle", return_value=({}, {}, {}, "", {}, False)),
+                  mock.patch.object(live_api, "_read_live_disk_bundle", return_value=({}, {}, "", {}, False)),
                   mock.patch.object(live_api, "_merge_live_telemetry", return_value=(route, telemetry, True, 0, "ok"))):
                 self.assertEqual(asyncio.run(live_api._collect_live_snapshot(None))["players"][0]["telemetry"]["window_name"], want)
 
@@ -200,7 +226,7 @@ class LiveTextTest(unittest.TestCase):
                 for cap in (768000, 192000):
                     with self.subTest(rate=rate, cap=cap, effects=effects):
                         route, telemetry = self.played(effects, out="wav", path=path, max_rate=cap)
-                        own = {fid: {**effect_defaults.EFFECT_DEFAULTS.get(fid, {}), **st, "enabled": True} for fid, st in effects.items()}
+                        own = {fid: {**USUAL.get(fid, {}), **st, "enabled": True} for fid, st in effects.items()}
                         said, chain, capped = page("""(catalog, effects, cap, route, tel) => {
                             STATE = {effects_catalog: catalog, player_caps: {m: {max_rate: cap}}, config: {}};
                             ACTIVE_PRESET = 'p'; PLAYING_SOURCE = {preset: 'p', mac: 'm', rate: route.dec_rate};
@@ -215,6 +241,26 @@ class LiveTextTest(unittest.TestCase):
                 (self.box / "cache").rename(Path(expired) / "cache")
                 (self.box / "cache").mkdir()
 
+    def test_signal_chain_of_all_channels(self):
+        """They are sent as FLAC, which ends at 384 kHz, whatever the preset asks for. Clipping is repaired in stereo tracks only."""
+        mac = "02:00:00:00:00:01"
+        (self.box / "caps.json").write_text(json.dumps({mac: {"max_rate": 768000, "group_max_rate": 768000, "channels": 8, "group_channels": 8, "sync_members": [mac]}}))
+        for rate in (44100, 48000, 47952):  # no multiple of the last one fits into FLAC
+            path = self.box / f"{rate}.flac"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"anoisesrc=r={rate}:a=0.1:d=0.1", "-ac", "6", str(path)], check=True)
+            for mode, cap in itertools.product(("pcm192", "pcm768", "dsd256", "dsd512"), (768000, 192000)):
+                with self.subTest(rate=rate, mode=mode, cap=cap):
+                    effects = {"wta_upsampler": {**USUAL["wta_upsampler"], "mode": mode, "taps": 262144, "enabled": True}, "declip_restore": {"enabled": True}}
+                    route, _telemetry = self.played(effects, path=path, max_rate=cap)
+                    chain = page("""(catalog, effects, cap, route, samplerate) => {
+                        STATE = {effects_catalog: catalog, player_caps: {m: {max_rate: cap}}, config: {}}; ACTIVE_PRESET = 'p'; updateSignalChainDom = renderCurveSvg = () => {};
+                        patchLiveDom({players: [{id: 'm', name: 'P', mode: 'play', connected: true, track: {id: 1, type: 'flc', samplerate, channels: 6}, route}]});
+                        return computeActiveChain({effects});
+                    }""", CATALOG, effects, cap, route, rate)
+                    limit = "（播放器上限 192k）" if cap == 192000 and mode != "pcm192" else ""
+                    made = f"262k P20 · {route['out_rate'] / 1000:g}k" if route["out_rate"] > rate else "48.0k"
+                    self.assertEqual([route["surround"], chain], ["discrete", [made + limit]])
+
     def test_gain_and_what_it_is_made_of(self):
         """The total is the level of the output against that of the file where the chart has 0 dB."""
         path = self.box / "tone.wav"
@@ -225,7 +271,7 @@ class LiveTextTest(unittest.TestCase):
             with self.subTest(effects):
                 with (self.box / "out.wav").open("wb") as heard:
                     _route, telemetry = self.played(effects, out="wav", path=path, stdout=heard)
-                own = {fid: {**effect_defaults.EFFECT_DEFAULTS.get(fid, {}), "enabled": True} for fid in effects}
+                own = {fid: {**USUAL.get(fid, {}), "enabled": True} for fid in effects}
                 total, text = page("""(tel, effects) => [liveTotalGain(tel) + fieldPrepareCurve({effects}, 44100)(1000),
                     liveGainText(tel).replaceAll('\\u00a0', ' ')]""", telemetry, own)
                 self.assertAlmostEqual(total, level(self.box / "out.wav") - level(path), delta=0.25)
@@ -270,14 +316,14 @@ class LiveTextTest(unittest.TestCase):
         self.assertEqual(notes, ["", "1 kHz", "", "44.1k 预览", "1 kHz", "44.1k 预览", "", "1 kHz", ""])
 
     def test_ie900_replaces_the_hd820_dip_with_the_automatic_target(self):
-        target, card, chain, models, notes, notice = page("""async catalog => {
+        target, card, chain, models, notes, notice = page("""async (catalog, headphones) => {
             const hp = {enabled: true, model: 'hd820', target: 'chamber', strength: 0.5};
             const p = {headroom_db: -4.5, effects: {headphone_target: hp}};
             const config = {default_preset: 'p', presets: {p}};
             for (const name of ['renderAll', 'renderPresetBar', 'renderPresetEditor', 'renderDevicesTab', 'toast',
-                                'hideRecoveryBanner', 'updateTabIndicator', 'startLiveMonitor', 'fetchBrirFiles', 'fetchLufsStatus'])
+                                'hideRecoveryBanner', 'updateTabIndicator', 'startLiveMonitor', 'fetchBrirFiles'])
                 globalThis[name] = () => {};
-            globalThis.fetch = async () => ({ok: true, json: async () => ({config, effects_catalog: catalog})});
+            globalThis.fetch = async () => ({ok: true, json: async () => ({config, effects_catalog: catalog, headphones})});
             load('app_controller.js');
             await new Promise(done => setImmediate(done));
             const item = catalog.find(c => c.id === 'headphone_target');
@@ -286,8 +332,8 @@ class LiveTextTest(unittest.TestCase):
             setEffectField('headphone_target', 'model', 'ie900');
             const card = renderEffectBody(item, hp);
             const notes = [item.vendor, item.official_desc];
-            return [hp, card, computeActiveChain(p), Object.values(HEADPHONE_MODELS), notes, notice];
-        }""", CATALOG)
+            return [hp, card, computeActiveChain(p), headphones.map(h => h.short), notes, notice];
+        }""", CATALOG, HEADPHONES)
         self.assertEqual(target, {"enabled": True, "model": "ie900", "target": "auto", "strength": 0.5})
         self.assertIn('value="ie900" selected', card)
         self.assertNotIn('value="chamber"', card)
@@ -301,12 +347,12 @@ class LiveTextTest(unittest.TestCase):
     def test_whole_page_in_both_languages(self):
         config = json.loads(json.dumps(presets.DEFAULT_CONFIG))
         for preset in config["presets"].values():
-            preset["effects"] = {fid: {**effect_defaults.EFFECT_DEFAULTS.get(fid, {}), **st} for fid, st in preset["effects"].items()}
+            preset["effects"] = {fid: {**USUAL.get(fid, {}), **st} for fid, st in preset["effects"].items()}
         for lang in ("en", "zh_CN"):
             i18n.use(lang)
             names = {n: i18n.shipped(n) for n in (p["name"] for p in config["presets"].values())}
-            shown, chains = page("""(config, catalog, names) => {
-                STATE = {config, runtime_config: config, effects_catalog: catalog, shipped_names: names, players: [], brir_files: [], player_caps: {}};
+            shown, chains = page("""(config, catalog, names, headphones) => {
+                STATE = {config, runtime_config: config, effects_catalog: catalog, headphones, shipped_names: names, players: [], brir_files: [], player_caps: {}};
                 document.getElementById('active-svg').setAttribute = () => {};
                 document.getElementById('preset-bar').querySelector = () => null;
                 const out = [], chains = [];
@@ -318,7 +364,7 @@ class LiveTextTest(unittest.TestCase):
                 renderPresetBar(); renderDevicesTab();
                 out.push(...Object.values(elements).map(e => e.innerHTML ?? ''), ...Object.values(elements).map(e => e.textContent ?? ''));
                 return [[...out, ...Object.values(names)].join(' '), chains];
-            }""", config, catalog_in(lang), names, lang=lang)
+            }""", config, catalog_in(lang), names, HEADPHONES, lang=lang)
             i18n.use("en")
             self.assertGreater(len(shown), 100000)
             for text in (shown, *chains):
@@ -327,11 +373,11 @@ class LiveTextTest(unittest.TestCase):
                 self.assertEqual(sorted(set(re.findall(r"[^<>]*[\u3000-\u9fff\uff00-\uffef][^<>]*", shown + " ".join(chains)))), [])
 
     def test_preview_hides_the_bypassed_room_and_uses_the_actual_target(self):
-        at = page("""catalog => {
+        at = page("""(catalog, headphones) => {
             const brir = {enabled: true, room: 'custom', wav_file: 'test.wav'};
             const target = {enabled: true, model: 'hd820', target: 'auto'};
             const p = {effects: {brir, headphone_target: target}};
-            STATE = {config: {presets: {p}}, effects_catalog: catalog};
+            STATE = {config: {presets: {p}}, effects_catalog: catalog, headphones};
             ACTIVE_PRESET = 'p';
             document.getElementById('active-svg').setAttribute = () => {};
             const asked = []; requestBrirPreview = (st, rate) => asked.push(rate);
@@ -342,7 +388,7 @@ class LiveTextTest(unittest.TestCase):
                 return [computeActiveChain(p).some(t => t.startsWith('BRIR')), LAST_CURVE_CTX.evalDb(300)];
             });
             return [asked, values];
-        }""", CATALOG)
+        }""", CATALOG, HEADPHONES)
         self.assertEqual(at[0], [])
         self.assertEqual(at[1][0][0], False)
         self.assertEqual(at[1][0], at[1][1])
@@ -380,6 +426,92 @@ class LiveTextTest(unittest.TestCase):
         self.assertGreater(low, high)  # the cut is on the left, further down in the picture
         self.assertEqual(letters[1], [])
 
+    def test_chart_shows_how_deep_a_narrow_filter_goes(self):
+        misses = page(r"""() => [['PK 13000 -9 10', []], ['Channel: R\nPK 13000 -9 10', []], ['', [['P', 13000, -9, 10]]]].map(([text, bands]) => {
+            STATE = {config:{presets:{p:{effects:{peq:{enabled:true}, headphone_target:{enabled:true, model:'m', strength:1}}}}}, peq_text:text,
+                headphones:[{id:'m', name:'M', short:'M', group:'', own:true, curves:{'':bands}}]};
+            ACTIVE_PRESET='p';
+            const svg = document.getElementById('active-svg');
+            svg.setAttribute = () => {};
+            renderCurveSvg();
+            const line = [...svg.innerHTML.matchAll(/<polyline class="c-line[^"]*" points="([^"]+)"/g)].pop()[1].split(' ').map(at => +at.split(',')[1]);
+            return Math.max(...line) - LAST_CURVE_CTX.yOf(-9);
+        })""")
+        for missing in misses:
+            self.assertAlmostEqual(missing, 0, delta=0.1)
+
+    def test_chart_draws_a_notch_to_the_bottom(self):
+        """At 44.1 kHz exactly nothing is left of 60 Hz, which is no number in decibels. The last rule gives none at some places."""
+        got = page(r"""() => ['NOTCH 60 0 30', 'Channel: L\nNOTCH 60 0 30', 'Channel: R\nNOTCH 60 0 30', 'Channel: R\nLP 15000 0 0.7', 'Channel: R\nPK 1000 6200 1'].map(text => {
+            STATE = {config:{presets:{p:{effects:{peq:{enabled:true}}}}}, peq_text:text};
+            ACTIVE_PRESET='p';
+            const svg = document.getElementById('active-svg');
+            svg.setAttribute = () => {};
+            renderCurveSvg();
+            const lines = [...svg.innerHTML.matchAll(/<polyline class="c-line[^"]*" points="([^"]*)"/g)].map(m => m[1].split(' ').map(at => at.split(',')));
+            return [new Set(lines.map(line => line.map(([x]) => x).join())).size, Math.max(...lines.flat().map(([, y]) => y)) - LAST_CURVE_CTX.yOf(-20)];
+        })""")
+        self.assertEqual([places for places, _ in got], [1] * 5)  # the two lines have the same points
+        self.assertEqual([missing for _, missing in got[:4]], [0] * 4)
+
+    def test_chart_keeps_its_course_to_the_end(self):
+        """Which is half the sample rate of a track that is not upsampled. Before one plays, an upsampled preset is drawn beyond that of a CD."""
+        drawn = page(r"""headphones => {
+            const curve = (text, effects) => {
+                STATE = {config:{presets:{p:{effects:{peq:{enabled:true}, ...effects}}}}, peq_text:text, headphones};
+                ACTIVE_PRESET='p';
+                document.getElementById('active-svg').setAttribute = () => {};
+                renderCurveSvg();
+                const {evalDb, fMax} = LAST_CURVE_CTX;
+                return [fMax, [22030, 22050, 22070, fMax].map(f => evalDb(Math.min(f, fMax)))];
+            };
+            const own = [['HSC 8000 -5 0.7', {}], ['', {headphone_target:{enabled:true, model:'hd800s', target:'harman'}}], ['', {rme_loudness:{enabled:true, source:'manual', manual_vol_db:-50}}]];
+            const crossfeed = ['mid', 'bs2b-default'].map(level => ['', {crossfeed:{enabled:true, level}}]);
+            return [[...own, ...crossfeed].map(([text, fx]) => curve(text, fx)), own.map(([text, fx]) => curve(text, {...fx, wta_upsampler:{enabled:true, mode:'pcm768'}}))];
+        }""", HEADPHONES)
+        for curves, end in zip(drawn, (22050, 80000)):
+            for last, levels in curves:
+                self.assertEqual(last, end)
+                self.assertGreater(abs(levels[0]), 1)
+                self.assertLess(max(levels) - min(levels), 0.05)
+
+    def test_letters_of_the_two_lines_stand_still(self):
+        """Above the band of the track the lines keep their distance, whatever else is drawn there."""
+        places = page(r"""() => [1, 2, 3, 4, 5, 6, 7, 8, 9].map(g20k => {
+            STATE = {config:{presets:{p:{effects:{peq:{enabled:true}, wta_upsampler:{enabled:true, mode:'pcm768'}, mojo2_uhd_dsp:{enabled:true, g20k}}}}}, peq_text:'Channel: R\nHSC 8000 -3 0.7'};
+            ACTIVE_PRESET='p';
+            const svg = document.getElementById('active-svg');
+            svg.setAttribute = () => {};
+            renderCurveSvg();
+            return svg.innerHTML.match(/x="([\d.]+)"[^>]*>L</)[1];
+        })""")
+        self.assertEqual(len(set(places)), 1)
+
+    def test_letters_of_the_two_lines_can_be_read(self):
+        """Also where the lines are farthest apart beyond the edge of the chart, as at the ends of a shellac record."""
+        heights = page(r"""() => ['PK 20 -1 1', 'PK 13000 -12 20', 'LP 15000 0 0.7', 'PK 1000 30 1', 'HSC 2000 30 0.7', 'PK 1000 2 1\nChannel: all\nPK 1000 30 1'].flatMap(rule => ['L', 'R'].flatMap(side => ['', 'wta_upsampler', 'shellac_78'].map(fx => {
+            STATE = {config:{presets:{p:{effects:{peq:{enabled:true}, [fx]:{enabled:true}}}}}, peq_text:`Channel: ${side}\n${rule}`};
+            ACTIVE_PRESET='p';
+            const svg = document.getElementById('active-svg');
+            svg.setAttribute = () => {};
+            renderCurveSvg();
+            const of = name => Number(svg.innerHTML.match(new RegExp(`y="([\\d.]+)"[^>]*>${name}<`))[1]);
+            return [side, rule, fx, (of('R') - of('L')) * (rule.includes(' 30 ') ? -1 : 1) * (side === 'R' ? 1 : -1), Math.min(of('L'), of('R')) >= 16 && Math.max(of('L'), of('R')) <= 145]; // the line that is lower has its letter below
+        })))""")
+        self.assertEqual([h for h in heights if h[3] < (50 if h[1] == 'HSC 2000 30 0.7' else 11.99) or not h[4]], [])
+
+    def test_chart_has_room_for_the_whole_curve(self):
+        tops = page(r"""() => ['PK 1000 6 2', 'LSC 105 6.5 0.7'].map(text => {
+            STATE = {config:{presets:{p:{effects:{peq:{enabled:true}}}}}, peq_text:text};
+            ACTIVE_PRESET='p';
+            const svg = document.getElementById('active-svg');
+            svg.setAttribute = () => {};
+            renderCurveSvg();
+            return [svg.innerHTML.match(/text-anchor="end">([^<]+)</)[1], LAST_CURVE_CTX.evalDb(20)];
+        })""")
+        self.assertEqual([t[0] for t in tops], ["+6", "+18"])
+        self.assertGreater(tops[1][1], 6.3)
+
     def test_presets_change_places_and_keep_their_contents(self):
         got = page("""() => {
             STATE = {config: {default_preset: 'b', device_bindings: {}, presets: {a: {name: 'A'}, b: {name: 'B'}, c: {name: 'C'}}}};
@@ -391,35 +523,6 @@ class LiveTextTest(unittest.TestCase):
             return [seen, ACTIVE_PRESET];
         }""")
         self.assertEqual(got, [[["ABC", False]] * 3 + [["ACB", True], ["CAB", True]], "c"])
-
-    def test_state_of_the_loudness_library(self):
-        shown = page(r"""() => [null, {cache: {tracks: 0, albums: 0, missing: 926}}, {cache: {tracks: 924, albums: 82, missing: 2}, failed: 2}, {active: true, queued: 1145, measured: 118, failed: 2},
-            {state: 'discovering'}].map(st => lufsSummaryHtml(st).replace(/<[^>]*badge ([a-z]*)"[^>]*>/g, ' $1:').replace(/<[^>]+>/g, '').trim())""")
-        self.assertEqual(shown, [":未测量", "warn:音乐文件不可用", "曲目 ok:924专辑 ok:82失败 warn:2", "测量中 ok:120 / 1145失败 warn:2", "测量中 ok:…"])
-
-    def test_counts_are_read_again_after_every_scan(self):
-        """A short one begins and ends between two answers of the monitor."""
-        self.assertEqual(page("""async () => {
-            let asked = 0, now = 1e6, ok = true, busy = false, scan; const seen = [];
-            globalThis.liveEnsureMount = () => true; Date.now = () => now;
-            globalThis.fetch = async () => { asked += 1; return {ok, json: async () => ({...scan, cache: busy ? {tracks: 0, error: true} : {tracks: asked}})}; };
-            const patch = () => { try { patchLiveDom({scanner: scan}); } catch (_) {} };
-            for (const [state, updated_at, works = true] of [['done', 5], ['done', 5], ['done', 9], ['done', 9], ['running', 12], ['running', 13], ['done', 14],
-                                                             ['done', 14], ['done', 20, false], ...Array(12).fill(['done', 20, false]), ...Array(12).fill(['done', 20])]) {
-                scan = {state, updated_at}; ok = works; now += 5000;
-                patch();
-                await new Promise(done => setTimeout(done));
-                seen.push(asked);
-            }
-            // Read while the scan ran, which ended within the same second; then with a database that is locked.
-            const poll = async state => { now += 5000; scan = {state, updated_at: 30}; patch(); await new Promise(done => setTimeout(done)); };
-            scan = {state: 'running', updated_at: 30}; await fetchLufsStatus(); for (const _ of Array(3)) await poll('done');
-            seen.push([asked, LUFS_STATUS_CACHE.cache.tracks]);
-            busy = true; await fetchLufsStatus(); for (const _ of Array(5)) await poll('done');
-            seen.push([asked, LUFS_STATUS_CACHE.cache.tracks]);
-            busy = false; for (const _ of Array(5)) await poll('done');
-            return [...seen, [asked, LUFS_STATUS_CACHE.cache.tracks]];
-        }"""), [1, 1, 2, 2, 2, 2, 3, 3, 4, *[4] * 6, *[5] * 7, *[6] * 11, [8, 8], [9, 8], [10, 10]])
 
     def test_mojo_below_cd_rate_uses_the_processing_rate(self):
         # Magnitudes against 1 kHz, measured from the engine's impulse response with 3, -2, 4, 7 dB.
@@ -461,10 +564,33 @@ class LiveTextTest(unittest.TestCase):
         self.assertEqual(page("() => liveFmtType('alcx')"), "ALAC")
         said = page("""() => [[{type: 'flc', samplerate: 96000, samplesize: 24, channels: 2}], [{type: 'flc', samplerate: 96000, samplesize: 24, channels: 2}, true], [{type: 'mp3', samplerate: 44100, samplesize: 16, channels: 1}, true]].map(([track, brief]) => liveInputText({track}, brief)).concat(
             [[{format: 'wav', out_rate: 768000, out_bits: 24}, {shaper: 'ns768'}], [{format: 'flc', out_rate: 44100, native_passthrough: true}], [{format: 'dsf', out_rate: 352800, dsd_out_rate: 11289600, dsd_modulator: 'clans-7'}]].flatMap(([route, tel]) => [liveOutputText(route, tel), liveOutputText(route, tel, true)]),
-            liveFmtDb(-0.04, 1), liveFmtDb(0.05, 1), signedNum(-0.004, 2), tapShortLabel(2097152), tapShortLabel(3145728 / 2))""")
+            liveFmtDb(-0.04, 1), liveFmtDb(0.05, 1), signedNum(-0.004, 2), tapShortLabel(2097152), tapShortLabel(3145728 / 2), [44100, 48000].flatMap(base => [64, 128, 256, 512, 1024, 2048].map(times => liveFmtRate(times * base))))""")
         self.assertEqual([x.replace("\u00a0", " ") for x in said],
-                         ["FLAC · 96 kHz · 24-bit · 2ch", "96 kHz · 24-bit", "MP3 · 44.1 kHz · 16-bit · 1ch", "WAV · 768 kHz · 24-bit · 15 阶噪声整形", "768 kHz · 24-bit", "FLAC · 44.1 kHz · 原码直通", "",
-                          "DSD256 DSF · CLANS-7 (PCM 352.8 kHz)".replace(" (", "（").replace(")", "）"), "DSD256", "0.0 dB", "+0.1 dB", "0.00", "2M", "1.5M"])
+                         ["FLAC · 96 kHz · 24-bit · 2ch", "96 kHz · 24-bit", "MP3 · 44.1 kHz · 1ch", "WAV · 768 kHz · 24-bit · 15 阶噪声整形", "768 kHz · 24-bit", "FLAC · 44.1 kHz · 原码直通", "",
+                          "DSD256 DSF · CLANS-7 (PCM 352.8 kHz)".replace(" (", "（").replace(")", "）"), "DSD256", "0.0 dB", "+0.1 dB", "0.00", "2M", "1.5M", *[f"DSD{times}" for times in (64, 128, 256, 512, 1024, 2048)] * 2])
+
+    def test_lms_is_asked_for_all_that_is_shown(self):
+        """It tells only what it is asked for, each thing by a letter."""
+        known = {"r": ("bitrate", "900kbps VBR"), "T": ("samplerate", "96000"), "I": ("samplesize", "24"), "H": ("channels", "6"), "o": ("type", "flc"),
+                 "a": ("artist", "A"), "l": ("album", "B"), "u": ("url", "file:///a.flac"), "c": ("coverid", "0a1b"), "K": ("artwork_url", "")}
+
+        async def lms(_sess, _who, cmd, **_):
+            if cmd[0] == "players":
+                return {"players_loop": [{"playerid": "02:00:00:00:00:01", "connected": 1, "name": "P"}]}
+            return {"mode": "play", "playlist_loop": [{"id": 1, "title": "T", **dict(known[letter] for letter in cmd[3].removeprefix("tags:"))}]}
+
+        with mock.patch.object(live_api, "_rpc_call", lms):
+            track = asyncio.run(live_api._collect_live_snapshot(None))["players"][0]["track"]
+        self.assertEqual([track[key] for key in ("type", "samplerate", "samplesize", "channels", "artist", "album")], ["flc", 96000, 24, 6, "A", "B"])
+
+    def test_what_becomes_of_more_than_two_channels(self):
+        said = page("""(counts, ways) => [
+            counts.map(channels => liveInputText({track: {type: 'flc', samplerate: 96000, samplesize: 24, channels}}, true)),
+            ways.flatMap(surround => [[{format: 'flc', out_rate: 384000, out_bits: 24}], [{format: 'dsf', out_rate: 352800, dsd_out_rate: 11289600}]].map(
+                ([route]) => liveOutputText({...route, surround, source_channels: 8, channels: 6}, null, true)))]""", [3, 5, 6, 8], [None, "mix", "room", "discrete"])
+        heard = [f"{made}{how}" for how in ("", " · 立体声", " · 双耳", " · 5.1") for made in ("384 kHz · 24-bit", "DSD256")]
+        self.assertEqual([[text.replace("\u00a0", " ") for text in texts] for texts in said],
+                         [[f"96 kHz · 24-bit · {channels}" for channels in ("3ch", "5ch", "5.1", "7.1")], heard])
 
     @unittest.skipUnless(os.access(test_pipeline.SOX_DSD, os.X_OK) and Path("/proc/self/schedstat").exists(), "needs sox-dsd and the figures of the Linux scheduler")
     def test_speed_of_dsd_output_is_that_of_the_slower_part(self):
@@ -482,11 +608,39 @@ class LiveTextTest(unittest.TestCase):
                 self.assertGreater(route["dsd_speed"], 12.0 / (time.monotonic() - begun))  # which includes the start of everything
                 self.assertLess(route["dsd_speed"], 50)
         self.assertIsNone(self.played({"wta_upsampler": {}}, path=song)[0]["dsd_speed"])
-        shown = page("""cases => cases.map(([engine, dsd_speed, dsd_out_rate]) => {
-            livePatchLevels({volume: 100}, {dsp_realtime_factor: engine}, {dsd_out_rate, dsd_speed}, '—');
+        shown = page("""cases => cases.map(([engine, dsd_speed, dsd_out_rate, dsd_rate]) => {
+            livePatchLevels({volume: 100}, {dsp_realtime_factor: engine, dsd_rate}, {dsd_out_rate, dsd_speed}, '—');
             return [elements['live-rt'].textContent || elements['live-rt'].innerHTML, elements['live-rt'].parentElement?.hidden];
-        })""", [[12.3, 1.084, 22579200], [1.2, 3.3, 11289600], [12.3, None, 11289600], [12.3, None, 0], [None, 3.3, 11289600]])
-        self.assertEqual([text for text, _ in shown], ["1.08×", "1.20×", "—", "12.3×", "—"])
+        })""", [[12.3, 1.084, 22579200], [1.2, 3.3, 11289600], [12.3, None, 11289600], [12.3, None, 0], [None, 3.3, 11289600], [4.4, None, 22579200, 22579200]])
+        self.assertEqual([text for text, _ in shown], ["1.08×", "1.20×", "—", "12.3×", "—", "4.4×"])  # the last one is made in the engine
+
+    def test_the_modulator_that_plays_is_named(self):
+        """One that is a file by what the file said, or the engine's own one where that could not be used."""
+        folder, shipped = self.box / "data/filters/modulators", self.box / "shipped"
+        folder.mkdir(parents=True), shipped.mkdir()
+        (shipped / "low-noise.txt").write_text("name Low noise\nname.zh 低噪声\n", encoding="utf-8")
+        text = "dsd 1\nname Mine\nrate 256\nsum 1 0.327739 0.0623251 0.00639903 0.000268499 4.09564e-06 4.03511e-09\nzeros 9607 19768 36284\nadapt -0.181826 0.0323156\ndrive 1.13874\ndither 0.00442242\n"
+        song = self.track("song", test_pipeline.PipelineJoinTest.recording(0.3, self.RATE))
+        for written, shown in ((text, ("mine", "Mine")), (text + "gain 1\n", ("low-noise", "低噪声")), (None, ("low-noise", "低噪声"))):
+            (folder / "mine.txt").unlink(missing_ok=True)
+            if written:
+                (folder / "mine.txt").write_text(written)
+            with self.subTest(written), mock.patch.dict(os.environ, {"HIFI_DSP_DATA": str(self.box / "data")}), mock.patch.object(modulators.FILES, "shipped_dir", str(shipped)):
+                route, tel = self.played({"wta_upsampler": {"mode": "dsd256", "taps": 65536, "dsd_modulator": "mine"}}, out="dsf", path=song)
+                self.assertEqual((route["dsd_modulator"], route["modulator_name"], tel["modulator"]), (*shown, shown[0]))
+                self.assertEqual((route["dsd_speed"], tel["dsd_rate"], tel["dsd_damped"], tel["shaper_overloads"]), (None, 11289600, 0, 0))
+
+    def test_it_is_told_how_more_than_two_channels_are_played(self):
+        path = self.box / "six.flac"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anoisesrc=r=44100:a=0.1:d=0.3", "-af", "aformat=channel_layouts=5.1", path], check=True)
+        for effects, max_rate, method in (({}, 768000, "pcm_v2_native_mix"), ({"loudness_match": {}}, 22050, "pcm_v2_ar22050_mix")):
+            route, telemetry = self.played(effects, "--in-channels", "6", path=path, max_rate=max_rate)
+            self.assertEqual((route["surround"], route["source_channels"], telemetry["loudness_method"]), ("mix", 6, method))
+        self.assertNotIn("surround", self.played({"crossfeed": {}})[0])
+        told = live_api._surround_of
+        self.assertEqual(told({"surround": "discrete", "source_channels": 6, "channels": 8}), {"surround": "discrete", "source_channels": 6, "channels": 8})
+        for wrong in ({"surround": "discrete", "channels": 4}, {"surround": "<b>"}, {"surround": ["mix"]}, {"surround": "mix", "source_channels": 2}, {"surround": "mix", "source_channels": True}):
+            self.assertEqual(told({"source_channels": 6, **wrong}), {})
 
     def test_cover_as_the_music_server_names_it(self):
         for item, cover in (({"coverid": "30504ea1"}, "30504ea1"), ({"coverid": "-9", "artwork_url": "/imageproxy/x/image.png"}, "/imageproxy/x/image.png"),
@@ -541,9 +695,9 @@ class LiveTextTest(unittest.TestCase):
             const brir = {enabled: true, room: 'custom', wav_file: 'a.wav'};
             const config = {default_preset: 'p', presets: {p: {effects: {brir}}}};
             let deliver, html;
-            for (const name of ['hideRecoveryBanner', 'updateTabIndicator', 'startLiveMonitor', 'fetchLufsStatus'])
+            for (const name of ['hideRecoveryBanner', 'updateTabIndicator', 'startLiveMonitor'])
                 globalThis[name] = () => {};
-            renderAll = renderPresetEditor = () => { html = renderBrirBody({id:'brir'}, brir); };
+            renderAll = renderPresetEditor = () => { html = renderEffectBody({id: 'brir', engine: 'builtin_brir'}, brir); };
             globalThis.fetch = async url => ({ok: true, json: () => url.endsWith('/api/state') ? {config}
                 : new Promise(done => { deliver = done; })});
             load('app_controller.js');
@@ -614,7 +768,7 @@ class LiveTextTest(unittest.TestCase):
     def test_chart_keeps_the_room_when_the_sample_rate_changes(self):
         """The next track may need the response of the room at another rate, which takes the server up to two seconds."""
         said = page("""() => {
-            const asked = [], room = {enabled: true, room: 'jazz_salon'}, at = (st, rate) => { const {fn, meta} = brirPrepareCurve(st, rate); return [fn(1000), Boolean(meta)]; };
+            const asked = [], room = {...usual('brir'), enabled: true, room: 'jazz_salon'}, at = (st, rate) => { const {fn, meta} = brirPrepareCurve(st, rate); return [fn(1000), Boolean(meta)]; };
             requestBrirPreview = (st, rate) => asked.push(rate);
             const first = at(room, 176400);
             BRIR_PREVIEW_CACHE.set(brirPreviewKey(room, 176400), {hz: [20, 20000], power: [[4, 0, 0, 0, 0], [4, 0, 0, 0, 0]], energy: [1, 0, 0]});
@@ -647,10 +801,12 @@ class LiveTextTest(unittest.TestCase):
         alone = {"route": None, "telemetry": None, "fresh": False, "freshness_reason": "no_live_route"}
         said = self.button([{**alone, "track": {"type": "mp3", "samplerate": 44100}}, {**alone, "mode": "pause", "track": {"type": "aac", "samplerate": 0}},
                             {**alone, "track": {"type": "", "samplerate": 0}}, {**alone, "freshness_reason": "awaiting_sidecar"},
-                            {"route": {"native_passthrough": True, "out_rate": 96000, "format": "flc"}, "telemetry": None, "fresh": False}])
+                            {"route": {"native_passthrough": True, "out_rate": 96000, "format": "flc"}, "telemetry": None, "fresh": False},
+                            *({**alone, "track": {"type": "dsf", "samplerate": times * base}} for times in (64, 128, 256, 512, 1024, 2048) for base in (44100, 48000))])
         opens = "点击打开 DSP 控制台"
         self.assertEqual(said, [["未处理", f"音源：44.1k MP3，未经效果器处理 · {opens}"], ["未处理", f"音源：AAC，未经效果器处理 · {opens}"],
-                                ["未处理", opens], ["方案", f"输出：FLAC → DSP\n方案：方案\n{opens}"], ["方案", f"输出：96k FLAC 原码直通\n方案：方案\n{opens}"]])
+                                ["未处理", opens], ["方案", f"输出：FLAC → DSP\n方案：方案\n{opens}"], ["方案", f"输出：96k FLAC 原码直通\n方案：方案\n{opens}"],
+                                *(["未处理", f"音源：DSD{times} DSF，未经效果器处理 · {opens}"] for times in (64, 128, 256, 512, 1024, 2048) for _ in range(2))])
 
     @unittest.skipUnless(DSD_READY, "needs a dsd-plus binary")
     def test_button_in_the_music_library(self):

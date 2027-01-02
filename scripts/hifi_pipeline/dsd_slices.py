@@ -1,10 +1,10 @@
 """O(1) DSF/DFF seek slicers: bit-exact cuts at byte boundaries without conversion."""
 
 from decimal import Decimal, InvalidOperation
-import os
 import struct
 
 from .constants import SignalController
+from .dsd_file import read_dsd
 from .dsd_stream import _flush_stdout_interruptible, _write_stdout_interruptible
 
 
@@ -53,40 +53,15 @@ def _stream_dsf_slice(file_path: str, start_sec: str, end_sec: str, sigctl: Sign
         return False
 
     try:
-        file_size = os.path.getsize(file_path)
         with open(file_path, "rb") as f:
-            dsd_hdr = f.read(28)
-            if len(dsd_hdr) != 28 or dsd_hdr[:4] != b"DSD ":
+            dsd = read_dsd(f)
+            if not dsd or dsd.fmt != "dsf":
                 return False
-            hdr_sz, decl_sz, _meta_ptr = struct.unpack_from("<QQQ", dsd_hdr, 4)
-            if hdr_sz != 28 or decl_sz < 92 or decl_sz > file_size:
-                return False
-            fmt_hdr = f.read(52)
-            if len(fmt_hdr) != 52 or fmt_hdr[:4] != b"fmt ":
-                return False
-            fmt_sz, fmt_ver, fmt_id, ch_type, nch, sr, bps, scnt, bsz = struct.unpack_from(
-                "<QIIIIIIQI", fmt_hdr, 4
-            )
-            data_off = 28 + fmt_sz
-            if (
-                fmt_sz < 52 or fmt_ver != 1 or fmt_id != 0
-                or not (1 <= nch <= 6) or sr <= 0 or bps not in (1, 8)
-                or bsz <= 0 or data_off + 12 > decl_sz
-            ):
-                return False
-            f.seek(data_off)
-            data_hdr = f.read(12)
-            if len(data_hdr) != 12 or data_hdr[:4] != b"data":
-                return False
-            data_sz = struct.unpack_from("<Q", data_hdr, 4)[0]
-            if data_sz < 12 or data_off + data_sz > decl_sz:
-                return False
-
+            nch, sr, bps, bsz = dsd.channels, dsd.rate, dsd.order, dsd.block
             blk_bytes = bsz * nch
-            avail_blocks = (data_sz - 12) // blk_bytes
-            max_bits = min(scnt, avail_blocks * bsz * 8)
+            avail_blocks = -(-dsd.bits // (8 * bsz))
             # Byte-aligned start offset (<= 4 DSD bits = <= 0.35 us at DSD256; 0.0 us on all standard fractions)
-            start_byte, out_scnt = cut_bits(max_bits, sr, start_d, end_d, False)
+            start_byte, out_scnt = cut_bits(dsd.bits, sr, start_d, end_d, False)
             if out_scnt <= 0:
                 return False
 
@@ -94,19 +69,17 @@ def _stream_dsf_slice(file_path: str, start_sec: str, end_sec: str, sigctl: Sign
             out_blocks = (out_bytes_per_ch + bsz - 1) // bsz
             blk0 = start_byte // bsz
             rem = start_byte % bsz
-            if blk0 >= avail_blocks:
-                return False
 
             out_data_sz = 12 + out_blocks * blk_bytes
             out_decl_sz = 28 + 52 + out_data_sz
             out_hdr = (
                 struct.pack("<4sQQQ", b"DSD ", 28, out_decl_sz, 0)
-                + struct.pack("<4sQIIIIIIQII", b"fmt ", 52, 1, 0, ch_type, nch, sr, bps, out_scnt, bsz, 0)
+                + struct.pack("<4sQIIIIIIQII", b"fmt ", 52, 1, 0, dsd.layout, nch, sr, bps, out_scnt, bsz, 0)
                 + struct.pack("<4sQ", b"data", out_data_sz)
             )
             _write_stdout_interruptible(out_hdr, sigctl)
 
-            f.seek(data_off + 12 + blk0 * blk_bytes)
+            f.seek(dsd.audio + blk0 * blk_bytes)
             src_blk_idx = blk0
             sil_ch = b"\x69" * bsz
             sil_blk = sil_ch * nch
@@ -197,72 +170,12 @@ def _stream_dff_slice(file_path: str, start_sec: str, end_sec: str, sigctl: Sign
         return False
 
     try:
-        file_size = os.path.getsize(file_path)
         with open(file_path, "rb") as f:
-            head = f.read(16)
-            if len(head) != 16 or head[:4] != b"FRM8" or head[12:16] != b"DSD ":
+            dsd = read_dsd(f)
+            if not dsd or dsd.fmt != "dff" or dsd.dst:
                 return False
-            frm8_sz = struct.unpack_from(">Q", head, 4)[0]
-            if frm8_sz < 4 or 12 + frm8_sz > file_size:
-                return False
-            end_pos = 12 + frm8_sz
-            sr = 0
-            nch = 2
-            chnl_payload = b""
-            dsd_off = -1
-            dsd_bytes = 0
-            chunks = 0
-            while f.tell() + 12 <= end_pos and chunks < 4096:
-                ch = f.read(12)
-                if len(ch) != 12:
-                    return False
-                chunks += 1
-                cid = ch[:4]
-                csz = struct.unpack_from(">Q", ch, 4)[0]
-                cstart = f.tell()
-                cend = cstart + csz
-                cnext = cend + (csz & 1)
-                if cend < cstart or cend > end_pos or cnext < cstart or cnext > end_pos:
-                    return False
-                if cid == b"PROP" and csz >= 4:
-                    if f.read(4) == b"SND ":
-                        subs = 0
-                        while f.tell() + 12 <= cend and subs < 4096:
-                            sh = f.read(12)
-                            if len(sh) != 12:
-                                return False
-                            subs += 1
-                            sid = sh[:4]
-                            ssz = struct.unpack_from(">Q", sh, 4)[0]
-                            sstart = f.tell()
-                            send = sstart + ssz
-                            snext = send + (ssz & 1)
-                            if send < sstart or send > cend or snext < sstart or snext > cend:
-                                return False
-                            if sid == b"FS  " and ssz == 4:
-                                sr = struct.unpack(">I", f.read(4))[0]
-                            elif sid == b"CHNL" and ssz >= 2:
-                                chnl_payload = f.read(ssz)
-                                nch = max(1, struct.unpack_from(">H", chnl_payload, 0)[0])
-                            elif sid == b"CMPR":
-                                if ssz < 4 or f.read(4) != b"DSD ":
-                                    return False
-                            f.seek(snext)
-                        if f.tell() != cend:
-                            return False
-                elif cid == b"DST ":
-                    return False
-                elif cid == b"DSD ":
-                    if csz <= 0:
-                        return False
-                    dsd_off = cstart
-                    dsd_bytes = csz
-                f.seek(cnext)
-            if f.tell() != end_pos or sr <= 0 or not (1 <= nch <= 6) or dsd_off < 0:
-                return False
-
-            total_frames = dsd_bytes // nch
-            start_frame, out_bits = cut_bits(total_frames * 8, sr, start_d, end_d, True)
+            nch, sr, chnl_payload = dsd.channels, dsd.rate, dsd.names
+            start_frame, out_bits = cut_bits(dsd.bits, sr, start_d, end_d, True)
             out_frames = out_bits // 8
             if out_frames <= 0:
                 return False
@@ -281,7 +194,7 @@ def _stream_dff_slice(file_path: str, start_sec: str, end_sec: str, sigctl: Sign
             out_hdr = b"FRM8" + struct.pack(">Q", frm8_out_sz) + b"DSD " + prop_ck + dsd_hdr
             _write_stdout_interruptible(out_hdr, sigctl)
 
-            f.seek(dsd_off + start_frame * nch)
+            f.seek(dsd.audio + start_frame * nch)
             remaining = out_data_bytes
             while remaining > 0:
                 sigctl.check()

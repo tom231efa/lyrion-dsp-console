@@ -16,7 +16,7 @@ SHIPPED_KEYS = ("name", "vendor", "official_desc", "label")
 
 def _python(path):
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-        if isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", "")) in ("tr", "N_") and node.args:
+        if isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", "")) in ("tr", "N_", "RuleError") and node.args:
             arg = node.args[0]
             if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
                 yield arg.value, node.lineno
@@ -43,12 +43,20 @@ def _shipped(value):
 
 def server():
     """{text: where} of the server's messages."""
-    return {text: f"{p.name}:{line}" for p in sorted(APP.glob("*.py")) for text, line in _python(p)}
+    rules = json.loads((REPO / "scripts/hifi_pipeline/effect_rules.json").read_text(encoding="utf-8"))
+    return {**{rule["text"]: "effect_rules.json" for rule in rules["conflicts"] if "text" in rule},
+            **{text: f"{p.name}:{line}" for p in (REPO / "scripts/hifi_pipeline/effect_rules.py", *sorted(APP.glob("*.py"))) for text, line in _python(p)}}
 
 
 def page():
     """{text: where} of what the browser looks up itself."""
     return {text: f"{p.name}:{line}" for p in sorted((APP / "static").glob("*.js")) if p.name != "zh_CN.js" for text, line in _script(p)}
+
+
+def page_code(*names):
+    """These scripts of the page behind the rules, which the server puts ahead of them."""
+    rules = (REPO / "scripts/hifi_pipeline/effect_rules.json").read_text(encoding="utf-8")
+    return f"const RULES = {rules};\n" + "".join((APP / f"static/{name}.js").read_text(encoding="utf-8") for name in names)
 
 
 def frame():

@@ -6,6 +6,7 @@ import os
 from . import constants
 from .config_routing import choose_target_and_ratio, family_rate_cap, mode_rate_cap
 from .effect_resolver import ResolvedEffects
+from .surround import STANDARD, layout_of, peak_of, way_of
 
 VALIDATED_BRIR_RATES = (44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000)
 
@@ -28,6 +29,11 @@ def nearest_validated_brir_rate(raw_rate: int, cur_rate: int, rate_cap: int) -> 
         return hi[0]
     lo = [r for r in ladder if r <= rate_cap]
     return lo[-1] if lo else 0
+
+
+def _fits_flac(rate: int) -> bool:
+    """Above 65535 Hz, FLAC takes multiples of ten. Those of 44056 and 47952 Hz, from music for pulled-down film, are none."""
+    return rate <= 65535 or rate <= 655350 and rate % 10 == 0
 
 
 def effective_brir_analog_rate(in_rate: int, out_rate: int, ratio: int, window: str, feeds_dac: bool) -> int:
@@ -61,6 +67,7 @@ class RoutePlan:
     canon_in_fmt: str
     rate_cap: int
     dec_rate: int
+    measured_rate: int  # at which its loudness is measured: the same, but for a rate that is changed only because FLAC cannot hold it
     out_rate: int
     ratio: int
     out_bits: int
@@ -73,6 +80,11 @@ class RoutePlan:
     declip_bypass_reason: str = ""
     use_f32_input: bool = False
     force_proof: bool = False
+    surround: str = ""  # how a track of more than two channels is played, see surround.py
+    in_layout: tuple[str, ...] = ()  # the channels that the engine gets, if they are not left and right
+    levels: tuple[float, ...] = STANDARD  # of the centre, the surrounds and the subwoofer, also in the next track
+    in_peak: float = 1.0  # as loud as a channel can be that the engine gets, in times of full scale, where that matters to it
+    pair: str = ""  # of loudspeakers, when each has an engine: "front", for which the corrections are, or "other"
 
 
 def unreported_effects(fx: ResolvedEffects, plan: RoutePlan) -> list[str]:
@@ -81,11 +93,11 @@ def unreported_effects(fx: ResolvedEffects, plan: RoutePlan) -> list[str]:
         "dsd_plus": plan.dsd_plus_active,
         "external": bool(fx.pre_stages_spec),
         "camilladsp": bool(fx.camilla_yml and fx.conv_wav),  # which the engine takes for a room correction
-        "deemphasis": fx.deemph_arg != "off",
-        "quartet_eq": bool(fx.quartet_eq) or fx.quartet_hf != "off" or fx.quartet_lf != "off",
-        "mojo2_uhd_dsp": bool(fx.mojo2_eq),
-        "headphone_target": fx.hd820_chamber_pct > 0.0,  # runs in the engine's OTL stage
-        "phase_invert": fx.phase_invert,
+        "deemphasis": "deemphasis" in fx.on,
+        "quartet_eq": "quartet_eq" in fx.on,
+        "mojo2_uhd_dsp": "mojo2_uhd_dsp" in fx.on,
+        "headphone_target": fx.on.get("otl_hd820", {}).get("chamber", 0.0) > 0.0,  # runs in the engine's OTL stage
+        "phase_invert": "phase_invert" in fx.on,
     }
     return [fid for fid, on in used.items() if on]
 
@@ -98,12 +110,14 @@ def compute_route_plan(
     in_fmt: str,
     out_fmt: str,
     in_bits: int,
-    in_channels: int,
     src_channels: int,
     player_max_rate: int,
     headroom_db: float,
     headroom_auto: bool = False,
     is_dst_compressed: bool = False,
+    file_path: str = "",
+    only_mix: bool = False,
+    levels: tuple[float, ...] = STANDARD,
 ) -> RoutePlan:
     """Compute a single coherent rate, eligibility, and declip plan for the entire pipeline."""
     is_dsd_ext = (detected_fmt in ("dsf", "dff")) or (in_fmt in ("dsf", "dff"))
@@ -112,8 +126,9 @@ def compute_route_plan(
     canon = canonical_in_fmt(detected_fmt, in_fmt)
 
     rate_cap = 768000
-    if fx.up_on:
-        rate_cap = min(rate_cap, mode_rate_cap(is_441_input, fx.up_mode))
+    up_mode = fx.of("wta_upsampler", "mode") if "wta_upsampler" in fx.on else "bypass"
+    if up_mode != "bypass":
+        rate_cap = min(rate_cap, mode_rate_cap(is_441_input, up_mode))
     if out_fmt == "flc":
         rate_cap = min(rate_cap, 352800 if is_441_input else 384000)
     elif out_fmt == "mp3":
@@ -124,9 +139,10 @@ def compute_route_plan(
         legacy_pcm = raw_rate in (11025, 22050) and out_fmt != "dsf"
         rate_cap = min(rate_cap, family_rate_cap(is_441_input and not legacy_pcm, player_max_rate))
 
+    custom_brir_configured = bool(fx.own_room)  # whether or not the rate of this track has room for it
     if is_dsd_input:
         is_48k_dsd = (raw_rate % 48000 == 0)
-        low_out = (not fx.up_on) or (fx.up_mode == "pcm192")
+        low_out = up_mode in ("bypass", "pcm192")
         dec_rate = (192000 if is_48k_dsd else 176400) if low_out else (384000 if is_48k_dsd else 352800)
         if out_fmt != "dsf" and dec_rate > rate_cap:
             dec_rate = rate_cap
@@ -134,11 +150,12 @@ def compute_route_plan(
         dec_rate = raw_rate
         if out_fmt not in ("dsf", "pcm") and dec_rate > rate_cap:
             dec_rate = rate_cap
-        if fx.brir_arg and fx.brir_arg.startswith("custom,") and out_fmt != "pcm" and dec_rate not in VALIDATED_BRIR_RATES:
+        if custom_brir_configured and out_fmt != "pcm" and dec_rate not in VALIDATED_BRIR_RATES:
             std_r = nearest_validated_brir_rate(raw_rate, dec_rate, rate_cap)
             if std_r > 0:
                 dec_rate = std_r
 
+    measured_rate = dec_rate
     if out_fmt == "pcm":
         out_rate, ratio = dec_rate, 1
         out_bits = 32 if in_bits >= 32 else 24
@@ -146,16 +163,19 @@ def compute_route_plan(
         out_rate, ratio = dec_rate, 1
         out_bits = 24
     else:
-        eff_mode = fx.up_mode if fx.up_on else "bypass"
-        if out_fmt == "flc" and eff_mode in ("pcm768", "dsd512"):
-            eff_mode = "pcm384"
-        out_rate, ratio = choose_target_and_ratio(
-            dec_rate, eff_mode, rate_cap if (out_fmt != "dsf" or player_max_rate > 0) else 0
-        )
-        if out_fmt == "flc":
-            while out_rate > min(655350, rate_cap) and ratio > 1:
-                ratio //= 2
-                out_rate = dec_rate * ratio
+        eff_mode = "pcm384" if out_fmt == "flc" and up_mode in ("pcm768", "dsd512") else up_mode
+
+        def highest(rate: int) -> tuple[int, int]:
+            out, times = choose_target_and_ratio(rate, eff_mode, rate_cap if (out_fmt != "dsf" or player_max_rate > 0) else 0)
+            while out_fmt == "flc" and times > 1 and (out > rate_cap or not _fits_flac(out)):
+                times //= 2
+                out = rate * times
+            return out, times
+
+        out_rate, ratio = highest(dec_rate)
+        if out_fmt == "flc" and not _fits_flac(out_rate):  # not even as it is
+            dec_rate = nearest_validated_brir_rate(raw_rate, dec_rate, rate_cap) or dec_rate
+            out_rate, ratio = highest(dec_rate)
         out_bits = 24
 
     fx.apply_rate_eligibility(dec_rate, out_rate)
@@ -163,11 +183,9 @@ def compute_route_plan(
     # Evaluate real-time declip eligibility strictly (<= 96 kHz verified stereo PCM, no S32 external pre-stages)
     declip_active = False
     declip_bypass_reason = ""
-    if fx.declip_enabled:
+    if "declip_restore" in fx.on:
         if is_dsd_input:
             declip_bypass_reason = "dsd_input"
-        elif out_fmt == "pcm" and in_channels > 2:
-            declip_bypass_reason = "multichannel_pcm"
         elif src_channels <= 0:
             declip_bypass_reason = "unknown_channels"
         elif src_channels != 2:
@@ -180,19 +198,17 @@ def compute_route_plan(
             declip_active = True
     fx.declip_active = declip_active
 
-    # Preserve album-uniform custom BRIR intent BEFORE per-track unvalidated-rate bypass
-    custom_brir_configured = bool(fx.brir_arg and fx.brir_arg.startswith("custom,"))
-    if fx.brir_arg:
-        eff_win = fx.up_window if fx.up_on else "p20"
-        f_ana = effective_brir_analog_rate(dec_rate, out_rate, ratio, eff_win, bool(fx.r2r_arg))
+    if "brir" in fx.on:
+        f_ana = effective_brir_analog_rate(dec_rate, out_rate, ratio, fx.of("wta_upsampler", "window"), "r2r_dac" in fx.on)
         if f_ana < 44100 or (custom_brir_configured and f_ana not in VALIDATED_BRIR_RATES):
             constants.tell(f"bypassing the room at unsupported operating rate {f_ana} Hz")
-            fx.brir_arg = None
-            fx.brir_wav = ""
+            del fx.on["brir"]
+
+    surround, in_layout = way_of(fx, file_path, detected_fmt, src_channels, dec_rate, only_mix)
 
     dsd_plus_active = bool(
         is_dsd_input
-        and fx.dsd_plus_on
+        and "dsd_plus" in fx.on
         and not is_dst_compressed
         and os.path.exists(constants.DSD_PLUS)
         and dec_rate in (176400, 192000, 352800, 384000)
@@ -213,6 +229,7 @@ def compute_route_plan(
         canon_in_fmt=canon,
         rate_cap=rate_cap,
         dec_rate=dec_rate,
+        measured_rate=measured_rate,
         out_rate=out_rate,
         ratio=ratio,
         out_bits=out_bits,
@@ -223,6 +240,11 @@ def compute_route_plan(
         dsd_plus_active=dsd_plus_active,
         declip_active=declip_active,
         declip_bypass_reason=declip_bypass_reason,
-        use_f32_input=declip_active,
-        force_proof=declip_active,
+        # The sum of several channels can be above full scale. Only the guard at the end of the engine keeps it from clipping.
+        use_f32_input=declip_active or bool(surround),
+        force_proof=declip_active or bool(surround),
+        surround=surround,
+        in_layout=in_layout,
+        levels=levels,
+        in_peak=peak_of(surround, layout_of(file_path, detected_fmt, src_channels), levels, is_dsd_input) if surround and "r2r_dac" in fx.on else 1.0,
     )

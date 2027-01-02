@@ -30,7 +30,7 @@ PARTS = (
     ("lms-plugin/HiFiDSPCaps", ""), ("packaging/plugin", ""),
     ("scripts/hifi-pipeline.py", "app/scripts/hifi-pipeline.py"), ("scripts/hifi_pipeline", "app/scripts/hifi_pipeline"),
     ("scripts/hifi_lufs", "app/scripts/hifi_lufs"), ("web/dsp_panel.py", "app/web/dsp_panel.py"), ("web/dsp_app", "app/web/dsp_app"),
-    ("filter-styles", "app/filter-styles"),
+    ("filter-styles", "app/filter-styles"), ("dsd-modulators", "app/dsd-modulators"), ("headphones", "app/headphones"),
     ("LICENSE", "app/licenses/dsp-console/LICENSE"), ("LICENSES", "app/licenses/data/LICENSES"), ("THIRD_PARTY_NOTICES.md", "app/licenses/data/THIRD_PARTY_NOTICES.md"),
 )
 # LMS shows an updated page only when its file has another date.

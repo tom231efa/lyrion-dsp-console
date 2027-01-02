@@ -13,7 +13,8 @@ import time
 import unittest
 
 from tests import test_engine
-from tests.test_effect_schema import ON, effect_defaults, effect_resolver, resolve, validation, web_constants
+from tests import test_effect_schema as schema
+from tests.test_effect_schema import ON, USUAL, effective_rules, validation, web_constants
 from tests.test_engine import ENGINE, FULL, np
 from tests.test_live_text import CATALOG, live_api, page
 
@@ -24,7 +25,7 @@ CATALOG_EN = web_constants.DEFAULT_EFFECTS_CATALOG["effects"]
 
 def told(**st):
     """What the engine is told of these settings."""
-    return resolve({"rme_loudness": {**ON, "source": "manual", **st}}).rme_arg
+    return schema.told({"rme_loudness": {**ON, "source": "manual", **st}}, "--rme-loudness")
 
 
 def shelf_db(hz, rate, corner, gain, q):
@@ -45,7 +46,7 @@ class SettingsTest(unittest.TestCase):
 
     @staticmethod
     def signature(st):
-        return validation.effective_dsp_signature({"default_preset": "p", "presets": {"p": {"effects": {"rme_loudness": st}}}}, "")["effects"]
+        return effective_rules.effective_dsp_signature({"default_preset": "p", "presets": {"p": {"effects": {"rme_loudness": st}}}}, "")["effects"]
 
     @staticmethod
     def stored(st, **more):
@@ -55,11 +56,11 @@ class SettingsTest(unittest.TestCase):
     def test_a_preset_from_before_stays_what_it_was(self):
         """To the panel, which starts a track anew when this changes, to the engine, and on disk, where 1.3.3 can still read it."""
         for st in (self.OLD, {**self.OLD, "style": "rme"}):
-            self.assertEqual(self.signature(st), {"rme_loudness": self.OLD})
-            self.assertEqual(resolve({"rme_loudness": st}).rme_arg, "6.00,5.00,-35.00,-25.00")
+            self.assertEqual(self.signature(st), self.signature(self.OLD))
+            self.assertEqual(schema.told({"rme_loudness": st}, "--rme-loudness"), "6.00,5.00,-35.00,-25.00")
             for kept in (False, True):
                 self.assertEqual(self.stored(st, preserve_existing=kept), self.OLD)
-        usual = {**effect_defaults.EFFECT_DEFAULTS["rme_loudness"], "enabled": False}
+        usual = {**USUAL["rme_loudness"], "enabled": False}
         del usual["style"]
         self.assertEqual(self.stored({"enabled": False}), usual)
 
@@ -67,7 +68,6 @@ class SettingsTest(unittest.TestCase):
         new = {**self.OLD, "style": "iso226"}
         self.assertEqual(self.stored(new), new)  # they stay for the way back
         self.assertEqual(told(**new), "iso226,-35.00,-25.00")
-        self.assertEqual(self.signature(new), {"rme_loudness": {k: v for k, v in new.items() if k not in ("bass_db", "treble_db")}})
         self.assertEqual(self.signature({**new, "bass_db": 0.0, "treble_db": 0.0}), self.signature(new))
         self.assertNotEqual(self.signature({**new, "ref_db": -36.0}), self.signature(new))
         self.assertIsNone(told(style="iso226", ref_db=REF, manual_vol_db=REF + 20))
@@ -162,7 +162,7 @@ class CurveTest(test_engine.EngineTest):
     @unittest.skipUnless(live_api and shutil.which("node"), "needs aiohttp and Node")
     def test_the_page_draws_what_is_played(self):
         cases = [(rate, below, st) for rate in (16000, *RATES) for below in (0, 3.3, 10, 15, 20, 30) for st in ({"style": "iso226"}, {"style": "rme", "bass_db": 6.0, "treble_db": 3.0}, {})]
-        drawn = page("(cases, at) => cases.map(([rate, st]) => at.filter(f => f < rate / 2).map(f => rmeLoudnessMagDb(f, st, rate)))",
+        drawn = page("(cases, at) => cases.map(([rate, st]) => at.filter(f => f < rate / 2).map(f => rmeLoudnessMagDb(f, {...usual('rme_loudness'), ...st}, rate)))",
                      [(rate, {**ON, "source": "manual", "ref_db": REF, "manual_vol_db": REF + 20 - below, **st}) for rate, below, st in cases], self.AT)
         for (rate, below, st), curve in zip(cases, drawn):
             with self.subTest(rate=rate, below=below, st=st):

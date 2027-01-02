@@ -15,7 +15,7 @@ use File::Basename qw(dirname);
 use MIME::Base64 ();
 use Scalar::Util qw(blessed refaddr weaken);
 
-our @EXPORT = qw(_gjOptions _gjQueueChanged _gjLateStart _gjForgetClient);
+our @EXPORT = qw(_gjOptions _gjQueueChanged _gjLateStart _gjForgetClient _gjPassOn);
 
 # refaddr($song) => { song => weak reference, next => url of the announced track, gain, start => seconds it was played from,
 #                     sid, ticket => path, given => weak reference to the song that got its end }
@@ -45,6 +45,13 @@ sub _gjForgetClient {
     for my $addr (keys %RUNS_ON) {
         _forget($addr) if $RUNS_ON{$addr}{client} eq $id;
     }
+}
+
+# Another player goes on with this song, and so with what was agreed about its end.
+sub _gjPassOn {
+    my ($song, $client) = @_;
+    my $run = $RUNS_ON{ refaddr($song) } or return;
+    $run->{client} = lc _get($client, 'id');
 }
 
 # <base64url of the path>[:<start>-[<end>]]: the times are for a track of a CUE sheet, or for one played from $from seconds

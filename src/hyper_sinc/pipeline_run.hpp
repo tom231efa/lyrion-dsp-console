@@ -1,21 +1,28 @@
 #pragma once
 
+#include "dsd_output.hpp"
 #include "other_track.hpp"
-#include "output_quantizer.hpp"
 #include "pcm_input.hpp"
 #include "pipeline_analog.hpp"
 
 // Output frames after the last input frame until all filters are through, for --no-trim-delay.
 inline uint64_t untrimmed_tail_out(const DspPipeline& p) {
-    const uint64_t in = p.up.delay_in_samples + p.up.tail_in_samples + p.linear_delay_in() * 2ULL;
+    const uint64_t room = p.surround.enabled ? p.surround.ir_len - 1 : 0;
+    const uint64_t in = p.up.delay_in_samples + p.up.tail_in_samples + p.linear_delay_in() * 2ULL + room;
     const uint64_t symmetrical = 2ULL * (p.d_post_out - p.d_brir_ana * p.r2_u);
     const uint64_t brir_extra = (p.brir.enabled && p.brir.ir_len > 0) ? ((p.brir.ir_len - 1) * p.r2_u) : 0ULL;
     return in * static_cast<uint64_t>(p.L) + symmetrical + static_cast<uint64_t>(p.dac.tail - p.dac.delay) * p.r2_u + brir_extra + p.limiter_delay_out;
 }
 
+// What makes the bytes of the output. To be called once p.edge_in is known.
+inline std::unique_ptr<OutputStage> output_stage_of(DspPipeline& p) {
+    if (p.cfg.dsd_rate > 0) return std::make_unique<DsdOutput>(p.cfg, p.out_rate, p.edge_in);
+    return std::make_unique<PcmOutput>(p.active_shaper, p.cfg.out_bits, p.shellac.enabled && !p.brir.enabled && !p.tube_300b.enabled,
+                                       p.cfg.wav_header ? p.out_rate : 0);
+}
+
 inline int run_benchmark(DspPipeline& p) {
-    OutputQuantizer quant;
-    quant.configure(p.active_shaper, p.cfg.out_bits, p.shellac.enabled && !p.brir.enabled && !p.tube_300b.enabled);
+    const auto stage = output_stage_of(p);
 
     const uint64_t bench_in_frames = static_cast<uint64_t>(p.cfg.in_rate) * 10ULL;
     const uint64_t bench_skip_fo = p.cfg.trim_delay ? p.total_delay_out : 0ULL;
@@ -26,10 +33,11 @@ inline int run_benchmark(DspPipeline& p) {
         : ((bench_in_frames + bench_extra_tail) * static_cast<uint64_t>(p.L) + untrimmed_tail_out(p));
     const uint64_t bench_end_fo = bench_skip_fo + bench_target_fo;
 
-    std::vector<double> ch0(p.B), ch1(p.B);
+    const size_t channels = p.cfg.surround.channels();
+    std::vector<double> block(p.B * channels);
     std::vector<double> ana_f64(p.B * static_cast<size_t>(p.r1) * 2);
     std::vector<double> out_f64(p.split ? (p.B * static_cast<size_t>(p.L) * 2) : 0);
-    std::vector<uint8_t> out_bytes(p.B * static_cast<size_t>(p.L) * OutputQuantizer::bytes_per_frame(p.cfg.out_bits) + OutputQuantizer::kPadBytes);
+    std::vector<uint8_t> out_bytes;
 
     auto t0 = std::chrono::steady_clock::now();
     auto t_first = t0;
@@ -49,13 +57,13 @@ inline int run_benchmark(DspPipeline& p) {
             const double ph = 2.0 * PI * static_cast<double>((n_idx * 1000ULL) % static_cast<uint64_t>(p.cfg.in_rate))
                               / static_cast<double>(p.cfg.in_rate);
             const int32_t q_in = static_cast<int32_t>(std::clamp<int64_t>(std::llround(0.5 * std::sin(ph) * 2147483648.0), -2147483648LL, 2147483647LL));
-            ch0[i] = ch1[i] = static_cast<double>(q_in) * inv_i32_b * p.headroom_lin;
+            std::fill_n(block.begin() + static_cast<std::ptrdiff_t>(i * channels), channels, static_cast<double>(q_in) * inv_i32_b * p.headroom_lin);
         }
-        for (size_t i = got; i < p.B; ++i) ch0[i] = ch1[i] = 0.0;
+        std::fill(block.begin() + static_cast<std::ptrdiff_t>(got * channels), block.end(), 0.0);
         in_fed += got;
 
         const size_t n_ana = p.B * static_cast<size_t>(p.r1);
-        if (!p.render_block(ch0.data(), ch1.data(), ana_f64.data(), fo_abs)) {
+        if (!p.render_block(block.data(), ana_f64.data(), fo_abs)) {
             ana_abs += static_cast<uint64_t>(n_ana);
             fo_abs += static_cast<uint64_t>(p.B) * static_cast<uint64_t>(p.L);
             continue;
@@ -85,7 +93,8 @@ inline int run_benchmark(DspPipeline& p) {
 
         if (tel_s < tel_e) {
             const size_t cnt = tel_e - tel_s;
-            quant.process(fo_buf + 2 * tel_s, cnt, out_bytes.data());
+            out_bytes.clear();
+            stage->process(fo_buf + 2 * tel_s, cnt, true, out_bytes);
             const auto now_b = std::chrono::steady_clock::now();
             if (!saw_first) {
                 saw_first = true;
@@ -110,7 +119,7 @@ inline int run_benchmark(DspPipeline& p) {
 
     p.tel_state_str = "final";
     const auto ct_snap = p.snapshot_coloration_telemetry();
-    write_telemetry(p.cfg, p.eff_headroom_db, p.up, p.active_shaper, quant.peak, quant.clips, quant.overloads, bench_in_frames, elapsed, p.design_ms,
+    write_telemetry(p.cfg, p.eff_headroom_db, p.up, p.active_shaper, *stage, bench_in_frames, elapsed, p.design_ms,
                     p.cache_hit, p.peq_chain.size(), p.input_conv.has_room_ir, p.input_conv.room_ir_len,
                     p.rme_loudness.enabled, p.tape.enabled, p.tape.total_recoveries(), ct_snap);
 
@@ -138,37 +147,32 @@ inline int run_benchmark(DspPipeline& p) {
               << "  \"realtime_factor\": " << rt << ",\n"
               << "  \"steady_realtime_factor\": " << (p.steady_rt_valid_tel ? p.steady_rt_tel : rt) << ",\n"
               << "  \"cpu_equiv_percent\": " << (rt > 1e-9 ? (100.0 / rt) : 0.0) << ",\n"
-              << "  \"clips\": " << quant.clips << ",\n"
-              << "  \"overloads\": " << quant.overloads << ",\n"
-              << "  \"peak_dbfs\": " << (20.0 * std::log10(std::max(quant.peak, 1e-15))) << "\n"
+              << "  \"clips\": " << stage->clips << ",\n"
+              << "  \"overloads\": " << stage->overloads << ",\n"
+              << "  \"peak_dbfs\": " << (20.0 * std::log10(std::max(stage->peak, 1e-15))) << "\n"
               << "}\n" << std::flush; // before the filter is saved, which may take long
     return 0;
 }
 
 inline int run_streaming(DspPipeline& p) {
-    OutputQuantizer quant;
-    quant.configure(p.active_shaper, p.cfg.out_bits, p.shellac.enabled && !p.brir.enabled && !p.tube_300b.enabled);
-
-    bool io_error = false;
-    if (p.cfg.wav_header) {
-        if (!write_wav_header(stdout, p.out_rate, p.cfg.out_bits)) {
-            std::cerr << "hyper-sinc: failed writing WAV header to stdout\n";
-            return 1;
-        }
-    }
-
-    pcm_in::StereoInputReader reader;
-    reader.configure(p.B, p.cfg.in_f32);
-    std::vector<double> ch0(p.B), ch1(p.B), read0(p.B), read1(p.B);
-    std::vector<double> ana_f64(p.B * static_cast<size_t>(p.r1) * 2);
-    std::vector<double> out_f64(p.split ? (p.B * static_cast<size_t>(p.L) * 2) : 0);
-    const size_t out_bpf = OutputQuantizer::bytes_per_frame(p.cfg.out_bits);
-    std::vector<uint8_t> out_bytes(p.B * static_cast<size_t>(p.L) * out_bpf + OutputQuantizer::kPadBytes);
-
-    pcm_in::WaitingAudio before, own, after; // end of the previous track, this one, start of the next one
     const uint64_t edge = static_cast<uint64_t>(p.cfg.edge_frames), L = static_cast<uint64_t>(p.L);
     const uint64_t edge_in = p.edge_in = p.cfg.lead_in_file.empty() ? 0ULL : edge;
     const uint64_t edge_out = p.edge_out = p.cfg.lead_out_file.empty() ? 0ULL : edge;
+    const auto stage = output_stage_of(p);
+    std::vector<uint8_t> out_bytes;
+    const auto write_out = [&] { return out_bytes.empty() || std::fwrite(out_bytes.data(), 1, out_bytes.size(), stdout) == out_bytes.size(); };
+    stage->begin(out_bytes);
+    // The head of a DSD file goes out at once: whoever reads it need not wait for the first bits.
+    bool io_error = !write_out() || (p.cfg.dsd_rate > 0 && std::fflush(stdout) != 0);
+
+    const size_t channels = p.cfg.surround.channels();
+    pcm_in::InputReader reader;
+    reader.configure(p.B, p.cfg.in_f32, channels);
+    std::vector<double> block(p.B * channels), read(p.B * channels);
+    std::vector<double> ana_f64(p.B * static_cast<size_t>(p.r1) * 2);
+    std::vector<double> out_f64(p.split ? (p.B * static_cast<size_t>(p.L) * 2) : 0);
+
+    pcm_in::WaitingAudio before(channels), own(channels), after(channels); // end of the previous track, this one, start of the next one
     // The last moments of a track that runs into the next one are left to the conversion of that one. Filters hear a
     // little ahead, so they already carry its beginning, and another track may take its place until it starts. A track
     // that is no longer than that keeps them: the next conversion knows only the track right before its own.
@@ -219,7 +223,7 @@ inline int run_streaming(DspPipeline& p) {
         look_ahead = std::max(p.edge_level.look_ahead(),
                               static_cast<size_t>((last_moments + L - 1) / L) + static_cast<size_t>(p.join_notice() / p.r1) + 1);
     }
-    own.frames.reserve(4 * (look_ahead + p.B)); // growing step by step would hold up the first output
+    own.frames.reserve(2 * channels * (look_ahead + p.B)); // growing step by step would hold up the first output
     if (has_other) p.quiet_prefix = false; // it joins in front of the last stages, which have to hear all of it
     // Where it begins, as those stages count.
     const uint64_t other_at = lead * L + p.total_delay_out - p.limiter_delay_out;
@@ -241,11 +245,11 @@ inline int run_streaming(DspPipeline& p) {
     auto t_last_emit = t_start;
     bool saw_first_emit = false;
 
-    // Runs one block of input (ch0, ch1) through the whole chain and writes what lies past the trimmed delay.
+    // Runs one block of input through the whole chain and writes what lies past the trimmed delay.
     auto run_block = [&] {
         double* buf_ana = ana_f64.data();
         const size_t n_ana_frames = p.B * static_cast<size_t>(p.r1);
-        if (!p.render_block(ch0.data(), ch1.data(), buf_ana, fo_abs_frame)) {
+        if (!p.render_block(block.data(), buf_ana, fo_abs_frame)) {
             ana_abs_frame += static_cast<uint64_t>(n_ana_frames);
             fo_abs_frame += static_cast<uint64_t>(p.B) * static_cast<uint64_t>(p.L);
             return;
@@ -286,32 +290,42 @@ inline int run_streaming(DspPipeline& p) {
         const size_t count = end_frame - start_frame;
         if (count == 0) return;
 
-        const auto quantize = [&](size_t a, size_t b, bool counted) {
-            if (a < b) quant.process(buf + a * 2, b - a, out_bytes.data() + (a - start_frame) * out_bpf, counted);
+        // In pieces, so that the first sound need not wait for the whole block. Waiting for the player and the quick filling of the
+        // filter history before the first sample say nothing about speed.
+        const bool before_first = !saw_first_emit;
+        double waited = 0.0;
+        const auto put = [&](size_t a, size_t b, bool counted) {
+            constexpr size_t kPiece = 4096;
+            for (size_t n; a < b && !io_error; a += n) {
+                n = std::min(kPiece, b - a);
+                out_bytes.clear();
+                stage->process(buf + 2 * a, n, counted, out_bytes);
+                if (out_bytes.empty()) continue;
+                const auto t_write = std::chrono::steady_clock::now();
+                // A short first piece would wait in the buffer of the library for the next one, and for `save` below.
+                io_error = !write_out() || (!saw_first_emit && std::fflush(stdout) != 0);
+                const auto t_written = std::chrono::steady_clock::now();
+                waited += std::chrono::duration<double>(t_written - t_write).count();
+                if (!saw_first_emit && !io_error) {
+                    saw_first_emit = true;
+                    t_first_emit = t_written;
+                    p.first_output_valid_tel = true;
+                    p.first_output_ms_tel = std::chrono::duration<double, std::milli>(t_first_emit - t_start).count();
+                }
+            }
         };
-        quantize(start_frame, own_a, false);
-        quantize(own_a, own_b, true);
-        quantize(std::max(own_a, own_b), end_frame, false);
-        const auto t_write = std::chrono::steady_clock::now();
-        // A short first piece would wait in the buffer of the library for the next one, and for `save` below.
-        if (std::fwrite(out_bytes.data(), 1, count * out_bpf, stdout) != count * out_bpf || (!saw_first_emit && std::fflush(stdout) != 0)) {
-            io_error = true;
-            return;
-        }
+        put(start_frame, own_a, false);
+        put(own_a, own_b, true);
+        put(std::max(own_a, own_b), end_frame, false);
+        if (io_error) return;
         const auto now_s = std::chrono::steady_clock::now();
-        if (!saw_first_emit) {
-            saw_first_emit = true;
-            t_first_emit = now_s;
-            p.first_output_valid_tel = true;
-            p.first_output_ms_tel = std::chrono::duration<double, std::milli>(t_first_emit - t_start).count();
-            if (const auto save = std::exchange(p.auto_gain.save, nullptr)) save();
-        } else {
-            // From the end of one write to the start of the next: waiting for the player and the quick filling of the
-            // filter history before the first sample say nothing about speed.
+        if (!before_first) {
             const double audio_s = static_cast<double>(count) / static_cast<double>(p.out_rate);
             const double keep = std::exp(-audio_s / 20.0);
             p.recent_audio_s = p.recent_audio_s * keep + audio_s;
-            p.recent_busy_s = p.recent_busy_s * keep + std::chrono::duration<double>(t_write - t_last_emit).count();
+            p.recent_busy_s = p.recent_busy_s * keep + std::chrono::duration<double>(now_s - t_last_emit).count() - waited;
+        } else if (saw_first_emit) {
+            if (const auto save = std::exchange(p.auto_gain.save, nullptr)) save();
         }
         t_last_emit = now_s;
         emitted_out_frames += count;
@@ -330,11 +344,12 @@ inline int run_streaming(DspPipeline& p) {
             p.brir_fade_len = 0; // it belongs to the decay
             left_over = in * L > last_moments ? last_moments : 0ULL;
         }
-        const uint64_t end = lead + read_frames;
+        // A room at the input goes on sounding, and with it everything behind it.
+        const uint64_t end = lead + read_frames + (p.joined_end || edge_out > 0 ? 0 : p.surround.tail);
         const int64_t at = static_cast<int64_t>(end) * p.r1 - (left_over ? last_moments_ana : 0);
         if (p.shellac.enabled) {
             if (p.joined_end || edge_out > 0) p.shellac.finish(at, p.room_memory(), edge_out / p.r2_u);
-            else p.shellac.end_surface(at, p.brir_tail_out > 0);
+            else p.shellac.end_surface(at, p.brir.enabled && p.brir_tail_out > 0);
         }
         if (p.tape.enabled) p.tape.join(1, at, p.joined_end ? p.room_memory() : 0, edge_out / p.r2_u);
         if (p.joined_end) {
@@ -350,14 +365,13 @@ inline int run_streaming(DspPipeline& p) {
     const auto read_ahead = [&](size_t want) {
         while (own.left() < want && !total_out_target.has_value()) {
             const size_t ask = std::min(p.B, want - own.left());
-            const size_t got = reader.read_block(stdin, ask, p.headroom_lin, read0.data(), read1.data());
+            const size_t got = reader.read_block(stdin, ask, p.headroom_lin, read.data());
             p.input_nonfinite_recoveries = reader.nonfinite_recoveries;
             for (size_t i = 0; i < got && read_frames + i < rise; ++i) {
                 const double g = 0.5 - 0.5 * std::cos(PI * (static_cast<double>(read_frames + i) + 0.5) / static_cast<double>(rise));
-                read0[i] *= g;
-                read1[i] *= g;
+                for (size_t c = 0; c < channels; ++c) read[i * channels + c] *= g;
             }
-            own.add(read0.data(), read1.data(), got);
+            own.add(read.data(), got);
             read_frames += got;
             if (got < ask) finish_input();
         }
@@ -372,18 +386,17 @@ inline int run_streaming(DspPipeline& p) {
         const auto fade = static_cast<size_t>(p.edge_level.fade);
         const size_t earlier = taken_over ? fade : 0, later = earlier + p.input_conv.main_delay;
         // Without long filters nothing of the previous track is left later than that, so no more of this one is asked for.
-        const size_t horizon = p.input_conv.enabled || p.channel_peq.enabled ? static_cast<size_t>(p.cfg.in_rate) / 10 : earlier;
+        const size_t horizon = p.input_conv.enabled || p.channel_peq.enabled || p.surround.enabled ? static_cast<size_t>(p.cfg.in_rate) / 10 : earlier;
         read_ahead(horizon);
         std::vector<double> reached(std::min(own.left(), horizon) + 1);
-        for (size_t i = 1; i < reached.size(); ++i) {
-            reached[i] = std::max({reached[i - 1], std::abs(own.frames[2 * i - 2]), std::abs(own.frames[2 * i - 1])});
-        }
+        for (size_t i = 1; i < reached.size(); ++i) reached[i] = std::max(reached[i - 1], own.peak(i - 1));
         const double raised = std::exp(p.edge_level.before);
         const auto quiet = [&](size_t n) { // n frames after the start of the last moments
             const size_t own_by_then = std::min(n + fade - std::min(n + fade, later), reached.size() - 1);
             return std::max(0.03 * p.headroom_lin, 0.25 * reached[own_by_then]) / raised;
         };
-        p.edge_level.hold = static_cast<double>(p.input_conv.rings_on(before.frames, quiet, earlier, p.channel_peq)) -
+        const auto& heard = p.surround.enabled ? p.surround.alone(before.frames) : before.frames;
+        p.edge_level.hold = static_cast<double>(p.input_conv.rings_on(heard, quiet, earlier + p.surround.tail, p.channel_peq)) -
                             static_cast<double>(earlier);
     };
     // Next block of one continuous signal: previous track, this track, next track, silence. Returns the frames before
@@ -391,15 +404,14 @@ inline int run_streaming(DspPipeline& p) {
     const auto fill_block = [&]() -> size_t {
         // Not sooner than needed, so that the decoder of this track can work while the previous one is converted.
         if (level_pending && before.left() < p.B + static_cast<size_t>(p.edge_level.fade) + 1) settle_level();
-        size_t n = before.take(p.B, ch0.data(), ch1.data());
+        size_t n = before.take(p.B, block.data());
         read_ahead(p.B - n + look_ahead);
-        const size_t taken = own.take(p.B - n, ch0.data() + n, ch1.data() + n);
+        const size_t taken = own.take(p.B - n, block.data() + n * channels);
         total_in_frames += taken;
         n += taken;
-        if (own.left() == 0) n += after.take(p.B - n, ch0.data() + n, ch1.data() + n);
-        p.edge_level.at_input(ch0.data(), ch1.data(), n, static_cast<int64_t>(fo_abs_frame / L));
-        std::fill(ch0.begin() + static_cast<std::ptrdiff_t>(n), ch0.end(), 0.0);
-        std::fill(ch1.begin() + static_cast<std::ptrdiff_t>(n), ch1.end(), 0.0);
+        if (own.left() == 0) n += after.take(p.B - n, block.data() + n * channels);
+        p.edge_level.at_input(block.data(), channels, n, static_cast<int64_t>(fo_abs_frame / L));
+        std::fill(block.begin() + static_cast<std::ptrdiff_t>(n * channels), block.end(), 0.0);
         return n;
     };
 
@@ -408,9 +420,9 @@ inline int run_streaming(DspPipeline& p) {
     bool wrote_first_tel = false;
     const auto anything = [&] { return read_frames > 0 || edge > 0 || taken_over > 0; };
     for (size_t done = 0; done < older; done += p.B) {
-        before.take(p.B, ch0.data(), ch1.data());
-        p.edge_level.at_input(ch0.data(), ch1.data(), p.B, static_cast<int64_t>(done) - static_cast<int64_t>(older));
-        p.run_front(ch0.data(), ch1.data(), true);
+        before.take(p.B, block.data());
+        p.edge_level.at_input(block.data(), channels, p.B, static_cast<int64_t>(done) - static_cast<int64_t>(older));
+        p.run_front(block.data(), true);
     }
     while (!io_error) {
         if (fill_block() == 0 || (total_out_target.has_value() && !anything())) break;
@@ -425,7 +437,7 @@ inline int run_streaming(DspPipeline& p) {
             double el = std::chrono::duration<double>(now_tel - t_start).count();
             p.tel_state_str = "running";
             tel_writer.publish(format_telemetry_json(
-                p.cfg, p.eff_headroom_db, p.up, p.active_shaper, quant.peak, quant.clips, quant.overloads, total_in_frames, el,
+                p.cfg, p.eff_headroom_db, p.up, p.active_shaper, *stage, total_in_frames, el,
                 p.design_ms, p.cache_hit, p.peq_chain.size(), p.input_conv.has_room_ir, p.input_conv.room_ir_len,
                 p.rme_loudness.enabled, p.tape.enabled, p.tape.total_recoveries(),
                 p.snapshot_coloration_telemetry()));
@@ -439,6 +451,16 @@ inline int run_streaming(DspPipeline& p) {
         }
     }
 
+    if (!io_error) {
+        out_bytes.clear();
+        stage->finish(out_bytes);
+        io_error = !write_out() || std::fflush(stdout) != 0;
+    }
+    // Only now a length is known. A file gets it here; from a pipe the head is long gone, and whoever reads it has to put it right.
+    if (!io_error) {
+        out_bytes = stage->true_head();
+        if (!out_bytes.empty() && std::fseek(stdout, 0, SEEK_SET) == 0) io_error = !write_out();
+    }
     if (std::fflush(stdout) != 0 || std::ferror(stdout)) {
         io_error = true;
     }
@@ -450,7 +472,7 @@ inline int run_streaming(DspPipeline& p) {
     }
     tel_writer.stop();
     p.tel_state_str = (io_error || reader.error) ? "error" : "final";
-    write_telemetry(p.cfg, p.eff_headroom_db, p.up, p.active_shaper, quant.peak, quant.clips, quant.overloads, read_frames, elapsed,
+    write_telemetry(p.cfg, p.eff_headroom_db, p.up, p.active_shaper, *stage, read_frames, elapsed,
                     p.design_ms, p.cache_hit, p.peq_chain.size(), p.input_conv.has_room_ir, p.input_conv.room_ir_len,
                     p.rme_loudness.enabled, p.tape.enabled, p.tape.total_recoveries(),
                     p.snapshot_coloration_telemetry());

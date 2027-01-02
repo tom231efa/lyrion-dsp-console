@@ -1,0 +1,13 @@
+fir 1
+# Made to agree with measurements published by Sautium, HQPlayer atlas, dataset hqp-atlas v1, HQPlayer engine 6.2.3 (CC BY 4.0): https://sautium.net/hqplayer/filters/poly-sinc-gauss-long/ and https://sautium.net/hqplayer/filters/poly-sinc-gauss-hires-lp/
+name Gaussian 5 ms · Flat to 20 kHz
+name.zh 高斯 5 ms · 20 kHz 以内平直
+short Gaussian 5 ms
+short.zh 高斯 5 ms
+group Gaussian and flat-top
+group.zh 高斯与平顶
+order 10
+rate 44100
+sinc 0.465136 255.5 gauss
+rate 64000
+sinc 0.421875 130.45 gauss

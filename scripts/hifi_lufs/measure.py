@@ -11,6 +11,12 @@ import struct
 import subprocess
 import threading
 
+from hifi_pipeline.decode_stages import read_part
+from hifi_pipeline.surround import dsd_plus_options, mix
+
+from .channels import count
+from .method import MIXED
+from .stopping import Programs
 from .store import bs1770_gated_lufs, valid_lufs_pair
 
 DEFAULT_DSD_PLUS = (os.environ.get("HIFI_DSP_BIN") or "/opt/hifi-dsp/bin") + "/dsd-plus"
@@ -119,7 +125,7 @@ def _probe_dsd_family_and_dst(
     return False, False
 
 # Exact ITU-R BS.1770-4 / FFmpeg f_ebur128.c bilinear K-weighting at arbitrary sample rate fs
-def _build_lufs_filter_complex(fs: int) -> str:
+def _build_lufs_filter_complex(fs: int, first: str = "") -> str:
     use_native = (fs >= 48000 and fs % 10 == 0)
     k_fs = fs if use_native else 48000
     f0 = 1681.974450955533
@@ -147,7 +153,7 @@ def _build_lufs_filter_complex(fs: int) -> str:
     resamp = "" if use_native else "aresample=48000,"
     hop = k_fs // 10
     return (
-        f"[0:a]asplit=2[a][b];"
+        f"[0:a]{first}asplit=2[a][b];"
         f"[a]ebur128=peak=true:framelog=verbose[o1];"
         f"[b]{resamp}aformat=sample_fmts=dblp:channel_layouts=stereo,"
         f"{k1},{k2},asetnsamples=n={hop}:p=0,"
@@ -156,23 +162,28 @@ def _build_lufs_filter_complex(fs: int) -> str:
     )
 
 
-def _probe_fd_samplerate(fd: int, fd_input: str, pass_fds: tuple[int, ...]) -> int:
+def _probe_fd_samplerate(fd: int, fd_input: str, pass_fds: tuple[int, ...], programs: Programs) -> int:
     try:
-        r = subprocess.run(
+        r = programs.start(
             [
                 "ffprobe", "-v", "error", "-select_streams", "a:0",
                 "-show_entries", "stream=sample_rate", "-of", "default=nw=1:nk=1",
                 fd_input,
             ],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
             text=True,
-            timeout=10.0,
             pass_fds=pass_fds,
         )
+        try:
+            said, _ = r.communicate(timeout=10.0)
+        except BaseException:
+            r.kill()
+            r.communicate()
+            raise
+        finally:
+            programs.finished(r)
         os.lseek(fd, 0, os.SEEK_SET)
         if r.returncode == 0:
-            for line in r.stdout.splitlines():
+            for line in said.splitlines():
                 s = line.strip()
                 if s.isdigit():
                     sr = int(s)
@@ -189,6 +200,7 @@ def _probe_fd_samplerate(fd: int, fd_input: str, pass_fds: tuple[int, ...]) -> i
 def is_valid_method_tag(method: object) -> bool:
     if not isinstance(method, str) or not method or len(method) > 64 or not method.isascii():
         return False
+    method = method.removesuffix(MIXED)
     if method == "pcm_v2_native":
         return True
     m = _RE_PCM_AR.fullmatch(method)
@@ -212,7 +224,7 @@ def is_valid_method_tag(method: object) -> bool:
 @dataclass
 class MeasureResult:
     ok: bool = False
-    track_lufs: float | None = None
+    track_lufs: float | None = None  # none of a track that was measured, but is silent or shorter than 0.4 s
     track_tp_dbtp: float | None = None
     block_energies: list[float] = field(default_factory=list)
     duration_frames: int = 0
@@ -323,10 +335,15 @@ class _Ebur128StreamParser:
         else:
             energies = self.momentary_energies
 
+        gated = bs1770_gated_lufs(energies)
+        # The meter shows the first value after 0.1 s. In less than that, a track is silent only if all samples are zero.
+        measured = self.ebur_total_frames or self._sub_win and not any(self._sub_win)
+        if gated is None and self.summary_i == -70.0 and measured:  # as low as the meter goes: nothing in the track counts
+            res.ok, res.block_energies, res.duration_frames = True, energies, len(energies)
+            return res
         if not energies:
             res.error = f"no_gating_blocks(I={self.summary_i},TP={self.summary_tp})"
             return res
-        gated = bs1770_gated_lufs(energies)
         final_lufs = (
             gated
             if (gated is not None and (self.summary_i is None or abs(gated - self.summary_i) <= 0.35))
@@ -341,13 +358,6 @@ class _Ebur128StreamParser:
         else:
             res.error = f"unavailable(I={self.summary_i},TP={self.summary_tp})"
         return res
-
-
-def _parse_ebur128_stderr(text: str) -> MeasureResult:
-    p = _Ebur128StreamParser()
-    for line in text.splitlines():
-        p.feed_line(line)
-    return p.finish()
 
 
 def _consume_lines(stream, callback) -> None:
@@ -380,25 +390,16 @@ def _run_piped_measure(
     timeout_sec: float,
     *,
     pass_fds: tuple[int, ...] = (),
+    programs: Programs | None = None,
 ) -> tuple[int, int, MeasureResult]:
-    p1 = subprocess.Popen(
-        dec_cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        stdin=subprocess.DEVNULL,
-        pass_fds=pass_fds,
-    )
+    programs = programs or Programs()
+    p1 = programs.start(dec_cmd, pass_fds=pass_fds)
     p2: subprocess.Popen | None = None
     parser = _Ebur128StreamParser()
     unread: list[str] = []
     try:
         assert p1.stdout is not None
-        p2 = subprocess.Popen(
-            ff_cmd,
-            stdin=p1.stdout,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
+        p2 = programs.start(ff_cmd, stdin=p1.stdout)
         p1.stdout.close()
 
         t1 = threading.Thread(target=_consume_lines, args=(p1.stderr, lambda line: unread.extend(_RE_READ_ERROR.findall(line))), daemon=True)
@@ -444,13 +445,15 @@ def _run_piped_measure(
                 except Exception:
                     pass
         raise
+    finally:
+        programs.finished(p1, p2)
 
 
-def _build_lufs_ff_cmd(ffmpeg_bin: str, in_args: list[str], fs: int) -> list[str]:
+def _build_lufs_ff_cmd(ffmpeg_bin: str, in_args: list[str], fs: int, first: str = "") -> list[str]:
     return [
         ffmpeg_bin, "-nostdin", "-hide_banner", "-nostats", "-loglevel", "verbose",
         *in_args,
-        "-filter_complex", _build_lufs_filter_complex(fs),
+        "-filter_complex", _build_lufs_filter_complex(fs, first),
         "-map", "[o1]", "-f", "null", "-",
         "-map", "[o2]", "-f", "null", "-",
     ]
@@ -466,12 +469,14 @@ def measure_file_lufs(
     timeout_sec: float = 180.0,
     source_fd: int | None = None,
     expected_ident: tuple[int, int, int, int] | None = None,
+    programs: Programs | None = None,
 ) -> MeasureResult:
     """Measure one local audio file strictly via an open O_NOFOLLOW regular-file FD after playback decode."""
     if not file_path:
         return MeasureResult(ok=False, error="not_a_regular_file")
     if not is_valid_method_tag(method):
         return MeasureResult(ok=False, error=f"unsupported_method:{method}")
+    programs = programs or Programs()
 
     def _ident_matches(st_obj: os.stat_result) -> bool:
         if expected_ident is None:
@@ -515,20 +520,27 @@ def measure_file_lufs(
             except OSError:
                 return MeasureResult(ok=False, error="file_changed_during_scan")
         ext = os.path.splitext(file_path)[1].lower()
+        try:
+            mixed = method.endswith(MIXED) and count(file_path) > 2  # two channels are played as they are, also beside a mix
+        except OSError:
+            return MeasureResult(ok=False, error="worker_io_error")
+        method = method.removesuffix(MIXED)
+        samples = "f32le" if mixed else "s32le"  # the sum may be above full scale
 
         if method == "pcm_v2_native" or _RE_PCM_AR.fullmatch(method):
             m_ar = _RE_PCM_AR.fullmatch(method)
-            probed_sr = _probe_fd_samplerate(fd, fd_input, pass_fds)
+            probed_sr = _probe_fd_samplerate(fd, fd_input, pass_fds, programs)
             if probed_sr <= 0:
                 return MeasureResult(ok=False, error="probe_rate_failed")
             meas_fs = int(m_ar.group(1)) if m_ar else probed_sr
-            dec_cmd = [ffmpeg_bin, "-nostdin", "-v", "error", "-i", fd_input, "-map", "0:a:0"]
+            given = read_part(fd_input, probed_sr, "", "")[0] if mixed else ["-i", fd_input]
+            dec_cmd = [ffmpeg_bin, "-nostdin", "-v", "error", *given, "-map", "0:a:0", *(["-af", mix()] if mixed else [])]
             if m_ar:
                 dec_cmd.extend(["-ar", m_ar.group(1)])
-            dec_cmd.extend(["-ac", "2", "-c:a", "pcm_s32le", "-f", "nut", "-"])
+            dec_cmd.extend(["-ac", "2", "-c:a", f"pcm_{samples}", "-f", "nut", "-"])
             ff_cmd = _build_lufs_ff_cmd(ffmpeg_bin, ["-f", "nut", "-i", "-"], meas_fs)
             try:
-                rc1, rc2, mres = _run_piped_measure(dec_cmd, ff_cmd, timeout_sec, pass_fds=pass_fds)
+                rc1, rc2, mres = _run_piped_measure(dec_cmd, ff_cmd, timeout_sec, pass_fds=pass_fds, programs=programs)
             except OSError as exc:
                 return MeasureResult(ok=False, error=f"ffmpeg_exec:{exc}")
             if not mres.ok and mres.error in ("timeout", "worker_io_error"):
@@ -539,17 +551,25 @@ def measure_file_lufs(
             return mres
 
         m_dp = _RE_DSD_PLUS.fullmatch(method)
-        if m_dp:
-            mode, rate = m_dp.group(1), m_dp.group(2)
+        m_sx = _RE_DSD_SOX.fullmatch(method)
+        if m_dp or m_sx and mixed:  # of more than two channels, dsd-plus does the work of sox-dsd too
+            if m_dp:
+                mode, rate = m_dp.group(1), m_dp.group(2)
+                then, out_rate = "", rate
+            else:
+                mode, out_rate = "dsd-50k", m_sx.group(1)
+                family = 192000 if _probe_dsd_family_and_dst(file_path, source_fd=fd)[0] else 176400
+                rate = out_rate if int(out_rate) >= 176400 else str(family)
+                then = "volume=-6dB," + (f"aresample={out_rate}:resampler=soxr:precision=28," if rate != out_rate else "")
             dp_st = probe_binary_state(dsd_plus_bin)
             if dp_st == "io_error":
                 return MeasureResult(ok=False, error="dsd_plus_stat_error")
             if dp_st != "present":
                 return MeasureResult(ok=False, error="dsd_plus_missing")
-            dec_cmd = [dsd_plus_bin, fd_input, "--mode", mode, "--rate", rate]
-            ff_cmd = _build_lufs_ff_cmd(ffmpeg_bin, ["-f", "s32le", "-ac", "2", "-ar", rate, "-i", "-"], int(rate))
+            dec_cmd = [dsd_plus_bin, fd_input, "--mode", mode, "--rate", rate, *(dsd_plus_options("mix") if mixed else [])]
+            ff_cmd = _build_lufs_ff_cmd(ffmpeg_bin, ["-f", samples, "-ac", "2", "-ar", rate, "-i", "-"], int(out_rate), then)
             try:
-                rc1, rc2, mres = _run_piped_measure(dec_cmd, ff_cmd, timeout_sec, pass_fds=pass_fds)
+                rc1, rc2, mres = _run_piped_measure(dec_cmd, ff_cmd, timeout_sec, pass_fds=pass_fds, programs=programs)
             except OSError as exc:
                 return MeasureResult(ok=False, error=f"dsd_plus_exec:{exc}")
             if not mres.ok and mres.error in ("timeout", "worker_io_error"):
@@ -558,7 +578,6 @@ def measure_file_lufs(
                 return MeasureResult(ok=False, error=f"dsd_plus_rc_{rc1}_{rc2}")
             return mres
 
-        m_sx = _RE_DSD_SOX.fullmatch(method)
         if m_sx:
             rate = m_sx.group(1)
             sx_st = probe_binary_state(sox_dsd_bin)
@@ -574,7 +593,7 @@ def measure_file_lufs(
             ]
             ff_cmd = _build_lufs_ff_cmd(ffmpeg_bin, ["-f", "s32le", "-ac", "2", "-ar", rate, "-i", "-"], int(rate))
             try:
-                rc1, rc2, mres = _run_piped_measure(dec_cmd, ff_cmd, timeout_sec, pass_fds=pass_fds)
+                rc1, rc2, mres = _run_piped_measure(dec_cmd, ff_cmd, timeout_sec, pass_fds=pass_fds, programs=programs)
             except OSError as exc:
                 return MeasureResult(ok=False, error=f"dsd_sox_exec:{exc}")
             if not mres.ok and mres.error in ("timeout", "worker_io_error"):
@@ -588,11 +607,11 @@ def measure_file_lufs(
             rate = m_ff.group(1)
             dec_cmd = [
                 ffmpeg_bin, "-nostdin", "-v", "error", "-i", fd_input, "-map", "0:a:0",
-                "-af", "volume=-6dB", "-ar", rate, "-ac", "2", "-c:a", "pcm_s32le", "-f", "nut", "-",
+                "-af", (mix(is_dsd=True) + "," if mixed else "") + "volume=-6dB", "-ar", rate, "-ac", "2", "-c:a", f"pcm_{samples}", "-f", "nut", "-",
             ]
             ff_cmd = _build_lufs_ff_cmd(ffmpeg_bin, ["-f", "nut", "-i", "-"], int(rate))
             try:
-                rc1, rc2, mres = _run_piped_measure(dec_cmd, ff_cmd, timeout_sec, pass_fds=pass_fds)
+                rc1, rc2, mres = _run_piped_measure(dec_cmd, ff_cmd, timeout_sec, pass_fds=pass_fds, programs=programs)
             except OSError as exc:
                 return MeasureResult(ok=False, error=f"ffmpeg_dsd_exec:{exc}")
             if not mres.ok and mres.error in ("timeout", "worker_io_error"):

@@ -14,8 +14,10 @@ try:
 except ImportError:  # Windows local test runs
     fcntl = None
 
+from hifi_pipeline.effect_rules import EFFECTS, ENGINES
+
 from . import constants, presets as preset_defs
-from .effect_defaults import fill_effect_defaults, upgrade_brir_v13, upgrade_chamber_v15, upgrade_preset_v14
+from .effect_defaults import upgrade_brir_v13, upgrade_chamber_v15, upgrade_preset_v14
 from .i18n import tr
 
 
@@ -374,12 +376,12 @@ def _load_effects_catalog_with_snapshot() -> tuple[list[dict], dict | None, byte
                 "Invalid engine for effects[{index}] ({effect}): {engine} (original file kept unchanged)",
                 index=idx, effect=fid, engine=repr(eng),
             ))
-        if fid in constants.BUILTIN_EFFECT_ENGINES and eng != constants.BUILTIN_EFFECT_ENGINES[fid]:
+        if fid in ENGINES and eng != ENGINES[fid]:
             raise ValueError(tr(
                 "engine for effects[{index}] ({effect}) must be {engine} (original file kept unchanged)",
-                index=idx, effect=fid, engine=repr(constants.BUILTIN_EFFECT_ENGINES[fid]),
+                index=idx, effect=fid, engine=repr(ENGINES[fid]),
             ))
-        if eng.startswith("builtin_") and fid not in constants.BUILTIN_EFFECT_ENGINES:
+        if eng.startswith("builtin_") and fid not in ENGINES:
             raise ValueError(tr(
                 "effects[{index}] ({effect}) cannot bind built-in engine {engine} to a non-standard alias ID (original file kept unchanged)",
                 index=idx, effect=fid, engine=repr(eng),
@@ -662,26 +664,12 @@ def _prepare_config_in_memory(
     if "default_preset" not in cfg:
         cfg["default_preset"] = next(iter(cfg["presets"]))
 
-    for pid, pr in cfg["presets"].items():
-        if "headroom_db" not in pr:
-            pr["headroom_db"] = -4.5
-        if "effects" not in pr:
-            pr["effects"] = {}
-        eff = pr["effects"]
-        for item in catalog:
-            fid = item["id"]
-            if fid not in eff:
-                eff[fid] = {"enabled": False}
-            st = eff[fid]
-            if not isinstance(st, dict):
-                raise ValueError(tr("{field} must be a JSON object", field=f"presets.{pid}.effects.{fid}"))
-            # Fill defaults ONLY for absent keys; NEVER silently overwrite existing malformed fields!
-            if "enabled" not in st:
-                st["enabled"] = False
-            opt = item.get("options")
-            if isinstance(opt, dict) and isinstance(opt.get("key"), str) and opt["key"].strip():
-                st.setdefault(opt["key"], opt.get("default", ""))
-            fill_effect_defaults(fid, st)
+    # Until the console writes the file, an equaliser in use without a mode has that of the user's catalogue, as it plays.
+    peq_mode = next(((item.get("options") or {}).get("default") for item in catalog if item["id"] == "peq"), None)
+    for pr in cfg["presets"].values():
+        peq = pr.setdefault("effects", {}).get("peq")
+        if peq_mode in EFFECTS["peq"]["settings"]["mode"]["one_of"] and isinstance(peq, dict) and peq.get("enabled") is True:
+            peq.setdefault("mode", peq_mode)
 
     # Strictly validate EVERY loaded/migrated config (including existing v7!) BEFORE touching disk
     from .validation import validate_and_sanitize_config

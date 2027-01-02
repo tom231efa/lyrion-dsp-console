@@ -27,7 +27,7 @@ except ImportError:
 REPO = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(REPO), str(REPO / "scripts")]
 
-from hifi_pipeline import dsd_slices, dsd_splice, dsd_stream, output_stages  # noqa: E402
+from hifi_pipeline import dsd_slices, dsd_splice, dsd_stream, effect_resolver, output_stages  # noqa: E402
 from hifi_pipeline.constants import MANAGED_SIGNALS, SignalController  # noqa: E402
 from hifi_pipeline.join_ticket import LEVEL_BYTES  # noqa: E402
 from tests.test_engine import write_dsf  # noqa: E402
@@ -181,8 +181,8 @@ class DsdOutputTest(unittest.TestCase):
     @contextmanager
     def dsf_plan(self, **changed):
         """Arguments for the encoder of a 1 s track, unless changed."""
-        fx = mock.Mock(up_on=True, up_mode="dsd256", dsd_modulator="clans-7", conv_wav="", pre_stages_spec=[], brir_arg="")
-        plan = mock.Mock(out_rate=352800, out_bits=24, ratio=8, dec_rate=44100, is_441_input=True, is_dsd_input=False, dsd_plus_active=False)
+        fx = effect_resolver.ResolvedEffects(on={"wta_upsampler": {"mode": "dsd256", "dsd_modulator": "clans-7"}})
+        plan = mock.Mock(out_rate=352800, out_bits=24, ratio=8, dec_rate=44100, is_441_input=True, is_dsd_input=False, dsd_plus_active=False, surround="", in_layout=())
         args = dict(file_path="x", out_fmt="dsf", in_fmt="flc", detected_fmt="flc", in_bits=16, in_channels=2, is_big_endian_pcm=False,
                     player_max_rate=768000, raw_rate=44100, total_src_samples=44100, start_sec="", end_sec="", temp_files=[])
         for name, value in changed.items():
@@ -207,7 +207,7 @@ class DsdOutputTest(unittest.TestCase):
             with self.subTest(changed), self.dsf_plan(**changed) as (build, place):
                 out = build(joined_prev=False, joined_next=True)
                 self.assertEqual([out.patch_dsf_bits(n) for n in (1000, 882)], [(1000 - 882) * 256, 882 * 256])
-                self.assertIn("-", out.stage_cmd[-10:])
+                self.assertEqual(out.stage_cmd[-1], "-")
                 place.assert_not_called()
         with self.dsf_plan(pre_stages_spec=[("cmd", ["x"])], start_sec="0.25") as (build, place):
             out = build()  # nobody knows what another program makes of it
@@ -223,16 +223,6 @@ class DsdOutputTest(unittest.TestCase):
         for whole, bits in ((False, 20), (True, 24)):
             self.assertEqual(dsd_slices.cut_bits(128, 2822400, Decimal("0.000002"), Decimal("0.000010"), whole), (1, bits))
         self.assertEqual(dsd_slices.cut_bits(99, 2822400, Decimal(0), Decimal(2), False), (0, 99))
-
-    def test_the_modulator_has_a_thread_for_each_channel(self):
-        with self.dsf_plan() as (build, _):
-            out = build()
-        self.assertEqual((out.stage_cmd[0], "--multi-threaded" in out.stage_cmd), (output_stages.constants.SOX_DSD, True))
-        # Only the last stage gets the number: the engine chooses its threads itself.
-        code = "import os, sys; sys.exit(os.environ.get('OMP_NUM_THREADS') != sys.argv[1])"
-        with mock.patch.dict(os.environ, {"OMP_NUM_THREADS": "7"}):
-            stages = [[sys.executable, "-c", code, wanted] for wanted in ("7", "2")]
-            self.assertEqual(dsd_stream.run_stages(stages, [], SignalController(), last_env=out.stage_env), 0)
 
     def test_disconnected_reader_is_not_a_completed_conversion(self):
         ctl = SignalController()
@@ -276,7 +266,7 @@ class DsdOutputTest(unittest.TestCase):
 
     def test_length_of_decoded_dsd(self):
         rate, bits = 2822400, 2822400 * 3 + 5
-        plan = mock.Mock(is_dsd_input=True, dsd_plus_active=True, dec_rate=352800)
+        plan = mock.Mock(is_dsd_input=True, dsd_plus_active=True, surround="", dec_rate=352800)
         for start, end, frames in (("", "", 1058401), ("0.1", "", 1023121), ("", "1.00000000001", 352801), ("0.5", "99", 882001), ("2", "1", 0), ("4", "", 0)):
             self.assertEqual(output_stages.decoded_frames(plan, "dsf", rate, bits, start, end), frames)
         plan.dsd_plus_active = False

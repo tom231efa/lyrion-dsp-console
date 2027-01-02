@@ -1,9 +1,11 @@
-"""Constants, runtime path defaults, valid schema sets, and built-in effects catalog."""
+"""Constants, runtime path defaults, and built-in effects catalog."""
 
 import asyncio
 import os
 from pathlib import Path
 import re
+
+from hifi_pipeline.effect_rules import ENGINES
 
 # The plug-in sets these when it runs from its own package; the defaults are those of an installation in /opt.
 BIN_DIR = Path(os.environ.get("HIFI_DSP_BIN") or "/opt/hifi-dsp/bin")
@@ -31,49 +33,8 @@ LMS_URL = "http://127.0.0.1:9000/jsonrpc.js"
 
 PRESET_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 MAC_RE = re.compile(r"^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$")
-SAFE_BRIR_WAV_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,123}\.[Ww][Aa][Vv]\Z")
-VALID_UP_MODES = {"pcm192", "pcm384", "pcm768", "dsd256", "dsd512"}
-VALID_WINDOWS = {
-    "wta", "p20", "q20", "kaiser",
-    "fluency", "apodizing", "gauss", "gauss150", "gauss180", "nos",
-}
-VALID_SHAPERS = {"auto", "ns192", "ns768", "tpdf", "none"}
-VALID_DSD_MODULATORS = {"clans-7", "clans-5"}
 SUPPORTED_PROFILE_VERSIONS = (4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
 CURRENT_PROFILE_VERSION = 15
-VALID_VOICINGS = {
-    "wta-ref", "wta-hf", "wta-warm", "wta-warm-hf",
-    "hugo2-hf", "hugo2-warm-hf", "wta-warm-iir", "hugo2-warm-iir",
-    "lab-orange", "lab-red", "mojo1-classic",
-}
-VALID_DSD_MODES = {"dsd-30k", "dsd-50k"}
-VALID_CROSSFEED = {
-    "off", "low", "mid", "high",
-    "meier-gentle", "meier", "meier-strong",
-    "bs2b-default", "bs2b-cmoy", "bs2b-jmeier",
-    "bs2b-default-flat", "bs2b-cmoy-flat", "bs2b-jmeier-flat",
-}
-VALID_DEEMPH = {"auto_min", "auto_lin", "minimum", "linear"}
-VALID_PEQ_MODES = {"linear", "minimum"}
-VALID_RME_SOURCES = {"auto", "manual"}
-VALID_RME_STYLES = {"rme", "iso226"}
-VALID_TAPE_SPEEDS = {0, 15, 30}
-VALID_H2_POLARITIES = {"pos", "neg"}
-VALID_PULTEC_LF_FREQS = {20, 30, 60, 100}
-VALID_PULTEC_HF_FREQS = {3000, 4000, 5000, 8000, 10000, 12000, 16000}
-VALID_PULTEC_HF_ATTEN_FREQS = {5000, 10000, 20000}
-VALID_TURNTABLE_MODELS = {"lp12_mc", "sl1200_mm", "garrard_spu", "emt_927"}
-VALID_R2R_MODELS = {"tda1541a", "pcm63k", "holo_may", "msb_select"}
-VALID_R2R_MODES = {"nos", "os"}
-VALID_OTL_LOADS = {"hd820", "hd800s", "hd650", "hd600", "hd660s", "t1", "dt880_250", "dt990_250", "dt990_600", "adx5000", "custom"}
-VALID_SHELLAC_MODELS = {"acoustic_1910", "orthophonic_1926", "radiogram_1938"}
-VALID_SHELLAC_NEEDLES = {"soft", "medium", "loud"}
-VALID_BRIR_ROOMS = {"studio_nearfield", "reference_room", "jazz_salon", "concert_hall", "custom"}
-VALID_BRIR_HEADS = {"ku100", "fabian"}
-VALID_LOUDNESS_MODES = {"off", "track", "album"}
-VALID_QUARTET_HF = {"off", "18k", "40k"}
-VALID_QUARTET_LF = {"off", "15", "10", "3"}
-NON_CHORD_WINDOWS = {"fluency", "apodizing", "nos"}
 
 LMS_RESTART_PENDING = False
 SAVE_LOCK = asyncio.Lock()
@@ -103,7 +64,7 @@ DEFAULT_EFFECTS_CATALOG = {
         {
             "id": "dsd_plus",
             "name": "DSD+ native demodulation",
-            "vendor": "DSD64–512",
+            "vendor": "DSD64–2048",
             "official_desc": "30 kHz filters more ultrasonic noise; 50 kHz retains more high-frequency detail.",
             "engine": "builtin_dsd_plus",
             "stage": "dsd",
@@ -414,11 +375,7 @@ DEFAULT_EFFECTS_CATALOG = {
 
 
 
-BUILTIN_EFFECT_ENGINES = {
-    item["id"]: item["engine"]
-    for item in DEFAULT_EFFECTS_CATALOG["effects"]
-}
-VALID_EFFECT_ENGINES = set(BUILTIN_EFFECT_ENGINES.values()) | {"cmd"}
+VALID_EFFECT_ENGINES = {*ENGINES.values(), "cmd"}
 
 
 LMS_BUILTIN_COMPETING_RULES = [

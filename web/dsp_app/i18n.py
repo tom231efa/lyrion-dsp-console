@@ -32,6 +32,11 @@ def tr(text: str, **values) -> str:
     return out.format(**values) if values else out
 
 
+def told(exc) -> str:
+    """What the rules of the effects refuse, in the language of the page."""
+    return tr(exc.text, **{key: int(v) if isinstance(v, float) and v.is_integer() else v for key, v in exc.values.items()})
+
+
 def N_(text: str) -> str:
     """Only marks a text for translation; tr looks it up where it is used."""
     return text

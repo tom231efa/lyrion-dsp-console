@@ -18,7 +18,7 @@ try:
 except ImportError:
     np = None
 
-from tests import test_engine
+from tests import test_engine, texts
 from tests.test_engine import FULL
 
 
@@ -614,7 +614,7 @@ class ConverterTest(test_engine.EngineTest):
         rules = (Path(__file__).resolve().parents[1] / "web/dsp_app/static/models_rules.js").read_text()
         js = rules[rules.index("const R2R_DAC_TABLE"):rules.index("const TURNTABLE_MODELS")]
         js += """
-        const st = {model: 'tda1541a', enabled: true, mode: 'os', mix: 1};
+        const st = {model: 'tda1541a', enabled: true, mode: 'os', mix: 1, output_stage: 0.5};
         console.log(JSON.stringify([44100, 96000].map(fs => r2rDacMagDb(20000, st, fs))));
         """
         data = json.loads(subprocess.check_output(["node", "-e", js]))
@@ -647,13 +647,12 @@ class ConverterTest(test_engine.EngineTest):
 
     @unittest.skipUnless(shutil.which("node"), "needs Node.js")
     def test_panel_shows_the_converter_once_and_ahead_of_the_equaliser(self):
-        static = Path(__file__).resolve().parents[1] / "web/dsp_app/static"
         effects = {"r2r_dac": {"enabled": True, "mode": "os", "model": "pcm63k"}, "mojo2_uhd_dsp": {"enabled": True, "g20": 3}}
         asked = [effects, effects | {"wta_upsampler": {"enabled": True, "mode": "pcm192"}}]
         catalog = [{"id": k, "engine": f"builtin_{e}"} for k, e in (("wta_upsampler", "upsampler"), ("mojo2_uhd_dsp", "mojo2_eq"), ("r2r_dac", "r2r_dac"))]
         script = ("globalThis.window = { location: { search: '', hostname: 'localhost', href: 'http://localhost/' } };\n"
                   + "globalThis.document = { getElementById: () => ({}) };\n"
-                  + "".join((static / f"{name}.js").read_text("utf-8") for name in ("zh_CN", "i18n", "field_effects", "filter_styles", "models_rules", "dsp_preview_math", "curve_view"))
+                  + texts.page_code("zh_CN", "i18n", "effect_rules", "field_effects", "filter_styles", "models_rules", "dsp_preview_math", "curve_view")
                   + f"\nSTATE = {{ effects_catalog: {json.dumps(catalog)}, config: {{ presets: {{}} }} }};\n"
                   + f"console.log(JSON.stringify({json.dumps(asked)}.map(effects => computeActiveChain({{ effects }}))));")
         shown = json.loads(subprocess.run(["node", "-"], input=script, capture_output=True, check=True, text=True).stdout)

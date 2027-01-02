@@ -33,7 +33,8 @@ function showSaveState() {
 const DRAFT_KEY = 'hifi_dsp_draft_v1';
 let DRAFT_TIMER = null;
 
-const currentDraft = () => ({ digest: STATE.config_digest, config: STATE.config, preset: ACTIVE_PRESET, headroom: [...PRESET_HEADROOM_MODE], rev: EDIT_REV, sent: SENT });
+// Without `headroom`, the console of 1.4.2 would not open in a tab that still has the draft.
+const currentDraft = () => ({ digest: STATE.config_digest, config: STATE.config, preset: ACTIVE_PRESET, headroom: [], rev: EDIT_REV, sent: SENT });
 const hasEdits = () => DIRTY && EDIT_REV !== SAVED_REV;
 
 function storeDraft() {
@@ -75,8 +76,6 @@ function restoreDraft(draft) {
   if (!own && draft.digest !== STATE.config_digest) return toast(tr('The settings have changed in the meantime. Your unsaved changes could not be restored'), true);
   STATE.config = draft.config;
   ACTIVE_PRESET = draft.preset;
-  PRESET_HEADROOM_MODE.clear();
-  for (const [id, mode] of draft.headroom) PRESET_HEADROOM_MODE.set(id, mode);
   setDirty(true);
 }
 

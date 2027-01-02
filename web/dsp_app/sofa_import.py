@@ -14,7 +14,7 @@ import tempfile
 
 import numpy as np
 
-from .effective_rules import _is_safe_brir_wav
+from .brir_files import plain_name
 from .i18n import tr
 
 _MAX_SOFA_BYTES = 64 * 1024 * 1024
@@ -22,7 +22,6 @@ _MAX_WORKER_STDOUT = 8192
 _MAX_RAW_F32_BYTES = 16 * 1024 * 1024
 _WORKER_TIMEOUT_SEC = 20.0
 _SOFA_SEM: asyncio.Semaphore | None = None
-_SAFE_SOFA_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,122}\.[Ss][Oo][Ff][Aa]\Z")
 _SLOT_RE = re.compile(r"\{(?!text\})([a-z_]+)\}")  # `text` is an argument of tr itself
 _PLAIN_TEMPLATE_RE = re.compile(rf"[^{{}}]*(?:{_SLOT_RE.pattern}[^{{}}]*)*")
 _WORKER_SCRIPT = Path(__file__).resolve().parent / "sofa_worker.py"
@@ -33,12 +32,6 @@ def _get_sofa_sem() -> asyncio.Semaphore:
     if _SOFA_SEM is None:
         _SOFA_SEM = asyncio.Semaphore(2)
     return _SOFA_SEM
-
-
-def is_safe_sofa_name(name: str) -> bool:
-    if not isinstance(name, str) or not name or "/" in name or "\\" in name or ".." in name:
-        return False
-    return bool(_SAFE_SOFA_RE.fullmatch(name))
 
 
 def _build_ieee_float32_wav(raw_f32: bytes, sample_rate: int, channels: int = 4) -> bytes:
@@ -59,18 +52,7 @@ def _build_ieee_float32_wav(raw_f32: bytes, sample_rate: int, channels: int = 4)
 
 
 def _make_derived_wav_name(sofa_name: str, angle_deg: float, wav_bytes: bytes) -> str:
-    stem = sofa_name[:-5]  # strip .sofa
-    clean_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._-") or "hrtf"
-    if not clean_stem[0].isalnum():
-        clean_stem = "s_" + clean_stem
-    ang_tag = f"a{int(round(angle_deg))}"
-    digest8 = hashlib.sha256(wav_bytes).hexdigest()[:8]
-    suffix = f"_{ang_tag}_{digest8}.wav"
-    max_stem = 128 - len(suffix)
-    out = clean_stem[:max_stem] + suffix
-    if not _is_safe_brir_wav(out):
-        out = f"sofa_{ang_tag}_{digest8}.wav"
-    return out
+    return plain_name(sofa_name, f"_a{round(angle_deg)}_{hashlib.sha256(wav_bytes).hexdigest()[:8]}.wav")
 
 
 def _worker_error(info: dict) -> str:
@@ -94,8 +76,6 @@ async def convert_sofa_bytes_to_brir_wav(
     angle_deg: float = 30.0,
 ) -> tuple[str, bytes, dict]:
     """Run isolated sofa_worker subprocess and return (derived_wav_name, wav_bytes, sofa_meta)."""
-    if not is_safe_sofa_name(sofa_name):
-        raise ValueError(tr("The filename is not valid. Use letters, digits, dots, underscores and hyphens, starting with a letter or digit and ending in .sofa"))
     if len(sofa_bytes) <= 0 or len(sofa_bytes) > _MAX_SOFA_BYTES:
         raise ValueError(tr("Invalid SOFA file size (maximum 64 MiB)"))
     if not math.isfinite(angle_deg) or not (15.0 <= angle_deg <= 45.0):

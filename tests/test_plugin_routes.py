@@ -63,6 +63,124 @@ class PluginRoutesTest(unittest.TestCase):
                                    code, HIFI_TELEMETRY_DIR=tmp)
             self.assertEqual(left, 0)
 
+    def test_the_pipeline_is_told_how_many_channels_a_group_takes(self):
+        code = PERL_PLUGIN.replace("local *Plugins::HiFiDSPCaps::Plugin::_exportCaps = sub {};", "") + r"""
+            { package Box; sub new { my $c = shift; bless {@_}, $c } sub id { $_[0]{id} } sub model { 'squeezelite' } sub maxSupportedSamplerate { 768000 }
+              sub formats { @{$_[0]{formats}} } sub syncGroupActiveMembers { @{$_[0]{group} || []} } }
+            my %box = map { $_->[0] => Box->new(id => $_->[0], formats => $_->[1]) }
+                ['eight', ['flc', 'mch8', 'ogg']], ['six', ['mch=6', 'flc']], ['two', ['flc', 'pcm']], ['odd', ['mch', 'mch1', 'xmch8', undef]];
+            $box{$_}{group} = [@box{qw(eight six)}] for qw(eight six);
+            sub Slim::Player::Client::clients { map { $box{$_} } sort keys %box }
+            local *Plugins::HiFiDSPCaps::Plugin::to_json = sub { JSON::PP->new->canonical->encode($_[0]) };
+            local *Plugins::HiFiDSPCaps::Plugin::_resolvedCapsPath = sub { $ENV{CAPS} };
+            local *Plugins::HiFiDSPCaps::Plugin::_extractClientVolume = sub { undef };
+            local *Plugins::HiFiDSPCaps::Plugin::_writeClientVolumeIfChanged = sub {};
+            Plugins::HiFiDSPCaps::Plugin::_exportCaps();
+            $box{$_}{group} = [] for qw(eight six);
+            $box{two}{formats} = ['flc', 'mch8'];
+            open my $f, '<', $ENV{CAPS} or die $!;
+            my $before = decode_json(join '', <$f>);
+            Plugins::HiFiDSPCaps::Plugin::_exportCaps();
+            open $f, '<', $ENV{CAPS} or die $!;
+            print encode_json([$before, decode_json(join '', <$f>)]);
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            grouped, alone = ({name: [cap["channels"], cap["group_channels"]] for name, cap in told.items()} for told in run_perl("caps", code=code, CAPS=str(Path(tmp) / "caps.json")))
+        self.assertEqual(grouped, {"eight": [8, 6], "six": [6, 6], "two": [2, 2], "odd": [2, 2]})
+        self.assertEqual(alone, {"eight": [8, 8], "six": [6, 6], "two": [8, 8], "odd": [2, 2]})
+
+    def test_a_queue_that_is_moved_keeps_the_route_of_its_song(self):
+        code = r"""
+            use strict; use warnings; use JSON::PP; use Plugins::HiFiDSPCaps::LiveRoute;
+            { package Fake; sub new { my $c = shift; bless {@_}, $c } sub id { $_[0]{id} } sub url { $_[0]{url} } sub channels { 2 } sub samplerate { 44100 }
+              sub controller { $_[0]{controller} } sub owner { $_[0]{owner} } sub master { $_[0]{master} } sub playingSong { $_[0]{playing} } sub isStopped { !$_[0]{playing} } }
+            my ($one, $two) = map { Fake->new(id => "02:00:00:00:00:0$_") } 1, 2;
+            sub alone { $_[0]{controller} = Fake->new(master => $_[0]) }
+            sub plays {
+                my ($group) = @_;
+                my $song = Fake->new(owner => $group);
+                my ($item) = _lrRegisterRoute($song, $group->master, {command => '[hifi-pipeline] --out-fmt wav'}, 'wav', 'flc', Fake->new(id => 1, url => 'file:///a.flac'), 0, 0, 'p');
+                _lrOnTokenize($item);
+                $group->{playing} = $song;
+                _lrOnPlaylistEvent($group->master, 0);
+                return $song;
+            }
+            sub routes { map { my $r = _lrGetLiveRoute($_->id, $_); $r && substr($r->{client}, -1) . ($r->{stream_id} eq $_[0] ? '' : ' of another') } $one, $two }
+            my @out;
+            for my $how ('moved', 'left by its first player', 'stopped') {
+                alone($_) for $one, $two;
+                my $group = $one->{controller};
+                my $song = plays($group);
+                my $stream = _lrGetLiveRoute($one->id, $one)->{stream_id};
+                $two->{controller} = $group;  # which changes nothing while the first one leads
+                my @seen = [routes($stream)];
+                if ($how eq 'moved') {  # the events of LMS 9.1 for "sync -"
+                    $group->{master} = $two;
+                    alone($one);
+                    push @seen, _lrOnPlaylistEvent($one, 1);
+                } elsif ($how eq 'stopped') {
+                    $group->{playing} = undef;
+                    push @seen, _lrOnPlaylistEvent($one, 1);
+                } else {
+                    $group->{master} = $two;  # without an event of the playlist
+                }
+                push @seen, [routes($stream)];
+                $song = plays($group) if $how ne 'stopped';  # the next one is its own
+                push @seen, [(routes($stream))[1]];
+                $group->{playing} = undef;
+                _lrOnPlaylistEvent($group->master, 1);
+                push @out, [@seen, [(routes($stream))[1]], Plugins::HiFiDSPCaps::LiveRoute::_lrStats()->{candidates}];
+                Plugins::HiFiDSPCaps::LiveRoute::_lrResetAll();
+            }
+            print encode_json(\@out);
+        """
+        moved, left, stopped = run_perl("routes", code=code)
+        self.assertEqual(moved, [["1", None], 1, [None, "1"], ["2 of another"], [None], 0])
+        self.assertEqual(left, [["1", None], ["1", "1"], ["2 of another"], [None], 0])
+        self.assertEqual(stopped, [["1", None], 1, [None, None], [None], [None], 0])
+
+    def test_a_queue_that_is_moved_takes_what_was_agreed_about_the_end_along(self):
+        """The player that goes on with the song asks for the next one, which has to begin where that one was cut."""
+        code = PERL_PLUGIN + PERL_JOINS.split("local $/;")[0].replace("use strict; use warnings;", "").replace("::preferences {", "::client {") + r"""
+            use Plugins::HiFiDSPCaps::LiveRoute;
+            $PREFS = {};
+            my $dir = $ENV{HIFI_TELEMETRY_DIR};
+            @LIST = map { Fake->new(id => $_, path => "$dir/$_", url => "file://$dir/$_", content_type => 'wav', samplerate => 48000, channels => 2) } 1 .. 3;
+            sub converts {
+                my ($group, $i) = @_;
+                my $song = Fake->new(index => $i, owner => $group, currentTrack => $LIST[$i], duration => 60);
+                unshift @{$group->{songqueue}}, $song;
+                $group->{playingSong} ||= $song;
+                my ($rule) = _lrRegisterRoute($song, $group->{master}, {command => '[hifi-pipeline]'}, 'flc', 'wav', $LIST[$i], 0, 0, 'p');
+                return (_lrOnTokenize($rule))[0]{command};
+            }
+            my @out;
+            for (0 .. 3) {
+                my ($moved, $ahead) = ($_ % 2, $_ > 1);  # LMS may have asked for the next one before
+                my $group = Fake->new(songqueue => []);
+                my ($one, $two) = map { Group->new(id => "02:00:00:00:00:0$_", controller => $group) } 1, 2;
+                $_->{master} = $one for $one, $two, $group;
+                $_->{members} = [$one, $two] for $one, $two;
+                my @done = map { converts($group, $_) =~ /--join-ticket (\S+)/; rename "$dir/join_$1", "$dir/join_$1.done" or die; "$dir/join_$1.done" } 0 .. $ahead;
+                $_->{master} = $two for $two, $group;
+                $two->{members} = [$two];
+                $one->{controller} = Fake->new(isStopped => 1, master => $one);
+                $group->{isStopped} = !$moved;
+                Plugins::HiFiDSPCaps::Plugin::_onPlaylistEvent(Fake->new(client => $one, isCommand => 1));
+                my $left = grep { -e } @done;  # of tracks whose end has gone out without its decay
+                pop @{$group->{songqueue}} if $ahead;
+                $group->{playingSong} = $group->{songqueue}[0];
+                _lrOnPlaylistEvent($group->master, 0);
+                my $route = _lrGetLiveRoute($group->master->id, $group->master);
+                push @out, [$left, $route ? 1 : 0, converts($group, 1 + $ahead) =~ /--prev-track/ ? 1 : 0];
+            }
+            print encode_json(\@out);
+        """
+        with tempfile.TemporaryDirectory() as box:
+            for name in "123":
+                Path(box, name).touch()
+            self.assertEqual(run_perl("moved", code=code, HIFI_TELEMETRY_DIR=box), [[0, 0, 0], [1, 1, 1], [0, 0, 0], [2, 1, 1]])
+
     def test_direct_seek_probe_never_publishes_a_playing_song(self):
         code = PERL_STARTS.split("my @out;")[0] + """
             sub Slim::Player::Song::canDoSeek { Plugins::HiFiDSPCaps::Plugin::_isReadOnlyRouteProbe([]) }

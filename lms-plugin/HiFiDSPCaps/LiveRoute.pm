@@ -149,12 +149,33 @@ sub _trackIdentity {
     return ($tid, $sha);
 }
 
+# A queue that is moved to another player goes on there with the song that the first one began, and with the next one if LMS has
+# asked for it already. So does a group that its first player leaves. Returns whether the song is that of another player now.
+sub _passOn {
+    my ($c) = @_;
+    my $ctrl = eval { $c->{song}->owner } or return 0;
+    my $client = eval { $ctrl->master } or return 0;
+    my $cid = lc($client->id);
+    return 0 if $cid eq $c->{cid} || eval { $ctrl->isStopped };
+    my $playing = _isCurrentlyPlayingSong($client, $c->{song});
+    return 0 unless $playing || grep { refaddr($_) == refaddr($c->{song}) } @{ (eval { $ctrl->songqueue }) || [] };
+    if (my $e = $ROUTE_INDEX{$c->{route}{route_id}}) {
+        @$e{qw(cid client)} = ($cid, $client);
+        weaken($e->{client});
+    }
+    $c->{cid} = $cid;
+    $LIVE_ROUTE{$cid} = $c->{route} if $playing;
+    _gjPassOn($c->{song}, $client);
+    return 1;
+}
+
 sub _purgeClientCandidates {
     my ($cid) = @_;
     return unless defined($cid) && length($cid);
     for my $addr (keys %CANDIDATES) {
         my $c = $CANDIDATES{$addr};
         if (!$c || ($c->{cid} // '') eq $cid) {
+            next if $c && _passOn($c);
             my $rid = ($c && $c->{route}) ? ($c->{route}{route_id} || '') : '';
             delete $ROUTE_INDEX{$rid} if $rid;
             delete $CANDIDATES{$addr};
@@ -280,6 +301,7 @@ sub _lrRegisterRoute {
     my $wall_n = _lrWallMs() + 0;
 
     my $route = {
+        client        => $cid,  # whose name the files of the stream bear, whoever plays it later
         format        => $fmt_s,
         in_type       => $in_s,
         channels      => $ch_n + 0,
@@ -465,8 +487,11 @@ sub _lrClearClient {
 }
 
 sub _lrGetLiveRoute {
-    my ($cid) = @_;
+    my ($cid, $client) = @_;
     return undef unless defined($cid) && length($cid);
+    my $song = eval { $client->controller->playingSong };
+    my $c = $song && $CANDIDATES{refaddr($song)};
+    _passOn($c) if $c && defined $c->{song};
     return $LIVE_ROUTE{lc($cid)};
 }
 

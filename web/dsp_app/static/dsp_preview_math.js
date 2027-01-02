@@ -72,8 +72,11 @@ function parsePeqSpecs(txt, fs = 44100) {
   let channels = 3;
   // Only what the engine takes for a space.
   const ascii = (r) => new RegExp(r.source.replaceAll('\\s', '[ \\t\\r\\v\\f]'), r.flags);
-  const re = ascii(/(?:Filter\s+\d+:\s+|^Filter\s*:\s*)(ON|OFF)\s+(PK|PEQ|LS|HS|LSC|HSC|LP|HP|NOTCH)\s+Fc\s+([0-9.]+)\s*Hz\s*(?:Gain\s+([-+0-9.]+)\s*dB)?\s*(?:(Q|BW\s+Oct)\s+([0-9.]+))?/i);
-  const shortRe = ascii(/^\s*(PK|PEQ|LS|HS|LSC|HSC|LP|HP|NOTCH)(?=\s)/i);
+  const re = ascii(/(?:Filter\s+\d+:\s+|^Filter\s*:\s*)(ON|OFF)\s+(PK|PEQ|LS|HS|LSC|HSC|LP|HP|NOTCH|NO)\s+Fc\s+([0-9.]+)\s*Hz\s*(?:Gain\s+([-+0-9.]+)\s*dB)?\s*(?:(Q|BW\s+Oct)\s+([0-9.]+))?/i);
+  const shortRe = ascii(/^\s*(PK|PEQ|LS|HS|LSC|HSC|LP|HP|NOTCH|NO)(?=\s)/i);
+  // Points in place of decimal commas. In "1,000 Hz" the comma may stand for thousands, and the point in "1.000 Hz" beside other commas: such a line stays as it is.
+  const thousands = ascii(/(?:Fc|^\w{1,5})\s+[-+]?\d+[.,]\d{3}/i), comma = ascii(/(\s[-+]?\d+),(\d+)(?![\d.,])/g);
+  const withPoints = text => (thousands.test(text) ? text : text.replace(comma, '$1.$2'));
   // Three of these follow, and then anything. An exponent without digits makes it no number at all.
   const number = ascii(/\s*[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d*)?/iy);
   let first = true;
@@ -89,14 +92,15 @@ function parsePeqSpecs(txt, fs = 44100) {
       channels = names[1].toUpperCase().split(ascii(/\s+/)).reduce((sum, name) => sum | (bits[name] || 0), 0);
       continue;
     }
-    const m = line.match(re);
+    const m = withPoints(line).match(re);
     if (m) {
       if (m[1].toUpperCase() === 'ON' && channels) {
-        const type = m[2].toUpperCase(), freq = parseFloat(m[3]), gain = m[4] ? parseFloat(m[4]) : 0;
+        const apoNotch = m[2].toUpperCase() === 'NO'; // that of Equalizer APO, which has a Q of 30 unless the file says more
+        const type = apoNotch ? 'NOTCH' : m[2].toUpperCase(), freq = parseFloat(m[3]), gain = m[4] ? parseFloat(m[4]) : 0;
         const width = parseFloat(m[6]);
-        let q = 0.7071;
+        let q = apoNotch ? 30 : 0.7071;
         if (m[6] && m[5].toUpperCase() === 'Q') q = width;
-        else if (Number.isFinite(width) && width > 0 && (type === 'PK' || type === 'PEQ') && freq > 0 && freq < 0.5 * fs) {
+        else if (Number.isFinite(width) && width > 0 && (type === 'PK' || type === 'PEQ' || apoNotch) && freq > 0 && freq < 0.5 * fs) {
           const w = 2 * Math.PI * freq / fs;
           q = 0.5 / Math.sinh(0.5 * Math.LN2 * width * w / Math.sin(w));
         }
@@ -107,8 +111,9 @@ function parsePeqSpecs(txt, fs = 44100) {
     const sm = original.match(shortRe);
     if (sm && channels) {
       number.lastIndex = sm[0].length;
-      const [freq, gain, q] = [0, 0, 0].map(() => Number(number.exec(original)?.[0] ?? NaN));
-      if ([freq, gain, q].every(Number.isFinite)) specs.push({ type: sm[1].toUpperCase(), freq, gain, q, channels });
+      const numbers = withPoints(original);
+      const [freq, gain, q] = [0, 0, 0].map(() => Number(number.exec(numbers)?.[0] ?? NaN));
+      if ([freq, gain, q].every(Number.isFinite)) specs.push({ type: sm[1].toUpperCase().replace(/^NO$/, 'NOTCH'), freq, gain, q, channels });
     }
   }
   return specs;
@@ -116,7 +121,7 @@ function parsePeqSpecs(txt, fs = 44100) {
 
 // Matches hyper_sinc.cpp BiquadFilter::configure() at the decoded input sample rate
 function peqMagDb(f, specs, fs = 44100) {
-  if (!specs.length || f >= 0.5 * fs) return 0;
+  if (!specs.length || f > 0.5 * fs) return 0;
   let totalDb = 0;
   const w = 2 * Math.PI * f / fs;
   const cw = Math.cos(w), sw = Math.sin(w), c2w = Math.cos(2 * w), s2w = Math.sin(2 * w);
@@ -152,14 +157,13 @@ function peqMagDb(f, specs, fs = 44100) {
     b0/=a0; b1/=a0; b2/=a0; a1/=a0; a2/=a0;
     const nr = b0 + b1*cw + b2*c2w, ni = -b1*sw - b2*s2w;
     const dr = 1 + a1*cw + a2*c2w,  di = -a1*sw - a2*s2w;
-    totalDb += 10 * Math.log10((nr*nr + ni*ni) / Math.max(dr*dr + di*di, 1e-30));
+    totalDb += 10 * Math.log10(Math.max(nr*nr + ni*ni, 1e-30) / Math.max(dr*dr + di*di, 1e-30)); // a notch lets nothing through at its centre
   }
   return totalDb;
 }
 
 function quartetEqMagDb(f, gains10) {
-  if (!gains10 || gains10.length !== 10) return 0;
-  const g = gains10.map(v => typeof quantizeQuartetGain === 'function' ? quantizeQuartetGain(v) : Number(v || 0));
+  const g = gains10.map(quantizeQuartetGain);
   let db = g[9];
   for (let i = 0; i < 9; ++i) {
     const x = (f * f) / (QUARTET_CENTERS[i] * QUARTET_CENTERS[i + 1]);
@@ -168,11 +172,11 @@ function quartetEqMagDb(f, gains10) {
   return db;
 }
 function quartetFilterMagDb(f, st, fs = 44100) {
-  if (!st?.enabled || f <= 0) return 0;
+  if (!st.enabled || f <= 0) return 0;
   let db = 0;
   const hfFc = (st.hf === '18k' && 18000 < 0.5 * fs) ? 18000 : (st.hf === '40k' && fs > 80000 ? 40000 : 0);
   if (hfFc > 0) { const r = f / hfFc; db += r >= 4 ? -960 * Math.log10(r) : -10 * Math.log10(1 + r ** 96); }
-  const lfFc = (st.lf === '15' || st.lf === '10' || st.lf === '3') ? Number(st.lf) : 0;
+  const lfFc = st.lf === 'off' ? 0 : Number(st.lf);
   if (lfFc > 0 && f < 0.5 * fs) { const u = Math.tan(Math.PI * f / fs) / Math.tan(Math.PI * lfFc / fs); db += 10 * Math.log10((u ** 4) / (1 + u ** 4)); }
   return db;
 }
@@ -183,10 +187,8 @@ function deemphMagDb(f) {
 }
 
 function linkwitzMagDb(f, st, fs = 44100) {
-  if (!st || !st.enabled || f < 0 || f >= 0.49 * fs) return 0;
-  const f0 = Number(st.f0 || 80), q0 = Number(st.q0 || 0.707);
-  const fp = Number(st.fp || 40), qp = Number(st.qp || 0.707);
-  if (!(f0 >= 10 && f0 <= 500 && fp >= 10 && fp <= 500 && q0 >= 0.2 && qp >= 0.2)) return 0;
+  if (!st.enabled || f < 0 || f >= 0.49 * fs) return 0;
+  const { f0, q0, fp, qp } = st;
   if (Math.abs(f0 - fp) <= 1e-6 && Math.abs(q0 - qp) <= 1e-6) return 0;
   const t0 = Math.tan(Math.PI * f0 / fs), tp = Math.tan(Math.PI * fp / fs);
   const r = t0 / tp;
@@ -281,13 +283,21 @@ function apodizingDb(f, fs, ratio) {
   return 8 * Math.log((level + Math.exp(-depth / 8)) / (1 + Math.exp(-base / 8)));
 }
 
+/* The highest rate of its family that the player takes, as family_rate_cap() in config_routing.py. */
+function familyRateCap(is441, limit) {
+  const base = is441 ? 44100 : 48000;
+  return limit < base ? limit : base * 2 ** Math.min(4, Math.floor(Math.log2(limit / base)));
+}
+
 function resolvePreviewOutputSpec(p, fsIn = 44100, volInfo = null) {
-  const up = p?.effects?.wta_upsampler;
-  const is441 = (fsIn === 11025 || fsIn === 22050 || fsIn % 44100 === 0);
-  if (!up || !up.enabled) {
+  const up = settings(p, 'wta_upsampler');
+  const partOfCd = fsIn === 11025 || fsIn === 22050;
+  const is441 = partOfCd || fsIn % 44100 === 0;
+  if (!up.enabled) {
     return { isDsdOut: false, dsdReachable: false, maxCap: 0, capRate: fsIn, reqDsdRate: 0 };
   }
-  const isDsdOut = (up.mode === 'dsd256' || up.mode === 'dsd512');
+  const asFlac = volInfo?.allChannels; // more than two channels for the player are sent like this, whatever the preset asks for
+  const isDsdOut = !asFlac && (up.mode === 'dsd256' || up.mode === 'dsd512');
   let maxCap = 0;
   if (volInfo?.maxRate > 0) {
     maxCap = volInfo.maxRate;
@@ -306,39 +316,32 @@ function resolvePreviewOutputSpec(p, fsIn = 44100, volInfo = null) {
        : ((up.mode === 'pcm384' || up.mode === 'dsd256') ? 352800 : 176400))
     : ((up.mode === 'pcm768' || up.mode === 'dsd512') ? 768000
        : ((up.mode === 'pcm384' || up.mode === 'dsd256') ? 384000 : 192000));
-  if (!isDsdOut) {
-    if (maxCap > 0) cap = Math.min(cap, maxCap);
-  } else if (!dsdReachable) {
-    // Matches ConfigValidator.pm: unreachable DSD tier falls back to FLAC capped by device maxCap
-    cap = Math.min(cap, is441 ? 352800 : 384000, maxCap);
-  }
-  if (!dsdReachable && (fsIn === 11025 || fsIn === 22050) && maxCap >= 48000) {
-    cap = Math.min(cap, 48000 * 2 ** Math.min(4, Math.floor(Math.log2(maxCap / 48000))));  // as route_plan.py limits PCM
-  }
-  return { isDsdOut, dsdReachable, maxCap, capRate: cap, reqDsdRate };
+  // Matches ConfigValidator.pm: a DSD tier that the player does not reach falls back to FLAC
+  if (asFlac || (isDsdOut && !dsdReachable)) cap = Math.min(cap, is441 ? 352800 : 384000);
+  if (maxCap > 0) cap = Math.min(cap, familyRateCap(is441 && !(partOfCd && !dsdReachable), maxCap)); // as route_plan.py
+  return { isDsdOut, dsdReachable, maxCap, capRate: cap, reqDsdRate, isFlac: asFlac || (!dsdReachable && up.mode !== 'pcm768') };
 }
 
 function resolvePreviewRatio(p, fsIn = 44100, volInfo = null) {
-  const up = p?.effects?.wta_upsampler;
-  if (!up || !up.enabled) return 1;
-  const spec = resolvePreviewOutputSpec(p, fsIn, volInfo);
-  const cap = spec.capRate;
-  let r = 1;
-  while (r * 2 <= 16 && fsIn * r * 2 <= cap) r *= 2;
+  if (!isOn(p, 'wta_upsampler')) return 1;
+  const { capRate, isFlac } = resolvePreviewOutputSpec(p, fsIn, volInfo);
+  const fits = rate => rate <= capRate && (!isFlac || rate <= 65535 || rate % 10 === 0); // as route_plan.py
+  let r = 16;
+  while (r > 1 && !fits(fsIn * r)) r /= 2;
   return r;
 }
 
 /* Filter length the pipeline asks for (build_hyper_sinc_cmd): shorter for a high source rate or a small ratio. */
 function pipelineTaps(taps, fsIn, ratio) {
   const bySource = fsIn >= 352800 ? 2097152 : fsIn >= 176400 ? 4194304 : fsIn >= 88200 ? 8388608 : Infinity;
-  return Math.min(Number(taps || 4194304), bySource, ratio > 1 ? 1048576 * ratio : Infinity);
+  return Math.min(taps, bySource, ratio > 1 ? 1048576 * ratio : Infinity);
 }
 
 // Exact discrete-time magnitude response for NOS ZOH, Fluency M3, Apodizing, and Gaussian-Sinc
 // Matches hyper_sinc.cpp: at R == 1 only Apodizing actively filters; NOS/Fluency/Gaussian bypass at 1x!
 function interpMagDb(f, upSt, fsIn = 44100, ratio = 4) {
-  if (!upSt || !upSt.enabled || f <= 0) return 0;
-  const win = upSt.window || 'wta';
+  if (!upSt.enabled || f <= 0) return 0;
+  const win = upSt.window;
   const R = Math.max(1, ratio | 0);
   if (win === 'nos') {
     if (R <= 1) return 0;
@@ -384,16 +387,16 @@ function rmeShelfDb(f, fc, gainDb, high, fs = 44100, Q = 0.7) {
 
 // The low and the high shelf at full boost as [Hz, dB, Q], the same as in RmeLoudness::configure().
 const loudnessShelves = (st, fs) => (st.style === 'iso226' ? [[130, 11.5, 0.35], [10000, fs > 20000 ? 4 : 0, 0.85]]
-  : [[70, Number(st.bass_db ?? 7), 0.7], [3500, Number(st.treble_db ?? 7), 0.7]]);
+  : [[70, st.bass_db, 0.7], [3500, st.treble_db, 0.7]]);
 
 function rmeLoudnessMagDb(f, st, fs = 44100, volInfo = null) {
-  if (!st || !st.enabled) return 0;
+  if (!st.enabled) return 0;
   const [low, high] = loudnessShelves(st, fs);
   if (low[1] <= 1e-9 && high[1] <= 1e-9) return 0;
-  const ref = Number(st.ref_db ?? -30);
+  const ref = st.ref_db;
   let vol = ref;
   if (st.source === 'manual') {
-    vol = Number(st.manual_vol_db ?? -25);
+    vol = st.manual_vol_db;
   } else if (volInfo && volInfo.known) {
     vol = volInfo.db;
   }
@@ -458,19 +461,9 @@ function magDbU(f, F, N, D, gain = 1) {
 }
 
 function pultecPreviewParams(st, F) {
-  if (!st || !st.enabled || !(F > 0)) return { enabled: false };
-  const lfFreq = Number(st.lf_freq ?? 60);
-  const rawLb = Number(st.lf_boost ?? 0);
-  const rawLa = Number(st.lf_atten ?? 0);
-  const hfFreq = Number(st.hf_freq ?? 10000);
-  const rawHb = Number(st.hf_boost ?? 0);
-  const w = Number(st.hf_bw ?? 5) / 10;
-  const hfAttenFreq = Number(st.hf_atten_freq ?? 10000);
-  const rawHa = Number(st.hf_atten ?? 0);
-  const b = rawLb <= 5e-6 ? 0 : rawLb / 10;
-  const a = rawLa <= 5e-6 ? 0 : rawLa / 10;
-  const h = rawHb <= 5e-6 ? 0 : rawHb / 10;
-  const c = rawHa <= 5e-6 ? 0 : rawHa / 10;
+  if (!st.enabled || !(F > 0)) return { enabled: false };
+  const { lf_freq: lfFreq, hf_freq: hfFreq, hf_atten_freq: hfAttenFreq } = st, w = st.hf_bw / 10;
+  const [b, a, h, c] = [st.lf_boost, st.lf_atten, st.hf_boost, st.hf_atten].map(v => (v <= 5e-6 ? 0 : v / 10));
   if (b === 0 && a === 0 && h === 0 && c === 0) return { enabled: false };
   if (lfFreq >= 0.49 * F || (h > 0 && hfFreq >= 0.49 * F) || (c > 0 && hfAttenFreq >= 0.49 * F)) {
     return { enabled: false };
@@ -521,8 +514,8 @@ function pultecMagDb(f, p) {
 }
 
 function neve1073PreviewParams(st, F) {
-  const mix = Number(st?.mix ?? 0.65);
-  if (!st || !st.enabled || mix <= 1e-9 || !(F >= 44100)) return { enabled: false };
+  const { mix } = st;
+  if (!st.enabled || mix <= 1e-9 || !(F >= 44100)) return { enabled: false };
   const amount = Math.max(mix, 1e-3);
   const u = hz => Math.tan(Math.PI * hz / F);
   const low = u(8.64 * amount);
@@ -540,8 +533,8 @@ function neve1073MagDb(f, F, p) {
 }
 
 function tube300bPreviewParams(st, F) {
-  const mix = Number(st?.mix ?? 0.50);
-  if (!st || !st.enabled || mix <= 1e-9 || !(F > 0)) return { enabled: false };
+  const { mix } = st;
+  if (!st.enabled || mix <= 1e-9 || !(F > 0)) return { enabled: false };
   const warp = f => Math.tan(Math.PI * f / F);
   const treble = f => (1 + 0.08933 * (f / 20000) ** 2) / (1 + 0.18015 * (f / 20000) ** 2);
   const f2 = Math.min(50000, 0.4535 * F), f1 = Math.min(20000, f2 / 2);
@@ -573,18 +566,18 @@ const TAPE_SPEEDS = { 15: [0.1104, 10.989, 15.176, 1, 27438, 0.7645], 30: [0.097
 
 // Recording level against that of the calibration.
 function tapeLevel(st) {
-  return (0.01 + 6 * Number(st.drive ?? 0.5)) / (2 - 1.5 * Number(st.sat ?? 0.8)) / 3.7625;
+  return (0.01 + 6 * st.drive) / (2 - 1.5 * st.sat) / 3.7625;
 }
 
 // Small-signal response of the tape machine, mixed as in the engine (within 0.01 dB).
 function tapePreviewParams(st, F) {
-  const mix = Number(st?.mix ?? 0.25);
-  if (!st || !st.enabled || mix <= 1e-9 || !(F > 0)) return { enabled: false };
+  const { mix, speed } = st;
+  if (!st.enabled || mix <= 1e-9 || !(F > 0)) return { enabled: false };
   let R = F;
   for (let i = 0; R < 176400 && i < 5; i++) R *= 2;
   const t = hz => Math.tan(Math.PI * hz / R);
-  const speed = Number(st.speed ?? 15), [share, soft, hard, bass, treble, q] = TAPE_SPEEDS[speed || 15];
-  const b2 = (Number(st.asym ?? 0.03) * 4.527 * tapeLevel(st)) ** 2;
+  const [share, soft, hard, bass, treble, q] = TAPE_SPEEDS[speed || 15];
+  const b2 = (st.asym * 4.527 * tapeLevel(st)) ** 2;
   const slope = share / (1 + 10 ** (-soft / 10) * b2) ** 1.5 + (1 - share) / (1 + 10 ** (-hard / 5) * b2 * b2) ** 1.25;
   const low = t(29.295 * bass), dip = t(71.42 * bass), high = t(treble), A = 10 ** (-1 / 40);
   const heads = speed ? [
@@ -603,32 +596,15 @@ function tapeMagDb(f, p) {
     20 * Math.log10(1 - p.mix + p.mix * p.slope));
 }
 
+const ANALOG_FX = ['analog_tape', 'neve_1073', 'pass_h2', 'tube_300b', 'pultec_eqp1a', 'turntable_vinyl', 'shellac_78', 'r2r_dac', 'brir'];
+
 function resolvePreviewAnalogPlan(p, fsIn = 44100, volInfo = null) {
   const L = resolvePreviewRatio(p, fsIn, volInfo);
   const Fo = fsIn * L;
-  const eff = p?.effects || {};
-  const up = eff.wta_upsampler || {};
-  const effWin = up.enabled ? (up.window || 'wta') : 'wta';
-  const tapeReq = !!(eff.analog_tape?.enabled && Number(eff.analog_tape?.mix ?? 0.25) > 1e-9);
-  const neveReq = !!(eff.neve_1073?.enabled && Number(eff.neve_1073?.mix ?? 0.65) > 1e-9);
-  const passReq = !!(eff.pass_h2?.enabled && Number(eff.pass_h2?.level_pct ?? 0.5) > 1e-9);
-  const tubeReq = !!(eff.tube_300b?.enabled && Number(eff.tube_300b?.mix ?? 0.50) > 1e-9);
-  const pu = eff.pultec_eqp1a || {};
-  const pultecReq = !!(pu.enabled && (
-    Number(pu.lf_boost ?? 0) > 5e-6 || Number(pu.lf_atten ?? 0) > 5e-6 ||
-    Number(pu.hf_boost ?? 0) > 5e-6 || Number(pu.hf_atten ?? 0) > 5e-6
-  ));
-  const tt = eff.turntable_vinyl || {};
-  const ttReq = !!(tt.enabled && (
-    Number(tt.mix ?? 0.70) > 1e-9 || Number(tt.crosstalk ?? 0.75) > 1e-9 ||
-    Number(tt.subsonic ?? 0) === 1 || Number(tt.defects ?? 0) > 1e-9 || Number(tt.wow ?? 0) > 1e-9
-  ));
-  const dac = eff.r2r_dac || {};
-  const dacReq = !!(dac.enabled && Number(dac.mix ?? 1) > 0);
-  const brirReq = !!(eff.brir?.enabled && Number(eff.brir?.mix ?? 1) > 0 && (eff.brir?.room !== 'custom' || Boolean(eff.brir?.wav_file)));
-  const anyAnalog = tapeReq || neveReq || passReq || tubeReq || pultecReq || ttReq || !!eff.shellac_78?.enabled || dacReq || brirReq;
+  const unfiltered = isOn(p, 'wta_upsampler') && settings(p, 'wta_upsampler').window === 'nos';
+  const dacReq = acts(p, 'r2r_dac'), anyAnalog = ANALOG_FX.some(fid => acts(p, fid));
   let r1 = L, r2 = 1, Fana = Fo;
-  if (anyAnalog && Fo > 192000 && (effWin !== 'nos' || dacReq)) {
+  if (anyAnalog && Fo > 192000 && (!unfiltered || dacReq)) {
     for (const cand of [192000, 176400]) {
       if (cand % fsIn !== 0 || Fo % cand !== 0) continue;
       const a = cand / fsIn, b = Fo / cand;
@@ -665,16 +641,16 @@ const OTL_NETWORKS = {
   dt990_600: [598.03, 1.0177, 87.823, [231.63, 77.289, 0.68667]],
 };
 
-/* The impedance entered by hand as effect_resolver.py uses it: the peak is no lower than the rated impedance and at most ten times that. */
+/* The impedance entered by hand as heard() in effect_rules.py takes it: the peak is no lower than the rated impedance and at most ten times that. */
 function otlEntered(st) {
-  const ohms = Number(st?.load_ohms ?? 300);
-  return { ohms, peak: Math.min(Math.max(Number(st?.peak_ohms ?? 480), ohms), 10 * ohms, 2000), hz: Number(st?.peak_hz ?? 100) };
+  const ohms = st.load_ohms, most = Math.min(10 * ohms, limitsOf('otl_hd820', 'peak_ohms')[1]);
+  return { ohms, most, peak: Math.min(Math.max(st.peak_ohms, ohms), most), hz: st.peak_hz };
 }
 
 function otlDivider(st, F, rOut) {
   const { ohms, peak, hz: peakHz } = otlEntered(st);
-  const network = st?.load === 'custom' ? [ohms, 0, 1, [peak - ohms, peakHz, 0.6]]
-    : OTL_NETWORKS[st?.load] ?? OTL_NETWORKS.hd820;
+  const network = st.load === 'custom' ? [ohms, 0, 1, [peak - ohms, peakHz, 0.6]]
+    : OTL_NETWORKS[st.load];
   const [r0, mH, loss, ...resonances] = network;
   return hz => {
     let f = hz;
@@ -694,7 +670,7 @@ function otlDivider(st, F, rOut) {
 }
 
 function otlHd820PreviewParams(st, chPct, F) {
-  const rOut = st?.enabled ? Number(st.r_out ?? 43) : 0;
+  const rOut = st.enabled ? st.r_out : 0;
   if ((rOut <= 1e-9 && chPct <= 1e-9) || !(F > 0)) return { enabled: false };
   const t1k = Math.tan(1000 * Math.PI / F);
   const sections = [];
@@ -728,9 +704,8 @@ function otlHd820MagDb(f, F, p) {
 
 // Response of TurntableStage in turntable_core.hpp to the same signal on both channels, in dB the mean of the two
 function turntablePrepare(F, p) {
-  if (!p || p.enabled === false || !(F > 0)) return () => 0;
-  const { mix = 0.70, subsonic = 0, groove = 0.35, model = 'lp12_mc' } = p;
-  const m = Number(mix), sub = Number(subsonic) === 1;
+  if (!p.enabled || !(F > 0)) return () => 0;
+  const { mix: m, groove, model } = p, sub = p.subsonic === 1;
   if (m <= 1e-9 && !sub) return () => 0;
   // Resonance of the arm [Hz], its Q, bells of each channel [Hz, Q, dB] with a shelf where Q is 0, whether the scanning
   // loss at 127 mm is part of them, stylus radius [um], tracking force [g]
@@ -745,7 +720,6 @@ function turntablePrepare(F, p) {
     garrard_spu: [8.5, 1.18, [spu, spu], true, 8, 3],
     emt_927: [9.1, 0.86, [tsd15, tsd15], false, 15, 2.5],
   }[model];
-  if (!spec) return () => 0;
   const [armHz, armQ, voices, at127, tip, force] = spec;
   const ie = Math.tan(1 / (2 * 0.00795 * F));
   const iec = f => sub ? 1 / Math.hypot(1, ie / Math.tan(Math.PI * f / F)) : 1;
@@ -758,7 +732,7 @@ function turntablePrepare(F, p) {
   const speed = mm => 2 * Math.PI * mm / 1800;
   const a = t(armHz * Math.max(Math.sqrt(m), 0.01)), sections = m <= 0 ? [] : [
     [[0, 0, 1], [a * a, a / armQ, 1]],
-    [[1, at127 ? scan / speed(127) : 0], [1, scan / speed(146 - 86 * Number(groove))]],
+    [[1, at127 ? scan / speed(127) : 0], [1, scan / speed(146 - 86 * groove)]],
   ];
   const voiced = voices.map(bells => [...sections, ...bells.map(([f, q, db]) => {
     const b = t(f), g = 10 ** (m * db / 40);

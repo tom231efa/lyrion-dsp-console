@@ -170,6 +170,26 @@ class PipelineTest(unittest.TestCase):
         np.testing.assert_array_equal(heard[0], heard[2])
         self.assertGreater(len(heard[3]), len(heard[0]))
 
+    def test_music_goes_on_without_the_room_for_headphones(self):
+        test_pipeline.PipelineJoinTest.setUp(self)
+        self.preset(False)
+        path = self.track("song", test_pipeline.PipelineJoinTest.recording(0.5))
+        plain = self.convert(path)
+        profiles = json.loads((self.box / "profiles.json").read_text())
+        profiles["presets"]["p"]["effects"]["brir"] = {"enabled": True, "room": "custom", "wav_file": "own.wav"}
+        (self.box / "profiles.json").write_text(json.dumps(profiles))
+        room = self.box / "own.wav"
+        for channels, played in ((None, False), (3, False), (0, False), (2, True)):
+            if channels is not None:
+                room.write_bytes(b"no sound") if not channels else wav(room, response(channels), 48000)
+            call = self.command(path, "wav")
+            call["env"]["HIFI_BRIR_DIR"] = str(self.box)
+            done = subprocess.run(**call, stderr=subprocess.PIPE, timeout=60)
+            self.assertEqual((done.returncode, b"playing without it" in done.stderr), (0, not played), channels)
+            with mock.patch.dict(os.environ, HIFI_BRIR_DIR=str(self.box)):
+                heard = self.convert(path)
+            self.assertEqual(len(heard) == len(plain) and np.array_equal(heard, plain), not played, channels)
+
 
 class LogTest(unittest.TestCase):
     """A line for the log, as about such a file, never ends the track or holds it up."""
@@ -243,6 +263,59 @@ class SettingsTest(unittest.TestCase):
                 self.assertEqual((bool(fx.peq_file), fx.needs_auto_headroom()), (used, used), mode)
 
 
+@unittest.skipUnless(test_engine.READY, "needs numpy and a hyper-sinc binary")
+@ASKS
+class OwnRoomTest(unittest.TestCase):
+    """The room for headphones that the user has put into the folder."""
+
+    def setUp(self):
+        box = tempfile.TemporaryDirectory()
+        self.addCleanup(box.cleanup)
+        self.room = Path(box.name) / "own.wav"
+
+    def plays(self):
+        return subprocess.run([test_engine.ENGINE, "--in-rate", "44100", "--ratio", "1", "--brir", "custom,1,1,30", "--brir-dir", self.room.parent, "--brir-wav", "own.wav",
+                               "--cache-dir", self.room.parent, "--telemetry", self.room.parent / "t"], input=bytes(8000), capture_output=True).returncode == 0
+
+    def test_the_engine_says_beforehand_what_it_would_not_play(self):
+        ir, spoilt = response(4), response(4)
+        spoilt[7, 1] = np.nan
+        whole = wav(self.room, ir, 48000).read_bytes()
+        for name, content, why in (
+                ("whole", whole, ""), ("of unknown length", whole[:40] + b"\xff" * 4 + whole[44:], ""), ("half", whole[:len(whole) // 2], ""),
+                ("empty", b"", "not regular"), ("text", b"no sound at all\n" * 9, "header"), ("cut in the header", whole[:30], "header"), ("low rate", whole[:24] + struct.pack("<I", 32000) + whole[28:], "unsupported"),
+                ("silence", whole[:44] + bytes(len(whole) - 44), "silent"), ("not a number", wav(self.room, spoilt, 48000).read_bytes(), "non-finite"),
+                ("three channels", wav(self.room, response(3), 48000).read_bytes(), "unsupported"), ("too long", wav(self.room, response(2, 130000), 48000).read_bytes(), "unsupported")):
+            with self.subTest(name):
+                self.room.write_bytes(content)
+                said = room_file.why_no_room(str(self.room.parent), "own.wav")
+                self.assertEqual((said == "", self.plays()), (not why,) * 2)
+                self.assertIn(why, said)
+        other = wav(self.room.with_name("other.wav"), ir, 48000)
+        self.room.unlink()
+        self.assertEqual((room_file.why_no_room(str(self.room.parent), "own.wav"), self.plays()), ("is not there", False))
+        self.room.symlink_to(other)
+        self.assertEqual((room_file.why_no_room(str(self.room.parent), "own.wav"), self.plays()), ("is not a file", False))
+
+    def test_without_an_answer_it_is_tried(self):
+        wav(self.room, response(2))
+        with mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("hyper-sinc", 10)):
+            self.assertEqual(room_file.why_no_room(str(self.room.parent), "own.wav"), "")
+        with mock.patch.object(schema.pipe_constants, "HYPER_SINC", "/nothing"):
+            self.assertEqual(room_file.why_no_room(str(self.room.parent), "own.wav"), "")
+
+    def test_what_does_not_go_with_a_room_is_refused_without_its_file_too(self):
+        """The plug-in does not look for the file."""
+        on = {"enabled": True}
+        room = {"brir": {**on, "room": "custom", "wav_file": "own.wav"}}
+        with mock.patch.dict(os.environ, HIFI_BRIR_DIR=str(self.room.parent)):
+            fx = schema.resolve({**room, "tube_300b": on})
+            cmd = schema.effect_resolver.build_hyper_sinc_cmd(fx, "p", 44100, 44100, 1, 24, "flc", 0.0)
+            self.assertEqual(("--brir" in cmd, "--tube-300b" in cmd), (False, True))
+            self.assertFalse(schema.resolve(room).needs_auto_headroom())
+            self.assertFalse(schema.accepted(schema.resolve, {**room, "crossfeed": on}))
+
+
 @unittest.skipUnless(live_api and test_engine.READY, "needs aiohttp, numpy and a hyper-sinc binary")
 @ASKS
 class PanelTest(unittest.TestCase):
@@ -298,7 +371,7 @@ class PanelTest(unittest.TestCase):
             self.assertEqual([self.set_up() for _ in range(3)], [False] * 3)
             self.assertEqual(run.call_count, 2)
         with mock.patch.object(schema.pipe_constants, "HYPER_SINC", "/nothing"):  # which says nothing about the file
-            wav(self.path, response(2))
+            wav(self.path, response(1))  # of a new length, as time stamps move in steps of 4 ms and this is soon after the first
             self.assertFalse(self.set_up())
         self.assertTrue(self.set_up())
 

@@ -67,9 +67,8 @@ class TextTest(unittest.TestCase):
         def stops(text):
             return re.sub(r"(?<=[^}][.。])\{\w+\}$", "", text).removesuffix("freq.").endswith((".", "。"))  # what is put in at the end may be nothing
 
-        listening = json.loads((texts.REPO / "addons/abx/hifi_abx/locale/zh_CN.json").read_text(encoding="utf-8"))
         plugin = {text["EN"]: text["ZH_CN"] for key, text in texts.plugin_strings().items() if not key.endswith("_DESC")}
-        ends = [text for table in (PAGE, i18n.table("zh_CN"), button_table(), listening, plugin) for text, shown in table.items()
+        ends = [text for table in (PAGE, i18n.table("zh_CN"), button_table(), plugin) for text, shown in table.items()
                 if text not in texts.shipped() and (stops(text) or stops(shown))]
         # Only what an effect does, and the two that another sentence follows.
         self.assertEqual([text.split(";")[0].split(" first")[0] for text in ends], ["Save failed", "Click “Recheck”"])

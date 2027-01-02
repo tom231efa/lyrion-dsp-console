@@ -55,23 +55,24 @@ class StyleTest(test_engine.EngineTest):
         return self.engine(*args, "--style-response", rate=rate, **kw)
 
     def coefficients(self, option, ratio, rate):
-        """What is in the entry of the cache, 1/8192 of which is one tile of the spectrum of each phase: taps, delay, tail."""
+        """What is in the entry of the cache, 1/8192 of which is one tile of the spectrum of each part of each phase: taps, delay, tail."""
         with tempfile.TemporaryDirectory(dir=self.tmp) as tmp:
             done = self.engine("--ratio", ratio, *option, "--cache-dir", tmp, "--taps", 65536, data=bytes(80), rate=rate)
             self.assertEqual(done.stderr, b"")
             entry, = Path(tmp).glob("hsinc_v6_w9_*.bin")
             raw = entry.read_bytes()
         L, n, block, parts, delay, tail = struct.unpack_from("=8xI20x5Q", raw)
-        self.assertEqual((L, parts), (ratio, 1))
+        self.assertEqual(L, ratio)
+        self.assertLessEqual(parts, 32)  # more would be stored in groups
         spectra = np.frombuffer(raw, complex, offset=112)
         edges = [*range(0, block, 128), block + 1]
-        whole = np.concatenate([spectra[a * L:b * L].reshape(L, b - a) for a, b in zip(edges, [*edges[1:-1], block + 1])], axis=1)
-        return (np.fft.irfft(whole, 2 * block) * 2 * block).T.ravel()[:n], delay, tail
+        whole = np.concatenate([spectra[a * L * parts:b * L * parts].reshape(L, parts, b - a) for a, b in zip(edges, [*edges[1:-1], block + 1])], axis=2)
+        return (np.fft.irfft(whole, 2 * block)[:, :, :block] * 2 * block).reshape(L, -1).T.ravel()[:n], delay, tail
 
-    def impulse(self, *args, rate=44100):
-        """Response to an impulse in the middle of 4097 frames."""
-        x = np.zeros((4097, 2))
-        x[2048, 0] = 0.5
+    def impulse(self, *args, rate=44100, side=2048):
+        """Response to an impulse with so many frames on each side."""
+        x = np.zeros((2 * side + 1, 2))
+        x[side, 0] = 0.5
         out = self.frames(*args, "--headroom", 0, "--block", 256, data=self.pcm(x), rate=rate) / (0.5 * (FULL - 4))  # full scale is 4 steps less
         self.level = 10 ** (self.report()["headroom_db"] / 20)  # turned down by as much as the filter raises
         self.assertFalse(out[:, 1].any())
@@ -83,9 +84,10 @@ class StyleTest(test_engine.EngineTest):
         taps, *times = self.coefficients(option, ratio, rate)
         self.assertEqual((len(taps), times), (len(want), [before, after]))
         self.assertLess(np.abs(taps - want).max(), 1e-12)
-        h = self.impulse("--ratio", ratio, *option, rate=rate)
-        self.assertEqual(len(h), 4097 * ratio)
-        at = (2048 - before) * ratio
+        side = max(2048, before, after)
+        h = self.impulse("--ratio", ratio, *option, rate=rate, side=side)
+        self.assertEqual(len(h), (2 * side + 1) * ratio)
+        at = (side - before) * ratio
         self.assertLess(np.abs(h[at:at + len(want)] - want).max(), 1.01 / FULL / self.level)
         self.assertFalse(h[:at].any() or h[at + len(want):].any())
         report = self.report()
@@ -144,6 +146,13 @@ class SoundTest(StyleTest):
                                         (192000, 1, "rate", parts, {}), (384000, 1, "rate", ((0.3, 5), (0.4, 5)), {})):
             with self.subTest(F=F, L=L, unit=unit, more=more):
                 self.agrees(self.style("curve", "\n".join([f"points {unit}", rows([v for pair in pairs for v in pair], 3), *(f"{k} {v}" for k, v in more.items()), "at-1x 192000"])), L, F)
+
+    def test_a_sinc_under_a_window(self):
+        for F, L, text in ((44100, 16, "sinc 0.465136 255.5 gauss"), (48000, 4, "sinc 0.421875 127.5 flat"), (192000, 1, "at-1x 0\nsinc 0.3625 49.65 gauss"),
+                           (8000, 2, "sinc 0.1 16 gauss"), (11025, 16, "sinc .5 16 flat"), (88200, 8, "sinc 0.476757 65535.5 flat"), (352800, 2, "sinc 0.25 20000.3 flat"),
+                           (44100, 4, "sinc 0.465136 131072 gauss")):
+            with self.subTest(F=F, L=L, text=text):
+                self.agrees(self.style("sinc", text), L, F)
 
     def test_the_shipped_files(self):
         files = sorted(SHIPPED.glob("*.txt"))
@@ -358,7 +367,7 @@ class FileTest(StyleTest):
         for version in ("fir 2", "fir", "fir 1 1", "fir 1.0", "FIR 1"):
             yield version, version, 'line 1: the first line must be "fir 1"'
         for case, text, reason in (
-            ("nothing but names", "name X\nname.zh Y\norder 3", 'line 4: "edge", "points", "stage" or "taps" is missing'),
+            ("nothing but names", "name X\nname.zh Y\norder 3", 'line 4: "edge", "points", "sinc", "stage" or "taps" is missing'),
             ("misspelt", "name Mild\n\n# a\n\nedge 20000 40000\nspna 8", 'line 7: unknown word "spna"'),
             ("two names", "name A\nname.zh B\nname C\nedge 20000 40000", 'line 4: "name" is there twice'),
             ("no name", "edge 20000 40000\nname", 'line 3: "name" takes a text'),
@@ -375,7 +384,7 @@ class FileTest(StyleTest):
             ("falling tones", "edge 20000 40000\ntone 500 1\ntone 500 2", "line 4: the frequencies must rise"),
             ("tone at 0 Hz", "edge 20000 40000\ntone 0 1", 'line 3: the curve begins at 0 Hz by itself, "tone" needs a frequency above it'),
             ("loud", "edge 20000 40000\ntone 500 6.1", "line 3: 6.1 is not between -24 and 6"),
-            ("only tones", "tone 500 6", 'line 2: "edge", "points", "stage" or "taps" is missing'),
+            ("only tones", "tone 500 6", 'line 2: "edge", "points", "sinc", "stage" or "taps" is missing'),
             ("phase", "phase 101\nedge 20000 40000", "line 2: 101 is not between 0 and 100"),
             ("short", "reach 15\nedge 20000 40000", "line 2: 15 is less than 16"),
             ("long", "reach 99999999999999999999\nedge 20000 40000", "line 2: 99999999999999999999 is more than 2048"),
@@ -383,7 +392,7 @@ class FileTest(StyleTest):
             ("at-1x", "at-1x 88.2k\nedge 20000 40000", 'line 2: "88.2k" is not a whole number'),
             ("any rate", "rate any\nedge 20000 40000", 'line 2: "any" is not a whole number'),
             ("rate twice", "rate 44100\nedge 20000 40000\nrate 044100\nedge 20000 40000", "line 4: the rates must rise"),
-            ("rate without a filter", "rate 44100\nedge 20000 40000\nrate 88200\nphase 5", 'line 4: "edge", "points", "stage" or "taps" is missing'),
+            ("rate without a filter", "rate 44100\nedge 20000 40000\nrate 88200\nphase 5", 'line 4: "edge", "points", "sinc", "stage" or "taps" is missing'),
             ("for all and for one", "phase 5\nrate 88200\nedge 20000 40000", 'line 3: "rate" must come before the first filter'),
             ("another rate broken", "rate 44100\nedge 20000 40000\nrate 88200\nedge 20000 nan", 'line 5: "nan" is not a number'),
             ("two ways", "edge 20000 40000\npoints hz\n0 0 9 0", 'line 3: "edge" and "points" cannot be used together'),
@@ -397,6 +406,14 @@ class FileTest(StyleTest):
             ("points with tone", "points hz\n0 0 9 0\ntone 500 1", 'line 4: "tone" cannot be used with "points"'),
             ("quiet", "points hz\n0 -7\n20000 -7 22050 -100", "line 2: the level at 0 Hz is more than 6 dB away from 0 dB"),
             ("peaks", "points hz\n0 0 1000 0 2000 40 20000 40 22050 -100", "line 2: the filter could raise peaks by more than 30 dB"),
+            ("half a sinc", "sinc 0.45 100", 'line 2: "sinc" takes a cutoff, a length and a window, "gauss" or "flat"'),
+            ("sinc in Hz", "sinc 20000 255.5 gauss", "line 2: the cutoff is given in parts of the input rate, 0.05 to 0.5"),
+            ("short sinc", "sinc 0.45 15.9 flat", "line 2: 15.9 is not between 16 and 262144"),
+            ("another window", "sinc 0.45 100 hann", 'line 2: the window must be "gauss" or "flat"'),
+            ("sinc and edge", "edge 20000 40000\nsinc 0.45 100 flat", 'line 3: "edge" and "sinc" cannot be used together'),
+            ("sinc with reach", "sinc 0.45 100 flat\nreach 100", 'line 3: "reach" cannot be used with "sinc"'),
+            ("quiet sinc", "sinc 0.05 16 gauss", "line 2: the level at 0 Hz is more than 6 dB away from 0 dB"),
+            ("long sinc", "sinc 0.45 131073 flat", "line 2: the filter has more than 1048576 taps"),
             ("stage of nothing", "stage 2 3\n1 0.5", 'line 2: "stage" takes a factor, the number of taps and a divisor'),
             ("factor", "stage 3 3 1\n1 0.5", "line 2: the factor must be 2, 4, 8 or 16, also that of all stages together"),
             ("factors", "stage 8 3 1\n1 0.5\nstage 4 3 1\n1 0.5", "line 4: the factor must be 2, 4, 8 or 16, also that of all stages together"),
@@ -454,7 +471,7 @@ class FileTest(StyleTest):
 
     def test_small_changes_are_judged_as_by_the_reference(self):
         rng, files, taken = random.Random(4), sorted(SHIPPED.glob("*.txt")), 0
-        words = ["", "0", "1", "-1", "2", "4", "1e3", "x", ".", "#", "name x", "phase 30", "rate 48000", "at-1x 1", "edge 20000 24100", "points hz\n0 0", "tone 9000 1", "stage 2 3 1\n1 .5", "\r"]
+        words = ["", "0", "1", "-1", "2", "4", "1e3", "x", ".", "#", "name x", "phase 30", "rate 48000", "at-1x 1", "edge 20000 24100", "sinc .45 99 flat", "points hz\n0 0", "tone 9000 1", "stage 2 3 1\n1 .5", "\r"]
         for number in range(200):
             lines = [line.split(" ") for line in rng.choice(files).read_text(encoding="utf-8").split("\n")]
             line = rng.choice(lines)
@@ -475,7 +492,8 @@ class FileTest(StyleTest):
                 self.assertEqual(done.returncode, 0, done.stderr)
                 answer = json.loads(done.stdout)
                 self.assertEqual((answer["delay"], answer["span"]), (before, before + after))
-                level = abs(np.fft.rfft(taps, rate * ratio))[::50][:len(answer["db"])]
+                folded = np.bincount(np.arange(len(taps)) % (rate * ratio), taps, rate * ratio)  # one can be longer than a second
+                level = abs(np.fft.rfft(folded))[::50][:len(answer["db"])]
                 np.testing.assert_allclose(10 ** (np.array(answer["db"]) / 20), level / level[0], rtol=6e-5, atol=2e-10)
                 taken += 1
         self.assertTrue(40 < taken < 160, taken)

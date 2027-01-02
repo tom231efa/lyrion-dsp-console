@@ -32,7 +32,7 @@ inline std::vector<double> resample_whole(const std::vector<double>& frames, uin
 class EndOfOther {
     std::unique_ptr<DspPipeline> pipeline;
     pcm_in::WaitingAudio track;
-    std::vector<double> ch0, ch1, ana, fo;
+    std::vector<double> in, ana, fo;
     std::vector<double> made;  // at its own rate, not resampled yet
     std::vector<double> ready; // at the rate of this track
     uint64_t from = 1, to = 1; // both rates
@@ -47,10 +47,9 @@ class EndOfOther {
         DspPipeline& p = *pipeline;
         const size_t n_ana = p.B * static_cast<size_t>(p.r1), n_out = p.B * static_cast<size_t>(p.L);
         const uint64_t at = block++, pos = at * n_out;
-        const size_t n = track.take(p.B, ch0.data(), ch1.data());
-        std::fill(ch0.begin() + static_cast<std::ptrdiff_t>(n), ch0.end(), 0.0);
-        std::fill(ch1.begin() + static_cast<std::ptrdiff_t>(n), ch1.end(), 0.0);
-        if (!p.render_block(ch0.data(), ch1.data(), ana.data(), pos)) return;
+        const size_t n = track.take(p.B, in.data());
+        std::fill(in.begin() + static_cast<std::ptrdiff_t>(n * track.channels), in.end(), 0.0);
+        if (!p.render_block(in.data(), ana.data(), pos)) return;
         p.run_analog_block(ana.data(), n_ana, at * n_ana, begin, end);
         if (p.split) p.stage2.process(ana.data(), fo.data(), n_ana, p.up.omp_team_size);
         double* buf = p.split ? fo.data() : ana.data();
@@ -128,6 +127,7 @@ public:
         if (p.init(cfg) != 0) return failed("its settings do not work");
         p.post_gain_lin *= std::pow(10.0, gain_db / 20.0);
 
+        track.channels = cfg.surround.channels();
         track.load(file, cfg.in_f32, cfg.in_rate, p.headroom_lin, p.filter_memory_in());
         track.keep_last(p.run_up(its_early));
         if (track.frame_count() == 0) return failed("nothing of it could be read");
@@ -154,13 +154,12 @@ public:
             const uint64_t need = p.priming_refill_out + from / 2; // for the limiter to recover
             p.priming_end_out = begin > need ? begin - need : 0;
         }
-        ch0.resize(p.B);
-        ch1.resize(p.B);
+        in.resize(p.B * track.channels);
         ana.resize(2 * p.B * static_cast<size_t>(p.r1));
         fo.resize(p.split ? 2 * p.B * static_cast<size_t>(p.L) : 0);
         for (size_t done = 0; done < older; done += p.B) {
-            track.take(p.B, ch0.data(), ch1.data());
-            p.run_front(ch0.data(), ch1.data(), true);
+            track.take(p.B, in.data());
+            p.run_front(in.data(), true);
         }
         return true;
     } catch (const std::exception& e) {

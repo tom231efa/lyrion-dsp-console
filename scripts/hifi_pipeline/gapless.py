@@ -22,7 +22,7 @@ import sys
 
 from . import lead_out
 from .constants import _unblock_child_signals, defer_signals
-from .decode_stages import decoder_cmd, ffmpeg_cmd, loudness_method, read_part
+from .decode_stages import decoder_cmd, engine_input, ffmpeg_cmd, loudness_method, read_part
 from .effect_resolver import ResolvedEffects, build_hyper_sinc_cmd
 from .join_ticket import claim_now, is_known, ticket_path
 from .loudness_plan import build_loudness_plan
@@ -57,6 +57,7 @@ class Join:
     lead_out_cmd: list[str] = field(default_factory=list)
     prev_short: bool = False  # so it has left nothing but its decay
     prev_route: tuple[ResolvedEffects, RoutePlan, str] | None = None  # when it was not converted like this track
+    next_route: tuple[ResolvedEffects, RoutePlan, str] | None = None  # when it will not be
     lead_in_gain_db: float = 0.0  # what the neighbour is played at, relative to this track
     lead_out_gain_db: float = 0.0
     ticket: str = ""
@@ -82,17 +83,17 @@ def parse_neighbour(token: str) -> Neighbour | None:
 
 
 def is_worn_record(fx: ResolvedEffects) -> bool:
-    return (fx.turntable_arg or "").count(",") == 6  # defects or wobble are given as well
+    return "defects" in fx.on.get("turntable_vinyl", {})  # or wobble, which is given along with them
 
 
 def load_settles_sec(fx: ResolvedEffects) -> float:
     """How long the bass resonance of a headphone entered by hand is heard behind a tube amplifier, down to -156 dB. Only
     values that no real headphone has take more than a fraction of a second. The Q of 0.6 is that of otl_load.hpp."""
-    amp, own, load = (fx.otl_hd820_arg or "").partition(",custom:")
-    if not own:
+    amp = fx.on.get("otl_hd820")
+    if not amp or amp["load"] != "custom":
         return 0.0
-    r_out, (ohms, peak, peak_hz) = float(amp.split(",")[0]), map(float, load.split(":"))
-    return 18.0 * (max(peak, ohms) + r_out) / (2.0 * math.pi * 0.6 * peak_hz * (ohms + r_out))
+    r_out, ohms, peak, peak_hz = (amp[key] for key in ("r_out", "load_ohms", "peak_ohms", "peak_hz"))
+    return 18.0 * (peak + r_out) / (2.0 * math.pi * 0.6 * peak_hz * (ohms + r_out))
 
 
 def correction_sec(fx: ResolvedEffects, plan: RoutePlan) -> float:
@@ -103,9 +104,9 @@ def correction_sec(fx: ResolvedEffects, plan: RoutePlan) -> float:
 def ready_sec(fx: ResolvedEffects) -> float:
     """How long a conversion that takes over the end of a track may need until it can be heard, on two cores. It has more
     to do than one that starts afresh, most of all when a room and stages that are costly to run have to hear that end."""
-    costly = (fx.r2r_arg, fx.tape_arg, fx.tube_300b_arg, fx.neve_1073_arg, fx.otl_hd820_arg, fx.turntable_arg, fx.shellac_arg)
-    room = bool(fx.brir_arg or fx.conv_wav)
-    return max(1.0, room + sum(map(bool, costly)) + (2.0 if is_worn_record(fx) else 0.0))
+    costly = {"r2r_dac", "analog_tape", "tube_300b", "neve_1073", "otl_hd820", "turntable_vinyl", "shellac_78"}
+    room = "brir" in fx.on or bool(fx.conv_wav)
+    return max(1.0, room + len(costly & fx.on.keys()) + (2.0 if is_worn_record(fx) else 0.0))
 
 
 def _runs_across(before: Neighbour, after: Neighbour, before_bits: int) -> bool:
@@ -114,14 +115,18 @@ def _runs_across(before: Neighbour, after: Neighbour, before_bits: int) -> bool:
     return before_bits % 8 == 0 and not before.end and not float(after.start or 0)
 
 
-def _edge_cmd(fx: ResolvedEffects, plan: RoutePlan, path: str, rate: int, is_dsd: bool, start: str, end: str, **beside: str) -> list[str]:
+def _edge_cmd(
+    fx: ResolvedEffects, plan: RoutePlan, path: str, rate: int, is_dsd: bool, start: str, end: str, channels: int = 2, alike: bool = True, **beside: str
+) -> list[str]:
     """The command that decodes the edge of a neighbouring track as its own conversion does. Another decoder or another
-    rate would be some microseconds off, and there would be a tick where one conversion takes over from the other."""
-    if not is_dsd or plan.dsd_plus_active:
-        return decoder_cmd(fx, plan, path, rate, start_sec=start, end_sec=end, **beside)
+    rate would be some microseconds off, and there would be a tick where one conversion takes over from the other.
+    Not `alike`: it has other channels than this engine takes, which dsd-plus cannot make up for."""
+    if not is_dsd or (plan.dsd_plus_active and alike):
+        return decoder_cmd(fx, plan, path, rate, start_sec=start, end_sec=end, channels=channels, **beside)
     given, filters = read_part(path, rate, start, end)
-    filters.append("volume=-6dB")  # as the other DSD decoders do
-    return ffmpeg_cmd(given, filters, ["-ar", str(plan.dec_rate), "-ac", "2", "-f", "f32le" if plan.use_f32_input else "s32le", "-"])
+    mixed, output = engine_input(plan, channels, True)
+    lowered = [] if plan.dsd_plus_active else ["volume=-6dB"]  # as the other DSD decoders do
+    return ffmpeg_cmd(given, [*filters, *mixed, *lowered], ["-ar", str(plan.dec_rate), *output])
 
 
 def converted_as(join: Join, fx: ResolvedEffects, plan: RoutePlan, out_fmt: str, loudness_cli: str | None) -> list[str]:
@@ -133,7 +138,8 @@ def converted_as(join: Join, fx: ResolvedEffects, plan: RoutePlan, out_fmt: str,
     def options(a_fx: ResolvedEffects, a_plan: RoutePlan) -> list[str]:
         return build_hyper_sinc_cmd(
             a_fx, "", a_plan.dec_rate, a_plan.out_rate, a_plan.ratio, plan.out_bits, out_fmt, plan.effective_headroom_db,
-            loudness_cli=loudness_cli, in_f32=a_plan.use_f32_input, force_proof=a_plan.force_proof,
+            loudness_cli=loudness_cli, in_f32=a_plan.use_f32_input, force_proof=a_plan.force_proof, in_layout=a_plan.in_layout,
+            in_peak=a_plan.in_peak, pair=a_plan.pair,
         )[1:]
 
     its = options(*join.prev_route[:2])
@@ -155,12 +161,13 @@ def plan_join(
     ticket_id: str,
     fixed_length: bool,
     player_sec: float = math.inf,
+    plain: bool = False,
     route: Callable[..., tuple[ResolvedEffects, RoutePlan]],
 ) -> Join:
     """Decide which neighbours take part. With `fixed_length` the output header already promises where the track ends, so
     the ticket is claimed at once. Manual conversions may omit the ticket. The next track is still subject to the player's
-    buffer limit of `player_sec` seconds. `route` plans the conversion of a track by its rate, format, pre-emphasis,
-    DST and channels."""
+    buffer limit of `player_sec` seconds. `plain`: without effects, so that a next track of one or two channels is played as
+    it is. `route` plans the conversion of a track by its rate, format, pre-emphasis, DST, channels and path."""
     join = Join()
     if fx.pre_stages_spec:
         return join
@@ -183,11 +190,12 @@ def plan_join(
         if ok and ends > 0:
             is_dsd = fmt in ("dsf", "dff")
             join.prev = prev
-            if (rate, preemph, dst, is_dsd) != (raw_rate, has_preemph_tag, is_dst_compressed, plan.is_dsd_input) or channels != src_channels:
-                prev_fx, prev_plan = route(rate, fmt, preemph, dst, channels)
+            if (rate, preemph, dst, is_dsd) != (raw_rate, has_preemph_tag, is_dst_compressed, plan.is_dsd_input) or channels != src_channels or channels > 2:
+                prev_fx, prev_plan = route(rate, fmt, preemph, dst, channels, prev.path)
                 join.prev_route = prev_fx, prev_plan, loudness_method(prev_fx, prev_plan, rate, dst)
             its_fx, its_plan = join.prev_route[:2] if join.prev_route else (fx, plan)
-            want = LEAD_IN_LONG_SEC if (its_fx.brir_arg or its_fx.conv_wav or its_fx.peq_file) else RECORD_SEC if worn_record else LEAD_IN_SEC
+            long = "brir" in its_fx.on or its_fx.conv_wav or its_fx.peq_file or any(band.rings() > LEAD_IN_SEC for band in its_fx.headphone_bands())
+            want = LEAD_IN_LONG_SEC if long else RECORD_SEC if worn_record else LEAD_IN_SEC
             want = max(want, min(LEAD_IN_MOST_SEC, LEAD_IN_SEC + correction_sec(its_fx, its_plan)))
             begin = max(float(prev.start or 0), ends - max(want, load_settles_sec(its_fx)))
             if not is_dsd:
@@ -203,14 +211,15 @@ def plan_join(
             join.prev_path = prev.path if across else ""
             join.lead_in_cmd = _edge_cmd(
                 its_fx, its_plan, prev.path, rate, is_dsd, boundary(begin, rate, is_dsd) if begin > 0 else "", prev.end,
-                next_path=own.path if across else "",
+                channels=channels, next_path=own.path if across else "",
             )
 
     if next_ and not is_dst_compressed and (plan.dsd_plus_active or not plan.is_dsd_input):
         rate, preemph, dst, fmt, _samples, _be, ok, channels = probe_audio_meta_with_channels(next_.path, "")
         is_dsd = fmt in ("dsf", "dff")
         alike = ok and rate == raw_rate and preemph == has_preemph_tag and not dst and is_dsd == plan.is_dsd_input
-        if alike and (not fx.declip_enabled or channels == src_channels):  # declipping depends on the channels
+        alike = alike and ("declip_restore" not in fx.on or channels == src_channels)  # declipping depends on the channels
+        if alike and not (plain and channels <= 2):
             ticket = ticket_path(ticket_id)
             if not ticket or (is_known(ticket) and (not fixed_length or claim_now(ticket))):
                 begin = float(next_.start or 0)
@@ -218,11 +227,15 @@ def plan_join(
                 end = min(end, float(next_.end)) if next_.end else end
                 across = _runs_across(own, next_, total_samples if is_dsd else 0)
                 join.next = next_
+                if max(channels, src_channels) > 2:
+                    next_fx, next_plan = route(rate, fmt, preemph, dst, channels, next_.path)
+                    join.next_route = next_fx, next_plan, loudness_method(next_fx, next_plan, rate, dst)
+                its_plan = join.next_route[1] if join.next_route else plan
                 # Otherwise something else may still follow; a joined track leaves the end, where that matters, to the next one.
                 join.next_path = next_.path if across and (fixed_length or not ticket) else ""
                 join.lead_out_cmd = _edge_cmd(
                     fx, plan, next_.path, rate, is_dsd, next_.start if begin > 0 else "", boundary(end, rate, is_dsd),
-                    prev_path=own.path if across else "",
+                    channels=channels, alike=(its_plan.surround, its_plan.in_layout) == (plan.surround, plan.in_layout), prev_path=own.path if across else "",
                 )
                 join.ticket, join.claimed = ticket, fixed_length
     return join
@@ -243,7 +256,7 @@ def level_edges(
 
     def level(track: Neighbour, track_fx: ResolvedEffects, track_plan: RoutePlan, method: str) -> float:
         cli = None
-        if fx.loudness_enabled:
+        if "loudness_match" in fx.on:
             how = {**lookup, "headroom_db": track_plan.effective_headroom_db, "decode_method": method}
             cli, _meta = build_loudness_plan(track_fx, track_plan, file_path=track.path, end_sec=track.end, report_miss=False, **how)
         return track_plan.effective_headroom_db + _track_gain_db(cli)
@@ -253,7 +266,7 @@ def level_edges(
         gain = (level(join.prev, *(join.prev_route or alike)) if prev_level_db is None else prev_level_db) - own + prev_gain_db
         join.lead_in_gain_db = min(max(round(gain, 6), -60.0), 60.0)  # what the engine takes
     if join.next:
-        join.lead_out_gain_db = round(level(join.next, *alike) - own, 6)
+        join.lead_out_gain_db = round(level(join.next, *(join.next_route or alike)) - own, 6)
     return own
 
 

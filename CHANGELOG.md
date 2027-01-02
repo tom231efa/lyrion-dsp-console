@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.6.0
+
+- Music with more than two channels is played with all of them: 5.1 and 7.1 in PCM, 5.1 in DSD. A player that accepts them gets every channel. With **Binaural room (BRIR)**, each channel has a loudspeaker of its own in the room. In all other cases, the channels are mixed into stereo, now including the low-frequency channel. Previously, that channel was missing. DSD files were mixed incorrectly or played with their front channels only, and so was PCM by most players if the preset had no effects. Each preset can set how many channels go out and how loud the center, the surrounds, and the subwoofer are. [Multichannel](https://github.com/tom231efa/lyrion-dsp-console/blob/release/docs/effects.md#7-multichannel) has the details.
+- DSD output uses more processor cores: on four of them, DSD512 is converted about twice as fast. Without DSD+, DSD files are decoded up to three times as fast, so that DSD512 files no longer bring a slower processor to its limit. The sound is unchanged.
+- The loudness scan has a tab of its own. It shows the progress with the time left, the library, the last and the next scan, and the tracks that could not be measured, with the reason. Automatic scans can follow library updates, run every 12 hours, or run every day or week at a time of your choice. A scan can be stopped, and the results for music that is no longer in the library can be cleared. Without any change, scans start when they did before.
+- The curves of **Headphone target curve** are text files in the format of AutoEq. To add a headphone, put its `ParametricEQ.txt` into a folder; it appears in the menu without a restart. [Headphone curves as files](https://github.com/tom231efa/lyrion-dsp-console/blob/release/docs/headphones.md) tells how. The files that AutoEq published before September 2022 can be used as well, apart from a few with extreme filters.
+- Five more filter styles, **Gaussian** and **Flat-top**, in several lengths. Sources of 64 kHz and above get a gentler edge and shorter ringing automatically.
+- A new DSD modulator, **Low noise**. Its measured noise is lower than that of CLANS-7 at DSD512 and, with a few exceptions, at DSD256, and it takes less processor time. Existing presets keep their modulator. A modulator can be a text file, too; [DSD modulators as files](https://github.com/tom231efa/lyrion-dsp-console/blob/release/docs/dsd-modulators.md) has the figures and the format.
+- DSD+ takes about a quarter less processor time. Its output is unchanged.
+- DSD1024 and DSD2048 files can be played, with or without DSD+. Like other DSD files, they play at the preset's output sample rate, up to 768 kHz or DSD512. Previously, they were silent in presets with DSD+. In other presets, DSD2048 cut out repeatedly, and DSD1024 could do so on slower processors.
+- DSD files play even if the sizes in their headers are wrong, for example after an interrupted download. Previously, affected DSF files were often silent, and affected DSDIFF files were often played without DSD+ and therefore 6 dB quieter. With a player that receives the files unchanged, it still depends on the player.
+- A room can be imported regardless of its file name. Previously, names with spaces or with an underscore at the beginning were refused.
+- A track is no longer silent when the WAV file of a custom room is missing, or when its preset names an effect from a later version that is switched off.
+- With **Track loudness alignment** on, tracks with a file name that is not UTF-8, as older Chinese names may be, are no longer silent, and the loudness scan measures them. An album that includes a silent track is aligned as well.
+- Tracks with an unusual sample rate, such as 47,952 or 95,904 Hz, are no longer silent when converted to FLAC.
+- The custom impedance of the OTL tube headphone amp is kept while another headphone is selected.
+- The console shows the bit depth of the current track and, unless it is stereo, its channels.
+- An equalizer file with no rules switched on no longer lowers the level.
+- Numbers in an equalizer file may use a decimal comma. Previously, such a rule had no effect or the wrong effect. `NO`, Equalizer APO's notch filter, is supported as well.
+- DSD tracks are passed through unchanged when the only effects switched on have no file or arguments set, such as **Room correction** in its default state.
+- Digital headroom that you set to 0 dB yourself stays at 0 dB when you switch the effects of the preset off and on again after saving.
+- The optional blind listening test is no longer part of the project. If it is installed on your server, remove it with `/opt/hifi-abx/uninstall.sh`, run as root.
+
+**Before going back to 1.4.2**, change all presets, including those not in use, and save:
+
+- Headphone target curve: if the headphone is one of your own, choose one that comes with the plug-in. If the effect's switch is grayed out, switch the speaker effects off temporarily.
+- DSD modulator: if it is neither CLANS-7 nor CLANS-5, choose one of the two.
+- Multichannel: set the output channels to **Follow the player** and the three levels to 0 dB.
+
+The first two matter even in an effect that is off: switch it on to see them, then off again. The modulator also matters when the output sample rate is no longer DSD: choose DSD256 to see it, then switch back to the previous rate.
+
+Otherwise the console of 1.4.2 opens read-only, and with one of the first two, a player with such a preset stays silent. No preset is lost. Presets with one of the five new filter styles need no change; 1.4.2 plays them with Chord WTA (auto).
+
 ## 1.4.2
 
 - New filter styles for upsampling: the five positions of the Sony SCD-1, and Lucid, Gentle and Swift, three experimental ones of our own.
@@ -20,7 +53,7 @@
 - curve of Dynamic equal-loudness: choose RME ADI-2;
 - Clipping repair and CamillaDSP: do not leave both on.
 
-The first two matter even in an effect that is off: switch it on to see them, then off again. While the Discrete R-2R DAC is on, the filter style cannot be changed; switch the DAC off meanwhile.
+The first two matter even in an effect that is off: switch it on to see them, then off again. If the filter style is grayed out, switch the Discrete R-2R DAC off meanwhile.
 
 Otherwise a player whose preset has one of these settings stays silent, and with one of the first two in any preset the console of 1.3.3 opens read-only. No preset is lost.
 

@@ -3,14 +3,15 @@
 import asyncio
 import hashlib
 import io
-import math
 import os
 from pathlib import Path
+import re
 import struct
 import uuid
 
+from hifi_pipeline.effect_rules import RuleError, idle, is_name, read
+
 from . import constants, storage
-from .effective_rules import _is_safe_brir_wav
 from .i18n import tr
 
 _MAX_WAV_BYTES = 128 * 1024 * 1024
@@ -113,13 +114,20 @@ def _inspect_wav_file_sync(path: Path) -> dict:
     return meta
 
 
+def plain_name(name: str, ending: str) -> str:
+    """The name for an imported file, which ends in `ending` instead of .wav or .sofa. Published rooms have names such as
+    "_Studio A+.wav": what the rules do not know in a name becomes an underscore, and none is left at either end."""
+    stem = re.sub(r"\.{2,}", ".", re.sub(r"[^A-Za-z0-9._-]+", "_", name.rpartition(".")[0]))
+    return (stem.strip("._-")[:128 - len(ending)].rstrip("._-") or "room") + ending
+
+
 def _list_brir_files_sync() -> list[dict]:
     bdir = constants.BRIR_DIR
     if not bdir.is_dir():
         return []
     out: list[dict] = []
     for fp in sorted(bdir.iterdir(), key=lambda p: p.name.lower()):
-        if not fp.is_file() or fp.is_symlink() or not _is_safe_brir_wav(fp.name):
+        if not fp.is_file() or fp.is_symlink() or not is_name("room", fp.name):
             continue
         try:
             st = fp.stat()
@@ -155,28 +163,11 @@ def _find_saved_brir_references_sync(wav_name: str) -> list[str]:
             raise ValueError(tr("Preset “{preset}” has a damaged effects structure (deleting BRIR files is disabled in recovery mode)", preset=pid))
         if "brir" not in eff:
             continue
-        br = eff["brir"]
-        if not isinstance(br, dict):
-            raise ValueError(tr("Preset “{preset}” has a damaged BRIR configuration (deleting BRIR files is disabled in recovery mode)", preset=pid))
-        if "enabled" in br and not isinstance(br["enabled"], bool):
-            raise ValueError(tr("Preset “{preset}” has an invalid BRIR enabled field (deleting BRIR files is disabled in recovery mode)", preset=pid))
-        if "room" in br and (not isinstance(br["room"], str) or br["room"] not in constants.VALID_BRIR_ROOMS):
-            raise ValueError(tr("Preset “{preset}” has an invalid BRIR room field (deleting BRIR files is disabled in recovery mode)", preset=pid))
-        if "wav_file" in br and not isinstance(br["wav_file"], str):
-            raise ValueError(tr("Preset “{preset}” has an invalid BRIR wav_file field (deleting BRIR files is disabled in recovery mode)", preset=pid))
-        if "mix" in br:
-            mv = br["mix"]
-            if isinstance(mv, bool) or not isinstance(mv, (int, float)):
-                raise ValueError(tr("Preset “{preset}” has an invalid BRIR mix field (deleting BRIR files is disabled in recovery mode)", preset=pid))
-            try:
-                mix_f = float(mv)
-            except (TypeError, ValueError, OverflowError) as exc:
-                raise ValueError(tr("Preset “{preset}” has a numeric overflow in BRIR mix (deleting BRIR files is disabled in recovery mode)", preset=pid)) from exc
-            if not math.isfinite(mix_f) or mix_f < 0.0 or mix_f > 1.0:
-                raise ValueError(tr("Preset “{preset}” has an out-of-range BRIR mix value (deleting BRIR files is disabled in recovery mode)", preset=pid))
-        else:
-            mix_f = 1.0
-        if br.get("enabled") is True and br.get("room", "reference_room") == "custom" and mix_f > 0.0 and br.get("wav_file") == wav_name:
+        try:
+            p = read("brir", eff["brir"])
+        except RuleError as exc:
+            raise ValueError(tr("Preset “{preset}” has a damaged BRIR configuration (deleting BRIR files is disabled in recovery mode)", preset=pid)) from exc
+        if eff["brir"].get("enabled") is True and not idle("brir", p) and p["room"] == "custom" and p["wav_file"] == wav_name:
             refs.append(str(pr.get("name") or pid))
     return refs
 

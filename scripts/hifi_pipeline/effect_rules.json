@@ -1,0 +1,309 @@
+{
+  "preset": {
+    "headroom_db":   {"default": 0.0, "range": [-24, 0]},
+    "headroom_auto": {"default": false},
+    "channels":      {"default": "auto", "one_of": ["auto", "stereo", "5.1"]},
+    "center_db":     {"default": 0.0, "range": [-12.5, 6]},
+    "surround_db":   {"default": 0.0, "range": [-12.5, 6]},
+    "lfe_db":        {"default": 0.0, "range": [-12.5, 6]}
+  },
+  "names": {
+    "style":     "style:[a-z0-9][a-z0-9-]{0,31}",
+    "modulator": "[a-z0-9][a-z0-9-]{0,31}",
+    "room":      "(?!.*\\.\\.)[A-Za-z0-9][A-Za-z0-9._-]{0,123}\\.[Ww][Aa][Vv]",
+    "headphone": "[a-z0-9][a-z0-9_-]{0,63}"
+  },
+  "effects": {
+    "wta_upsampler": {
+      "engine": "builtin_upsampler",
+      "settings": {
+        "mode":          {"default": "pcm192", "one_of": ["pcm192", "pcm384", "pcm768", "dsd256", "dsd512"]},
+        "taps":          {"default": 4194304, "whole": [26368, 33554432], "when": "window = wta,p20,q20,kaiser"},
+        "window":        {"default": "wta", "one_of": ["wta", "p20", "q20", "kaiser", "fluency", "apodizing", "gauss", "gauss150", "gauss180", "nos"], "or_name": "style"},
+        "shaper":        {"default": "auto", "one_of": ["auto", "ns192", "ns768", "tpdf", "none"]},
+        "dsd_modulator": {"default": "clans-7", "one_of": ["clans-7", "clans-5"], "or_name": "modulator", "when": "mode = dsd256,dsd512"},
+        "beta":          {"default": 22.0, "range": [0, 40], "when": "window = kaiser", "omit": "beta = 22"}
+      }
+    },
+    "chord_voicing": {
+      "engine": "builtin_voicing",
+      "settings": {
+        "voicing": {"default": "wta-warm-iir", "one_of": ["wta-ref", "wta-hf", "wta-warm", "wta-warm-hf", "hugo2-hf", "hugo2-warm-hf", "wta-warm-iir", "hugo2-warm-iir", "lab-orange", "lab-red", "mojo1-classic"]}
+      },
+      "idle": "voicing = wta-ref"
+    },
+    "dsd_plus": {
+      "engine": "builtin_dsd_plus",
+      "settings": {"mode": {"default": "dsd-30k", "one_of": ["dsd-30k", "dsd-50k"]}}
+    },
+    "declip_restore": {"engine": "builtin_declip", "settings": {}, "pcm_only": "always"},
+    "quartet_eq": {
+      "engine": "builtin_quartet_eq",
+      "settings": {
+        "gains":  {"default": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "range": [-18, 18], "count": 10},
+        "strict": {"default": false, "when": "gains >= 0.25 or hf != off"},
+        "hf":     {"default": "off", "one_of": ["off", "18k", "40k"], "above": {"18k": 36000, "40k": 80000}},
+        "lf":     {"default": "off", "one_of": ["off", "15", "10", "3"]}
+      },
+      "idle": "gains < 0.25 and hf = off and lf = off"
+    },
+    "mojo2_uhd_dsp": {
+      "engine": "builtin_mojo2_eq",
+      "settings": {
+        "g20":  {"default": 0, "whole": [-9, 9]},
+        "g125": {"default": 0, "whole": [-9, 9]},
+        "g3k":  {"default": 0, "whole": [-9, 9]},
+        "g20k": {"default": 0, "whole": [-9, 9]},
+        "fit":  {"default": 2, "one_of": [0, 1, 2]}
+      },
+      "idle": "g20 = 0 and g125 = 0 and g3k = 0 and g20k = 0"
+    },
+    "rme_loudness": {
+      "engine": "builtin_rme_loudness",
+      "settings": {
+        "style":         {"default": "rme", "one_of": ["rme", "iso226"], "omit": "style = rme"},
+        "bass_db":       {"default": 7.0, "range": [0, 10], "when": "style = rme"},
+        "treble_db":     {"default": 7.0, "range": [0, 10], "when": "style = rme"},
+        "ref_db":        {"default": -30.0, "range": [-90, -20]},
+        "source":        {"default": "auto", "one_of": ["auto", "manual"]},
+        "manual_vol_db": {"default": -25.0, "range": [-120, 0]}
+      },
+      "idle": "style = rme and bass_db <= 1e-9 and treble_db <= 1e-9 or source = manual and manual_vol_db >= ref_db + 20 - 1e-9"
+    },
+    "linkwitz_transform": {
+      "engine": "builtin_linkwitz",
+      "settings": {
+        "f0": {"default": 80.0,  "range": [10, 500]},
+        "q0": {"default": 0.707, "range": [0.2, 5]},
+        "fp": {"default": 40.0,  "range": [10, 500]},
+        "qp": {"default": 0.707, "range": [0.2, 5]}
+      },
+      "idle": "f0 ~ fp and q0 ~ qp"
+    },
+    "analog_tape": {
+      "engine": "builtin_tape",
+      "option": "--tape",
+      "settings": {
+        "drive": {"default": 0.5,  "range": [0, 1]},
+        "sat":   {"default": 0.8,  "range": [0, 1]},
+        "width": {"default": 0.17, "range": [0, 0.96]},
+        "mix":   {"default": 0.25, "range": [0, 1]},
+        "asym":  {"default": 0.03, "range": [-0.15, 0.15]},
+        "speed": {"default": 15, "one_of": [0, 15, 30]}
+      },
+      "idle": "mix <= 1e-9"
+    },
+    "neve_1073": {
+      "engine": "builtin_neve_1073",
+      "option": "--neve-1073",
+      "settings": {
+        "drive": {"default": 0.45, "range": [0, 1]},
+        "mix":   {"default": 0.65, "range": [0, 1]}
+      },
+      "idle": "mix <= 1e-9"
+    },
+    "pass_h2": {
+      "engine": "builtin_pass_h2",
+      "option": "--pass-h2",
+      "settings": {
+        "level_pct": {"default": 0.5, "range": [0, 5]},
+        "polarity":  {"default": "neg", "one_of": ["neg", "pos"]}
+      },
+      "idle": "level_pct <= 1e-9"
+    },
+    "tube_300b": {
+      "engine": "builtin_tube_300b",
+      "option": "--tube-300b",
+      "settings": {
+        "drive": {"default": 0.35, "range": [0, 1]},
+        "mix":   {"default": 0.5,  "range": [0, 1]}
+      },
+      "idle": "mix <= 1e-9"
+    },
+    "pultec_eqp1a": {
+      "engine": "builtin_pultec",
+      "option": "--pultec",
+      "settings": {
+        "lf_freq":       {"default": 60, "one_of": [20, 30, 60, 100]},
+        "lf_boost":      {"default": 0.0, "range": [0, 10]},
+        "lf_atten":      {"default": 0.0, "range": [0, 10]},
+        "hf_freq":       {"default": 10000, "one_of": [3000, 4000, 5000, 8000, 10000, 12000, 16000], "when": "hf_boost > 5e-6"},
+        "hf_boost":      {"default": 0.0, "range": [0, 10]},
+        "hf_bw":         {"default": 5.0, "range": [0, 10], "when": "hf_boost > 5e-6"},
+        "hf_atten_freq": {"default": 10000, "one_of": [5000, 10000, 20000], "when": "hf_atten > 5e-6"},
+        "hf_atten":      {"default": 0.0, "range": [0, 10]}
+      },
+      "idle": "lf_boost <= 5e-6 and lf_atten <= 5e-6 and hf_boost <= 5e-6 and hf_atten <= 5e-6"
+    },
+    "r2r_dac": {
+      "engine": "builtin_r2r_dac",
+      "option": "--r2r-dac",
+      "settings": {
+        "model":        {"default": "tda1541a", "one_of": ["tda1541a", "pcm63k", "holo_may", "msb_select"]},
+        "mode":         {"default": "nos", "one_of": ["nos", "os"]},
+        "mix":          {"default": 1.0, "range": [0, 1]},
+        "tolerance":    {"default": 0.5, "range": [0, 1]},
+        "output_stage": {"default": 0.5, "range": [0, 1]}
+      },
+      "idle": "mix <= 0"
+    },
+    "turntable_vinyl": {
+      "engine": "builtin_turntable_vinyl",
+      "stereo": true,
+      "option": "--turntable",
+      "settings": {
+        "model":     {"default": "lp12_mc", "one_of": ["lp12_mc", "sl1200_mm", "garrard_spu", "emt_927"]},
+        "mix":       {"default": 0.7,  "range": [0, 1]},
+        "groove":    {"default": 0.35, "range": [0, 1]},
+        "crosstalk": {"default": 0.75, "range": [0, 1]},
+        "subsonic":  {"default": 0, "one_of": [0, 1]},
+        "defects":   {"default": 0.0, "range": [0, 1]},
+        "wow":       {"default": 0.0, "range": [0, 1]}
+      },
+      "idle": "mix <= 1e-9 and crosstalk <= 1e-9 and subsonic = 0 and defects <= 1e-9 and wow <= 1e-9"
+    },
+    "shellac_78": {
+      "engine": "builtin_shellac_78",
+      "stereo": true,
+      "option": "--shellac",
+      "settings": {
+        "model":    {"default": "orthophonic_1926", "one_of": ["acoustic_1910", "orthophonic_1926", "radiogram_1938"]},
+        "needle":   {"default": "medium", "one_of": ["soft", "medium", "loud"]},
+        "level_db": {"default": 0.0, "range": [-6, 6]},
+        "noise":    {"default": 1.0, "range": [0, 2]},
+        "crackle":  {"default": 1.0, "range": [0, 2]},
+        "wow":      {"default": 1.0, "range": [0, 2]}
+      }
+    },
+    "crossfeed": {
+      "engine": "builtin_crossfeed",
+      "stereo": true,
+      "settings": {
+        "level": {"default": "low", "one_of": ["off", "low", "mid", "high", "meier-gentle", "meier", "meier-strong", "bs2b-default", "bs2b-cmoy", "bs2b-jmeier", "bs2b-default-flat", "bs2b-cmoy-flat", "bs2b-jmeier-flat"]}
+      },
+      "idle": "level = off"
+    },
+    "brir": {
+      "engine": "builtin_brir",
+      "stereo": true,
+      "settings": {
+        "room":      {"default": "reference_room", "one_of": ["studio_nearfield", "reference_room", "jazz_salon", "concert_hall", "custom"]},
+        "head":      {"default": "ku100", "one_of": ["ku100", "fabian"], "when": "room != custom"},
+        "wav_file":  {"default": "", "one_of": [""], "or_name": "room", "when": "room = custom", "needed": "room = custom and mix > 0"},
+        "mix":       {"default": 1.0, "range": [0, 1]},
+        "ambience":  {"default": 1.0, "range": [0, 1]},
+        "angle_deg": {"default": 30.0, "range": [15, 45], "when": "room != custom"}
+      },
+      "idle": "mix <= 0"
+    },
+    "headphone_target": {
+      "engine": "builtin_headphone_target",
+      "stereo": true,
+      "settings": {
+        "model":    {"default": "hd820", "or_name": "headphone", "when": "strength > 0"},
+        "target":   {"default": "auto", "one_of": ["auto", "harman", "diffuse", "chamber"], "when": "strength > 0", "only": {"chamber": "model = hd820"}},
+        "strength": {"default": 1.0, "range": [0, 1]},
+        "bass_db":  {"default": 0.0, "range": [0, 6]}
+      },
+      "idle": "strength <= 0 and bass_db <= 0"
+    },
+    "speaker_xtc": {
+      "engine": "builtin_xtc",
+      "stereo": true,
+      "option": "--xtc",
+      "settings": {
+        "mode":     {"default": "regularized", "one_of": ["regularized", "race"]},
+        "span_deg": {"default": 30.0, "range": [10, 70]},
+        "strength": {"default": 0.6, "range": [0, 1]}
+      },
+      "idle": "strength <= 0"
+    },
+    "stereo_field": {
+      "engine": "builtin_stereo_field",
+      "stereo": true,
+      "option": "--stereo-field",
+      "settings": {
+        "width_db": {"default": 4.0, "range": [0, 8]},
+        "centre":   {"default": 0.0, "range": [0, 1]}
+      },
+      "idle": "width_db <= 0 and centre <= 0"
+    },
+    "speaker_phase": {
+      "engine": "builtin_speaker_phase",
+      "settings": {
+        "xo1_hz":    {"default": 2500.0, "range": [40, 12000], "when": "xo1_order != 0"},
+        "xo1_order": {"default": 4, "one_of": [0, 2, 4, 8]},
+        "xo2_hz":    {"default": 300.0, "range": [40, 12000], "when": "xo2_order != 0"},
+        "xo2_order": {"default": 0, "one_of": [0, 2, 4, 8]},
+        "box":       {"default": "none", "one_of": ["none", "sealed", "vented"]},
+        "box_hz":    {"default": 45.0, "range": [20, 200], "when": "box != none"},
+        "box_q":     {"default": 0.707, "range": [0.3, 2], "when": "box = sealed"}
+      },
+      "idle": "xo1_order = 0 and xo2_order = 0 and box = none"
+    },
+    "loudness_match": {
+      "engine": "builtin_loudness_match",
+      "headroom": false,
+      "settings": {
+        "dsp_auto_gain":     {"default": true},
+        "track_mode":        {"default": "off", "one_of": ["off", "track", "album"]},
+        "target_lufs":       {"default": -18.0, "range": [-23, -14], "when": "track_mode != off"},
+        "prevent_clipping":  {"default": true, "when": "track_mode != off"}
+      },
+      "idle": "dsp_auto_gain = false and track_mode = off"
+    },
+    "otl_hd820": {
+      "engine": "builtin_otl_hd820",
+      "stereo": true,
+      "settings": {
+        "r_out":     {"default": 43.0, "range": [0, 120]},
+        "load":      {"default": "hd820", "one_of": ["hd820", "hd800s", "hd650", "hd600", "hd660s", "t1", "dt880_250", "dt990_250", "dt990_600", "adx5000", "custom"], "omit": "load = hd820"},
+        "load_ohms": {"default": 300.0, "range": [16, 1000], "when": "load = custom", "omit": "load != custom and load_ohms = 300"},
+        "peak_ohms": {"default": 480.0, "range": [16, 2000], "when": "load = custom", "omit": "load != custom and peak_ohms = 480"},
+        "peak_hz":   {"default": 100.0, "range": [20, 300], "when": "load = custom and peak_ohms > load_ohms", "omit": "load != custom and peak_hz = 100"}
+      },
+      "idle": "r_out <= 1e-9"
+    },
+    "deemphasis": {
+      "engine": "builtin_deemph",
+      "headroom": false,
+      "settings": {"mode": {"default": "auto_min", "one_of": ["auto_min", "auto_lin", "minimum", "linear"]}},
+      "pcm_only": "mode = auto_min,auto_lin"
+    },
+    "phase_invert": {"engine": "builtin_phase", "headroom": false, "settings": {}},
+    "peq": {
+      "engine": "builtin_peq",
+      "settings": {"mode": {"default": "minimum", "one_of": ["minimum", "linear"]}}
+    },
+    "room_fir": {"engine": "builtin_fir", "settings": {}},
+    "camilladsp": {"engine": "camilladsp", "stereo": true, "settings": {}},
+    "sox_chain": {"engine": "sox", "stereo": true, "settings": {}}
+  },
+  "groups": {
+    "headphones": ["crossfeed", "otl_hd820", "headphone_target"],
+    "speakers":   ["linkwitz_transform", "room_fir", "speaker_xtc", "stereo_field", "speaker_phase"],
+    "soundstage": ["speaker_xtc", "stereo_field", "speaker_phase"]
+  },
+  "conflicts": [
+    {"at": "save", "sides": [["chord_voicing"]], "needs": "wta_upsampler", "text": "WTA filter voicing requires Long-tap upsampling to be enabled"},
+    {"at": "save", "sides": [["wta_upsampler"], ["chord_voicing"]], "if": "wta_upsampler.window != wta,p20,q20,kaiser,gauss,gauss150,gauss180", "text": "WTA filter voicing cannot be used with the {style} filter style"},
+    {"at": "save", "sides": [["turntable_vinyl"], ["analog_tape"], ["shellac_78"]], "text": "{effects} cannot be enabled together"},
+    {"at": "save", "sides": [["tube_300b"], ["pass_h2"]], "text": "{effects} cannot be enabled together"},
+    {"at": "save", "sides": [["pultec_eqp1a"], ["quartet_eq"], ["mojo2_uhd_dsp"]], "text": "{effects} cannot be enabled together"},
+    {"at": "save", "sides": [["speaker_xtc"], ["stereo_field"]], "text": "{effects} cannot be enabled together"},
+    {"at": "save", "sides": [["headphones"], ["speakers"]], "text": "Headphone effects {first} and speaker effects {others} cannot be enabled together"},
+
+    {"sides": [["room_fir"], ["camilladsp"]], "without": "camilladsp", "text": "{effects} cannot be enabled together"},
+    {"sides": [["r2r_dac"], ["turntable_vinyl", "analog_tape", "shellac_78", "chord_voicing"]], "text": "Discrete R-2R DAC cannot be active with {others}"},
+    {"sides": [["wta_upsampler"], ["r2r_dac"]], "if": "r2r_dac.mode = os and wta_upsampler.window = nos", "text": "R-2R OS mode cannot be used with the NOS filter in “Long-tap upsampling”"},
+    {"sides": [["r2r_dac"], ["mojo2_uhd_dsp"]], "if": "r2r_dac.mode = nos", "text": "R-2R NOS mode cannot be active with Mojo 2 4-band EQ"},
+    {"sides": [["brir"], ["crossfeed", "speakers"]], "text": "Binaural room (BRIR) cannot be active with {others}"},
+    {"sides": [["brir"], ["camilladsp"]], "without": "camilladsp", "text": "Binaural room (BRIR) cannot be active with {others}"},
+    {"sides": [["declip_restore"], ["stages"]], "text": "Clipping repair cannot be enabled with {others}"},
+
+    {"at": "play", "sides": [["speaker_xtc"], ["stereo_field"]]},
+    {"at": "play", "sides": [["headphones"], ["soundstage"]]},
+    {"at": "play", "sides": [["headphone_target"], ["room_fir", "linkwitz_transform"]]},
+    {"at": "play", "sides": [["shellac_78"], ["turntable_vinyl", "analog_tape"]]}
+  ]
+}

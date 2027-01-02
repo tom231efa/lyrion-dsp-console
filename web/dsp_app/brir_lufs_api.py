@@ -1,14 +1,16 @@
-"""BRIR custom WAV/SOFA management & preview API (re-exports LUFS API for compatibility)."""
+"""BRIR custom WAV/SOFA management & preview API."""
 
 import asyncio
 from collections import OrderedDict
+import hashlib
 import json
 import math
 from pathlib import Path
 
 from aiohttp import web
+from hifi_pipeline.effect_rules import RuleError, is_name, read
 
-from . import brir_files, constants, lufs_api, sofa_import, storage, upload_parts
+from . import brir_files, constants, sofa_import, storage, upload_parts
 from .brir_files import (
     _ALL_BRIR_CHECK_RATES,
     _MAX_WAV_BYTES,
@@ -20,18 +22,7 @@ from .brir_files import (
     _list_brir_files_sync,
     stage_validate_and_publish_wav,
 )
-from .effective_rules import _is_safe_brir_wav
-from .i18n import shipped, tr
-from .lufs_api import (
-    _ACTIVE_SCAN_META,
-    _SCAN_LOCK_FILE,
-    _get_scan_launch_lock,
-    _is_scanner_locked,
-    _load_lufs_db_counts,
-    _read_lufs_status_sync,
-    api_lufs_scan,
-    api_lufs_status,
-)
+from .i18n import shipped, told, tr
 
 _VALID_PREVIEW_RATES = set(_ALL_BRIR_CHECK_RATES)
 _PREVIEW_CACHE: OrderedDict[tuple, dict] = OrderedDict()
@@ -205,11 +196,6 @@ async def api_brir_upload(request: web.Request) -> web.Response:
     allow_overwrite = True
 
     if is_sofa:
-        if not sofa_import.is_safe_sofa_name(raw_filename):
-            return web.json_response(
-                {"ok": False, "message": tr("The filename is not valid. Use letters, digits, dots, underscores and hyphens, starting with a letter or digit and ending in .sofa")},
-                status=400,
-            )
         angle_deg = 30.0
         if explicit_angle:
             if not raw_angle:
@@ -228,12 +214,11 @@ async def api_brir_upload(request: web.Request) -> web.Response:
             return web.json_response({"ok": False, "message": str(exc)}, status=422)
         allow_overwrite = False
     else:
-        if not raw_filename or not _is_safe_brir_wav(raw_filename):
-            return web.json_response(
-                {"ok": False, "message": tr("The filename is not valid. Use letters, digits, dots, underscores and hyphens, starting with a letter or digit and ending in .wav or .sofa")},
-                status=400,
-            )
+        if not raw_filename.lower().endswith(".wav"):
+            return web.json_response({"ok": False, "message": tr("Only .wav or .sofa files are supported")}, status=400)
         filename = raw_filename
+        if not is_name("room", filename):  # two such names may look the same without what is not allowed in them
+            filename, allow_overwrite = brir_files.plain_name(raw_filename, f"_{hashlib.sha256(raw_bytes).hexdigest()[:8]}.wav"), False
         data = bytes(raw_bytes)
 
     try:
@@ -269,7 +254,7 @@ async def api_brir_delete(request: web.Request) -> web.Response:
     if not check_same_origin(request):
         return web.json_response({"ok": False, "message": tr("Cross-site delete request rejected")}, status=403)
     name = request.match_info.get("name", "")
-    if not _is_safe_brir_wav(name):
+    if not is_name("room", name):
         return web.json_response({"ok": False, "message": tr("Invalid BRIR filename")}, status=400)
 
     async with constants.SAVE_LOCK:
@@ -320,26 +305,12 @@ async def api_brir_preview(request: web.Request) -> web.Response:
         message = tr("Unsupported parameter fields: {fields}", fields=", ".join(extra_keys))
         return web.json_response({"ok": False, "message": message}, status=400)
 
-    room = body.get("room", "reference_room")
-    head = body.get("head", "ku100")
-    wav_file = body.get("wav_file", "")
-    angle = body.get("angle_deg", 30.0)
-    rate = body.get("rate", 176400)
-
-    if not isinstance(room, str) or room not in constants.VALID_BRIR_ROOMS:
-        return web.json_response({"ok": False, "message": tr("Invalid BRIR room type")}, status=400)
-    if not isinstance(head, str) or head not in constants.VALID_BRIR_HEADS:
-        return web.json_response({"ok": False, "message": tr("Invalid BRIR head model")}, status=400)
-    if not isinstance(wav_file, str) or (wav_file and not _is_safe_brir_wav(wav_file)):
-        return web.json_response({"ok": False, "message": tr("Invalid BRIR WAV filename")}, status=400)
-    if isinstance(angle, bool) or not isinstance(angle, (int, float)):
-        return web.json_response({"ok": False, "message": tr("angle_deg must be a valid number")}, status=400)
+    rate = body.pop("rate", 176400)
     try:
-        ang = float(angle)
-    except (TypeError, ValueError, OverflowError):
-        return web.json_response({"ok": False, "message": tr("angle_deg is invalid or out of numeric range")}, status=400)
-    if not math.isfinite(ang) or ang < 15.0 or ang > 45.0:
-        return web.json_response({"ok": False, "message": tr("angle_deg is out of range [15, 45]")}, status=400)
+        p = read("brir", body)
+    except RuleError as exc:
+        return web.json_response({"ok": False, "message": told(exc)}, status=400)
+    room, head, wav_file = p["room"], p["head"], p["wav_file"]
     if isinstance(rate, bool) or not isinstance(rate, int) or rate not in _VALID_PREVIEW_RATES:
         return web.json_response({"ok": False, "message": tr("rate must be a standard sample rate (44100–768000 Hz)")}, status=400)
 
@@ -353,7 +324,7 @@ async def api_brir_preview(request: web.Request) -> web.Response:
         wst = wp.stat()
         wav_stat = (int(wst.st_size), int(wst.st_mtime_ns))
 
-    ang_q = 30.0 if room == "custom" else _round_half_up_2(ang)
+    ang_q = 30.0 if room == "custom" else _round_half_up_2(p["angle_deg"])
     ckey = (room, wav_file if room == "custom" else head, wav_stat, ang_q, rate)
     if ckey in _PREVIEW_CACHE:
         _PREVIEW_CACHE.move_to_end(ckey)

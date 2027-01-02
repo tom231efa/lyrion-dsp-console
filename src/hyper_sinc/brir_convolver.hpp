@@ -1,278 +1,28 @@
 #pragma once
 
-#include "brir_synth.hpp"
+#include "brir_file.hpp"
 #include "cache_store.hpp"
 #include "simd_kernels.hpp"
 #include <atomic>
-#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <memory>
-#include <numeric>
 #include <omp.h>
-#include <sndfile.h>
+#include <span>
 #include <sstream>
-#include <sys/stat.h>
-#include <unistd.h>
 
 namespace brir {
 
-constexpr const char* kDefaultBrirDir = "/opt/hifi-dsp/filters/brir";
 constexpr uint32_t kBrirCacheMagic = 0x42524952u; // "BRIR"
 constexpr uint32_t kBrirCacheVer = 8u;
 
-inline bool basename_ok(const std::string& s) noexcept {
-    if (s.size() < 5 || s.size() > 128) return false;
-    const unsigned char c0 = static_cast<unsigned char>(s[0]);
-    const bool first_alnum = (c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || (c0 >= '0' && c0 <= '9');
-    if (!first_alnum) return false;
-    if (s.find("..") != std::string::npos) return false;
-    const size_t n = s.size();
-    const bool wav_ext = (s[n - 4] == '.')
-                      && (s[n - 3] == 'w' || s[n - 3] == 'W')
-                      && (s[n - 2] == 'a' || s[n - 2] == 'A')
-                      && (s[n - 1] == 'v' || s[n - 1] == 'V');
-    if (!wav_ext) return false;
-    for (unsigned char c : s) {
-        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-                     || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
-        if (!ok) return false;
-    }
-    return true;
-}
-
-inline IR resample_kaiser_ir(const IR& a, int fi, int fo, size_t& out_pad) {
-    out_pad = 0;
-    if (fi == fo) return a;
-    const int64_t g = std::gcd(fi, fo);
-    const int r = static_cast<int>(fo / g);
-    const double fmin = static_cast<double>(std::min(fi, fo));
-    const double h = fmin / static_cast<double>(fi);
-    const double gain = static_cast<double>(fi) / static_cast<double>(fo);
-    const double cut = (0.5 + 20000.0 / fmin) * h;
-    const int M = static_cast<int>(std::ceil(160.0 / h));
-    const size_t pad_out = static_cast<size_t>(std::ceil(static_cast<double>(M) * static_cast<double>(fo) / static_cast<double>(fi)));
-    out_pad = pad_out;
-
-    const size_t src_n = a[0].size();
-    const size_t core_n = (src_n * static_cast<size_t>(fo) + static_cast<size_t>(fi) - 1) / static_cast<size_t>(fi);
-    const size_t dst_n = core_n + 2 * pad_out;
-    if (dst_n > static_cast<size_t>(fo) * 3ULL + 65536ULL) {
-        throw std::runtime_error("Resampled BRIR length exceeds safety cap");
-    }
-
-    IR out;
-    for (auto& row : out) row.assign(dst_n, 0.0);
-    Vec src(4 * src_n); // the four responses side by side, summed together
-    for (size_t i = 0; i < src_n; ++i) {
-        for (size_t c = 0; c < 4; ++c) src[4 * i + c] = a[c][i];
-    }
-    const double scale = bessel_i0(12.0);
-    const bool use_phase_table = (r <= 4096);
-
-    auto eval_phase = [&](double u, Vec& p_out) {
-        p_out.assign(static_cast<size_t>(2 * M + 1), 0.0);
-        double psum = 0.0;
-        for (int j = -M; j <= M; ++j) {
-            const double x = static_cast<double>(j) - u;
-            const double l = x / static_cast<double>(M);
-            if (std::abs(l) >= 1.0) continue;
-            const double t = kPi * cut * x;
-            const double val = cut * (t == 0.0 ? 1.0 : (std::sin(t) / t))
-                             * (bessel_i0(12.0 * std::sqrt(std::max(0.0, 1.0 - l * l))) / scale);
-            p_out[static_cast<size_t>(j + M)] = val;
-            psum += val;
-        }
-        const double mul = (std::abs(psum) > 1e-18) ? (gain / psum) : 0.0;
-        for (double& x : p_out) x *= mul;
-    };
-
-    const auto resample_at = [&](size_t i, int64_t k, const Vec& p) {
-        const int j_lo = static_cast<int>(std::max<int64_t>(-M, -k));
-        const int j_hi = static_cast<int>(std::min<int64_t>(M, static_cast<int64_t>(src_n) - 1 - k));
-        simd::V4 sum = simd::V4::zero();
-        for (int j = j_lo; j <= j_hi; ++j) {
-            sum = simd::fma(simd::V4::set1(p[static_cast<size_t>(j + M)]), simd::V4::load(&src[4 * static_cast<size_t>(k + j)]), sum);
-        }
-        double y[4];
-        sum.store(y);
-        for (size_t c = 0; c < 4; ++c) out[c][i] = y[c];
-    };
-
-    if (use_phase_table) {
-        #pragma omp parallel for schedule(static) if (r >= 4)
-        for (int b = 0; b < r; ++b) {
-            if (static_cast<size_t>(b) >= dst_n) continue;
-            Vec p;
-            const int64_t base_i = static_cast<int64_t>(b) - static_cast<int64_t>(pad_out);
-            int64_t rem = (base_i * static_cast<int64_t>(fi)) % static_cast<int64_t>(fo);
-            if (rem < 0) rem += fo;
-            const double u = static_cast<double>(rem) / static_cast<double>(fo);
-            eval_phase(u, p);
-            for (size_t i = static_cast<size_t>(b); i < dst_n; i += static_cast<size_t>(r)) {
-                const int64_t num = (static_cast<int64_t>(i) - static_cast<int64_t>(pad_out)) * static_cast<int64_t>(fi);
-                resample_at(i, (num >= 0) ? (num / fo) : ((num - fo + 1) / fo), p);
-            }
-        }
-    } else {
-        #pragma omp parallel for schedule(static)
-        for (size_t i = 0; i < dst_n; ++i) {
-            Vec p;
-            const int64_t num = (static_cast<int64_t>(i) - static_cast<int64_t>(pad_out)) * static_cast<int64_t>(fi);
-            const int64_t k = (num >= 0) ? (num / fo) : ((num - fo + 1) / fo);
-            const double u = static_cast<double>(num - k * static_cast<int64_t>(fo)) / static_cast<double>(fo);
-            eval_phase(u, p);
-            resample_at(i, k, p);
-        }
-    }
-    return out;
-}
-
-inline void load_wav_parts(const std::string& dir_path, const std::string& basename,
-                           int out_fs, bool legacy_14ch,
-                           IR& direct_out, IR& tail_out,
-                           size_t& out_delay, int& out_channels,
-                           bool& ic_valid, double& out_ic_1khz) {
-    if (!basename_ok(basename)) {
-        throw std::invalid_argument("Invalid BRIR WAV filename: " + basename);
-    }
-    if (out_fs < 44100 || out_fs > 768000) {
-        throw std::invalid_argument("BRIR unsupported sample rate");
-    }
-    int dir_fd = ::open(dir_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dir_fd < 0) {
-        throw std::runtime_error("BRIR filter directory unavailable: " + dir_path);
-    }
-    int fd = ::openat(dir_fd, basename.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-    ::close(dir_fd);
-    if (fd < 0) {
-        throw std::runtime_error("Cannot open BRIR WAV file: " + basename);
-    }
-    struct stat st{};
-    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > 128LL * 1024LL * 1024LL) {
-        ::close(fd);
-        throw std::runtime_error("BRIR WAV file rejected (not regular file or >128 MiB)");
-    }
-    SF_INFO sfinfo{};
-    std::unique_ptr<SNDFILE, decltype(&sf_close)> sf(sf_open_fd(fd, SFM_READ, &sfinfo, SF_TRUE), sf_close);
-    if (!sf) {
-        ::close(fd);
-        throw std::runtime_error("Failed decoding BRIR WAV header");
-    }
-    const int typ = sfinfo.format & SF_FORMAT_TYPEMASK;
-    const int sub = sfinfo.format & SF_FORMAT_SUBMASK;
-    const bool fmt_ok = (typ == SF_FORMAT_WAV || typ == SF_FORMAT_WAVEX || typ == SF_FORMAT_RF64)
-                     && (sub == SF_FORMAT_PCM_16 || sub == SF_FORMAT_PCM_24 || sub == SF_FORMAT_PCM_32
-                         || sub == SF_FORMAT_FLOAT || sub == SF_FORMAT_DOUBLE);
-    const bool geom_ok = (sfinfo.channels == 2 || sfinfo.channels == 4 || sfinfo.channels == 7 || sfinfo.channels == 14)
-                      && sfinfo.samplerate >= 44100 && sfinfo.samplerate <= 384000
-                      && sfinfo.frames > 0 && sfinfo.frames <= static_cast<sf_count_t>(sfinfo.samplerate) * 5 / 2;
-    if (!fmt_ok || !geom_ok) {
-        throw std::runtime_error("BRIR WAV format, channel count, rate, or duration (>2.5s) unsupported");
-    }
-
-    out_channels = sfinfo.channels;
-    std::array<int, 4> idx = {0, 1, 1, 0};
-    if (sfinfo.channels == 4) idx = {0, 1, 2, 3};
-    else if (sfinfo.channels == 14) idx = {0, 1, 8, legacy_14ch ? 9 : 7};
-
-    IR raw;
-    for (auto& v : raw) v.resize(static_cast<size_t>(sfinfo.frames));
-    Vec chunk(static_cast<size_t>(4096) * static_cast<size_t>(sfinfo.channels));
-    double peak = 0.0;
-    for (sf_count_t pos = 0; pos < sfinfo.frames; pos += 4096) {
-        const sf_count_t n = std::min<sf_count_t>(4096, sfinfo.frames - pos);
-        if (sf_readf_double(sf.get(), chunk.data(), n) != n) {
-            throw std::runtime_error("BRIR WAV truncated read");
-        }
-        for (sf_count_t j = 0; j < n; ++j) {
-            for (int c = 0; c < 4; ++c) {
-                const double x = chunk[static_cast<size_t>(j) * static_cast<size_t>(sfinfo.channels) + static_cast<size_t>(idx[static_cast<size_t>(c)])];
-                if (!std::isfinite(x) || std::abs(x) > 16.0) {
-                    throw std::runtime_error("BRIR WAV contains non-finite or out-of-range sample");
-                }
-                peak = std::max(peak, std::abs(x));
-                raw[static_cast<size_t>(c)][static_cast<size_t>(pos + j)] = x;
-            }
-        }
-    }
-    if (!(peak > 1e-10)) {
-        throw std::runtime_error("BRIR WAV is silent");
-    }
-
-    size_t first = 0;
-    for (; first < raw[0].size(); ++first) {
-        if (std::any_of(raw.begin(), raw.end(), [&](const Vec& v) { return std::abs(v[first]) >= peak * 1e-4; })) {
-            break;
-        }
-    }
-    const size_t pre_keep = static_cast<size_t>(static_cast<double>(sfinfo.samplerate) * 0.005);
-    const size_t trim = (first > pre_keep) ? (first - pre_keep) : 0;
-    for (auto& v : raw) v.erase(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(trim));
-
-    size_t res_pad = 0;
-    IR res = resample_kaiser_ir(raw, sfinfo.samplerate, out_fs, res_pad);
-    const size_t n_len = res[0].size();
-    const auto frames = [&](double sec) { return static_cast<size_t>(sec * static_cast<double>(out_fs)); };
-    const auto strongest = [](const Vec& v, size_t from, size_t to) {
-        return static_cast<size_t>(std::max_element(v.begin() + static_cast<std::ptrdiff_t>(from), v.begin() + static_cast<std::ptrdiff_t>(to),
-                                                    [](double a, double b) { return std::abs(a) < std::abs(b); }) - v.begin());
-    };
-    size_t search_end = std::min(n_len, res_pad + static_cast<size_t>(static_cast<int64_t>(first - trim) * out_fs / sfinfo.samplerate) + frames(0.006) + 1);
-    // Noise ahead of the sound, more than 20 dB below it: look for the direct sound after that.
-    double top = 0.0, found = 0.0;
-    for (const auto& v : res) {
-        top = std::max(top, std::abs(v[strongest(v, 0, n_len)]));
-        found = std::max(found, std::abs(v[strongest(v, 0, search_end)]));
-    }
-    if (found < 0.1 * top) {
-        size_t start = search_end;
-        while (std::none_of(res.begin(), res.end(), [&](const Vec& v) { return std::abs(v[start]) >= 0.1 * top; })) ++start;
-        search_end = std::min(n_len, start + frames(0.006) + 1);
-    }
-    std::array<size_t, 4> direct_at{};
-    for (const size_t near : {0, 3}) {
-        // A reflection may be stronger than the direct sound, but it cannot arrive first.
-        const auto& v = res[near];
-        size_t at = strongest(v, 0, search_end), start = 0;
-        while (std::abs(v[start]) < 0.35 * std::abs(v[at])) ++start;
-        if (at - start > frames(0.0015)) at = strongest(v, 0, start + frames(0.0015) + 1);
-        // Nor can the sound be more than 1.2 ms apart at the two ears.
-        const size_t far = near == 0 ? 1 : 2, reach = frames(0.0012);
-        direct_at[near] = at;
-        direct_at[far] = strongest(res[far], at - std::min(at, reach), std::min(search_end, at + reach + 1));
-    }
-
-    for (auto* arr : {&direct_out, &tail_out}) {
-        for (auto& v : *arr) v.assign(n_len, 0.0);
-    }
-
-    out_delay = n_len;
-    for (int c = 0; c < 4; ++c) {
-        const auto& v = res[static_cast<size_t>(c)];
-        const size_t d_c = direct_at[static_cast<size_t>(c)];
-        if (c == 0 || c == 3) {
-            if (!(std::abs(v[d_c]) > 1e-10)) {
-                throw std::runtime_error("BRIR WAV missing valid ipsilateral direct peak");
-            }
-            out_delay = std::min(out_delay, d_c);
-        }
-        for (size_t i = 0; i < n_len; ++i) {
-            const double dt_s = std::abs(static_cast<double>(i) - static_cast<double>(d_c)) / static_cast<double>(out_fs);
-            const double w = 0.5 + 0.5 * std::cos(kPi * std::clamp((dt_s - 0.002) / 0.0005, 0.0, 1.0));
-            direct_out[static_cast<size_t>(c)][i] = v[i] * w;
-            tail_out[static_cast<size_t>(c)][i] = v[i] * (1.0 - w);
-        }
-    }
-    const size_t ic_start = std::min(n_len, out_delay + static_cast<size_t>(0.010 * static_cast<double>(out_fs)));
-    ic_valid = estimate_tail_ic_1khz(tail_out, out_fs, ic_start, out_ic_1khz);
-}
-
-// 64-bit Double-Precision 2x2 UPOLS Matrix Convolver (FFTW3 + deterministic static OpenMP)
+// 64-bit Double-Precision UPOLS Matrix Convolver from two or more sources to two ears (FFTW3 + deterministic static OpenMP)
 class Matrix {
 public:
+    size_t stride = 2;                 // channels of the input
+    std::vector<size_t> from = {0, 1}; // which of them each source is
     size_t P = 0;
     size_t Mbin = 0;
     size_t K = 0;
@@ -281,11 +31,11 @@ public:
 
     struct Past { // what is remembered of an input
         size_t pos = 0;
-        std::array<CVec, 2> X;
-        std::array<Vec, 2> in_buf;
+        std::vector<CVec> X; // of each source
+        std::vector<Vec> in_buf;
     };
 
-    std::array<CVec, 4> H;
+    std::vector<CVec> H; // from each source to the left and to the right ear
     Past own;
     std::array<CVec, 2> Y;
     std::array<Vec, 2> out_buf;
@@ -302,7 +52,8 @@ public:
         if (iv) { fftw_destroy_plan(iv); iv = nullptr; }
     }
 
-    void init(const IR& ir, size_t part, int threads) {
+    // `ir` has the responses of both ears to each source.
+    void init(std::span<const Vec> ir, size_t part, int threads) {
         destroy();
         P = part;
         Mbin = P + 1;
@@ -312,10 +63,11 @@ public:
         if (!K || !std::has_single_bit(P)) {
             throw std::runtime_error("Invalid BRIR partition layout");
         }
-        // Guard against runaway memory usage (> 256 MiB for FFT arrays)
-        const uint64_t mem_bytes = 6ULL * static_cast<uint64_t>(K) * static_cast<uint64_t>(Mbin) * 16ULL;
-        if (mem_bytes > 256ULL * 1024ULL * 1024ULL) {
-            throw std::runtime_error("BRIR frequency-domain memory budget exceeded (>256 MiB)");
+        if (ir.size() != 2 * from.size()) throw std::runtime_error("BRIR channel count mismatch");
+        // Guard against runaway memory usage (> 128 MiB for the FFT arrays of a source)
+        const uint64_t mem_bytes = 3ULL * from.size() * static_cast<uint64_t>(K) * static_cast<uint64_t>(Mbin) * 16ULL;
+        if (mem_bytes > from.size() * 128ULL * 1024ULL * 1024ULL) {
+            throw std::runtime_error("BRIR frequency-domain memory budget exceeded (>128 MiB for a source)");
         }
         own = silent_past();
         auto& X = own.X;
@@ -332,20 +84,21 @@ public:
         if (!fw || !iv) throw std::runtime_error("BRIR FFTW plan creation failed");
 
         const double inv_f = 1.0 / static_cast<double>(2 * P);
-        for (int j = 0; j < 4; ++j) {
-            if (ir[static_cast<size_t>(j)].size() != ir[0].size()) {
+        H.resize(ir.size());
+        for (size_t j = 0; j < ir.size(); ++j) {
+            if (ir[j].size() != ir[0].size()) {
                 throw std::runtime_error("BRIR channel length mismatch");
             }
-            H[static_cast<size_t>(j)].assign(K * Mbin, Cplx{});
+            H[j].assign(K * Mbin, Cplx{});
             for (size_t b = 0; b < K; ++b) {
                 std::fill(in_buf[0].begin(), in_buf[0].end(), 0.0);
-                const size_t len = std::min(P, ir[static_cast<size_t>(j)].size() - b * P);
+                const size_t len = std::min(P, ir[j].size() - b * P);
                 for (size_t i = 0; i < len; ++i) {
-                    const double v = ir[static_cast<size_t>(j)][b * P + i];
+                    const double v = ir[j][b * P + i];
                     if (!std::isfinite(v)) throw std::runtime_error("Non-finite BRIR tap");
                     in_buf[0][i] = v * inv_f;
                 }
-                fftw_execute_dft_r2c(fw, in_buf[0].data(), raw_cplx(H[static_cast<size_t>(j)].data() + b * Mbin));
+                fftw_execute_dft_r2c(fw, in_buf[0].data(), raw_cplx(H[j].data() + b * Mbin));
             }
         }
         std::fill(in_buf[0].begin(), in_buf[0].end(), 0.0);
@@ -361,15 +114,13 @@ public:
     size_t memory_frames() const noexcept { return (K + 1) * P; }
 
     Past silent_past() const {
-        Past past;
-        for (auto& x : past.X) x.assign(K * Mbin, Cplx{});
-        for (auto& in : past.in_buf) in.assign(2 * P, 0.0);
-        return past;
+        return {0, std::vector<CVec>(from.size(), CVec(K * Mbin)), std::vector<Vec>(from.size(), Vec(2 * P, 0.0))};
     }
 
     void process(double* io, size_t frames) { process(io, frames, own); }
 
-    // Another input can take the same way with a past of its own. Without `wanted` it is only remembered.
+    // `io` holds the frames of the input and then, from its start on, those of both ears. Another input can take the same way
+    // with a past of its own. Without `wanted` it is only remembered.
     void process(double* io, size_t frames, Past& past, bool wanted = true) {
         if (!K || !P) return;
         auto& X = past.X;
@@ -378,15 +129,17 @@ public:
         if (frames % P != 0) throw std::runtime_error("BRIR block not divisible by partition size");
         constexpr size_t kBinTile = 256;
         const size_t tiles = (Mbin + kBinTile - 1) / kBinTile;
-        uint64_t bad[2] = {0, 0};
-        #pragma omp parallel num_threads(nth) if (nth > 1 && P * (K + 4) >= 16384)
+        const int sources = static_cast<int>(from.size());
+        uint64_t bad = 0;
+        #pragma omp parallel num_threads(nth) if (nth > 1 && P * (K + 4) >= 16384) reduction(+:bad)
         for (size_t offset = 0; offset < frames; offset += P) {
             #pragma omp for schedule(static)
-            for (int c = 0; c < 2; ++c) {
+            for (int c = 0; c < sources; ++c) {
                 const size_t ch = static_cast<size_t>(c);
                 double* t = in_buf[ch].data();
+                const double* in = io + stride * offset + from[ch];
                 std::memcpy(t, t + P, P * sizeof(double));
-                for (size_t j = 0; j < P; ++j) t[P + j] = clean_sample(io[2 * (offset + j) + ch], bad[ch]);
+                for (size_t j = 0; j < P; ++j) t[P + j] = clean_sample(in[stride * j], bad);
                 fftw_execute_dft_r2c(fw, t, raw_cplx(X[ch].data() + Mbin * pos));
             }
             if (!wanted) {
@@ -406,7 +159,7 @@ public:
                     const size_t d = Mbin * b + k0;
                     for (size_t ear = 0; ear < 2; ++ear) {
                         double* acc = reinterpret_cast<double*>(Y[ear].data() + k0);
-                        for (size_t src = 0; src < 2; ++src) {
+                        for (size_t src = 0; src < X.size(); ++src) {
                             simd::cmul_acc(acc, reinterpret_cast<const double*>(X[src].data() + s),
                                            reinterpret_cast<const double*>(H[2 * src + ear].data() + d), n);
                         }
@@ -418,15 +171,21 @@ public:
                 const size_t ch = static_cast<size_t>(c);
                 fftw_execute_dft_c2r(iv, raw_cplx(Y[ch].data()), out_buf[ch].data());
                 for (size_t j = 0; j < P; ++j) {
-                    io[2 * (offset + j) + ch] = clean_sample(out_buf[ch][P + j], bad[ch]);
+                    io[2 * (offset + j) + ch] = clean_sample(out_buf[ch][P + j], bad);
                 }
             }
             #pragma omp single
             pos = (pos + 1) % K;
         }
-        recoveries += bad[0] + bad[1];
+        recoveries += bad;
     }
 };
+
+// For names made of the very samples that a file belongs to.
+inline uint64_t stirred(uint64_t h, uint64_t v) noexcept {
+    h = (h ^ v) * 0x9e3779b97f4a7c15ULL;
+    return h ^ (h >> 29);
+}
 
 struct Stage {
     bool enabled = false;
@@ -441,23 +200,33 @@ struct Stage {
     IR active_ir{}; // kept until loudness calibration finishes, then released
     Matrix mat;
 
-    static std::string room_cache_path(const std::string& cache_dir, int room_id, int head_id, double angle_deg, int fs_val) {
+    // `more` tells apart what else there is of the same room.
+    static std::string room_cache_path(const std::string& cache_dir, int room_id, int head_id, double angle_deg, int fs_val,
+                                       const std::string& more = "") {
         return cache_dir + "/brir_v" + std::to_string(kBrirCacheVer) + "_r" + std::to_string(room_id) + "_h" + std::to_string(head_id)
-            + "_a" + std::to_string(std::llround(angle_deg * 100.0)) + "_fs" + std::to_string(fs_val) + ".bin";
+            + "_a" + std::to_string(std::llround(angle_deg * 100.0)) + more + "_fs" + std::to_string(fs_val) + ".bin";
+    }
+
+    static std::string room_cache_path(const std::string& cache_dir, uint64_t file, const std::string& more, int fs_val) {
+        return cache_dir + "/brir_v" + std::to_string(kBrirCacheVer) + "_own_" + std::to_string(file) + more + "_fs" + std::to_string(fs_val) + ".bin";
     }
 
     // Synthesised room from the disk cache, or freshly built and, for playback, stored.
     static void load_room(const std::string& cache_dir, int room_id, int head_id, double angle_deg, int fs_val,
                           IR& direct_out, IR& tail_out, size_t& out_delay, bool& ic_val, double& out_ic, bool store = true) {
-        if (try_load_room_cache(cache_dir, room_id, head_id, angle_deg, fs_val, direct_out, tail_out, out_delay, ic_val, out_ic)) return;
-        synthesize_room_parts(room_id, head_id, angle_deg, fs_val, direct_out, tail_out, out_delay, ic_val, out_ic);
-        if (store) save_room_cache(cache_dir, room_id, head_id, angle_deg, fs_val, direct_out, tail_out, out_delay, ic_val, out_ic);
+        load_room(cache_dir, room_cache_path(cache_dir, room_id, head_id, angle_deg, fs_val), direct_out, tail_out, out_delay, ic_val, out_ic, [&] {
+            synthesize_room_parts(room_id, head_id, angle_deg, fs_val, direct_out, tail_out, out_delay, ic_val, out_ic);
+        }, store);
+    }
+    template <class Make>
+    static void load_room(const std::string& cache_dir, const std::string& path, IR& direct_out, IR& tail_out, size_t& out_delay,
+                          bool& ic_val, double& out_ic, Make&& make, bool store = true) {
+        if (!cache_dir.empty() && try_load_room_cache(path, direct_out, tail_out, out_delay, ic_val, out_ic)) return;
+        make();
+        if (store) save_room_cache(cache_dir, path, direct_out, tail_out, out_delay, ic_val, out_ic);
     }
 
-    static bool try_load_room_cache(const std::string& cache_dir, int room_id, int head_id, double angle_deg, int fs_val,
-                                    IR& direct_out, IR& tail_out, size_t& out_delay, bool& ic_val, double& out_ic) {
-        if (cache_dir.empty()) return false;
-        const std::string path = room_cache_path(cache_dir, room_id, head_id, angle_deg, fs_val);
+    static bool try_load_room_cache(const std::string& path, IR& direct_out, IR& tail_out, size_t& out_delay, bool& ic_val, double& out_ic) {
         std::ifstream in(path, std::ios::binary);
         if (!in) return false;
         uint32_t magic = 0, ver = 0, ic_flag = 0;
@@ -487,11 +256,11 @@ struct Stage {
         return true;
     }
 
-    static void save_room_cache(const std::string& cache_dir, int room_id, int head_id, double angle_deg, int fs_val,
+    static void save_room_cache(const std::string& cache_dir, const std::string& path,
                                 const IR& direct_in, const IR& tail_in, size_t delay_val, bool ic_val, double ic_v) {
         const uint32_t magic = kBrirCacheMagic, ver = kBrirCacheVer, ic_flag = ic_val ? 1u : 0u;
         const uint64_t n_len = direct_in[0].size(), del = delay_val;
-        write_cache(cache_dir, room_cache_path(cache_dir, room_id, head_id, angle_deg, fs_val), [&](const auto& write_all) {
+        write_cache(cache_dir, path, [&](const auto& write_all) {
             bool ok = write_all(&magic, 4) && write_all(&ver, 4) && write_all(&n_len, 8)
                    && write_all(&del, 8) && write_all(&ic_flag, 4) && write_all(&ic_v, 8);
             for (const auto* arr : {&direct_in, &tail_in}) {
@@ -503,26 +272,26 @@ struct Stage {
 
     // K-weighted level of a room. It takes four transforms over seconds of audio, so it is kept too, under a name made
     // of the very samples it belongs to.
-    static double room_gk_db(const std::string& cache_dir, int fs_val, const IR& wet, size_t nfft) {
-        const auto mix = [](uint64_t h, uint64_t v) { h = (h ^ v) * 0x9e3779b97f4a7c15ULL; return h ^ (h >> 29); };
+    static double room_gk_db(const std::string& cache_dir, int fs_val, const IR& wet, size_t nfft, int meter_fs) {
         struct Kept { uint64_t about[6]; double db; uint64_t check; } want{{1, 2, 3, 4, static_cast<uint64_t>(fs_val), nfft}, 0.0, 0}, kept{};
+        if (meter_fs != fs_val) want.about[4] += static_cast<uint64_t>(meter_fs) << 32;
         uint64_t name = kBrirCacheMagic;
         std::string path;
         if (!cache_dir.empty()) {
             for (size_t i = 0; i < wet[0].size(); ++i) {
-                for (size_t c = 0; c < 4; ++c) want.about[c] = mix(want.about[c], std::bit_cast<uint64_t>(wet[c][i]));
+                for (size_t c = 0; c < 4; ++c) want.about[c] = stirred(want.about[c], std::bit_cast<uint64_t>(wet[c][i]));
             }
-            for (const uint64_t v : want.about) name = mix(name, v);
+            for (const uint64_t v : want.about) name = stirred(name, v);
             path = cache_dir + "/brir_v" + std::to_string(kBrirCacheVer) + "_level_" + std::to_string(name) + ".bin";
             std::ifstream in(path, std::ios::binary);
             if (in.read(reinterpret_cast<char*>(&kept), sizeof kept) && std::equal(std::begin(kept.about), std::end(kept.about), want.about)
-                && kept.check == mix(name, std::bit_cast<uint64_t>(kept.db))) {
+                && kept.check == stirred(name, std::bit_cast<uint64_t>(kept.db))) {
                 cache_store::touch(path);
                 return kept.db;
             }
         }
-        want.db = compute_matrix_gk_db(wet, fs_val, nfft);
-        want.check = mix(name, std::bit_cast<uint64_t>(want.db));
+        want.db = compute_matrix_gk_db(wet, fs_val, nfft, meter_fs);
+        want.check = stirred(name, std::bit_cast<uint64_t>(want.db));
         write_cache(cache_dir, path, [&](const auto& write_all) { return write_all(&want, sizeof want); });
         return want.db;
     }
@@ -549,8 +318,7 @@ struct Stage {
 
         IR direct_ir, tail_ir;
         if (p.room == "custom") {
-            load_wav_parts(brir_dir, p.wav_file, ana_fs, p.legacy_14ch,
-                           direct_ir, tail_ir, delay, src_channels, ic_valid, ic_1khz);
+            load_wav_parts(brir_dir, p.wav_file, ana_fs, direct_ir, tail_ir, delay, src_channels, ic_valid, ic_1khz);
         } else {
             const int rid = parse_room_id(p.room);
             if (rid < 0) throw std::invalid_argument("Unknown BRIR room: " + p.room);
@@ -565,37 +333,43 @@ struct Stage {
         }
 
         ir_len = direct_ir[0].size();
-        IR wet;
-        for (int c = 0; c < 4; ++c) {
-            wet[static_cast<size_t>(c)].resize(ir_len);
-            for (size_t i = 0; i < ir_len; ++i) {
-                wet[static_cast<size_t>(c)][i] = direct_ir[static_cast<size_t>(c)][i]
-                                               + p.ambience * tail_ir[static_cast<size_t>(c)][i];
-            }
-        }
-        const size_t nfft = std::bit_ceil(std::max<size_t>(2 * ir_len, static_cast<size_t>(4 * ana_fs)));
-        norm_db = -room_gk_db(cache_dir, ana_fs, wet, nfft);
-        if (!std::isfinite(norm_db) || std::abs(norm_db) > 30.0) {
-            throw std::runtime_error("BRIR normalization out of safe [-30, +30] dB bounds");
-        }
-        const double s = std::pow(10.0, norm_db / 20.0);
-        for (int c = 0; c < 4; ++c) {
-            active_ir[static_cast<size_t>(c)].resize(ir_len);
-            for (size_t i = 0; i < ir_len; ++i) {
-                active_ir[static_cast<size_t>(c)][i] = p.mix * s * wet[static_cast<size_t>(c)][i];
-            }
-        }
+        norm_db = make_wet(direct_ir, tail_ir, ana_fs, ana_fs, cache_dir, active_ir);
         if (p.mix < 1.0 && delay < ir_len) {
             active_ir[0][delay] += (1.0 - p.mix);
             active_ir[3][delay] += (1.0 - p.mix);
         }
-
-        // The host already delivers audio in blocks of this size, so a partition up to one block adds no
-        // latency; larger partitions cut the spectral MAC work roughly in proportion.
-        constexpr size_t kMaxPart = 65536;
-        const size_t part = std::bit_floor(std::min(host_ana_block, kMaxPart));
-        mat.init(active_ir, std::max<size_t>(64, part), threads);
+        mat.init(active_ir, partition(host_ana_block), threads);
         enabled = true;
+    }
+
+    // What of the sound of two loudspeakers is heard of the room. Returns the gain in dB for that: the one given, or one that
+    // makes it as loud as the sound without the room.
+    double make_wet(const IR& direct, const IR& tail, int rate, int meter_rate, const std::string& cache_dir, IR& out,
+                    std::optional<double> given = {}) const {
+        const size_t n = direct[0].size();
+        IR wet;
+        for (size_t c = 0; c < 4; ++c) {
+            wet[c].resize(n);
+            for (size_t i = 0; i < n; ++i) wet[c][i] = direct[c][i] + params.ambience * tail[c][i];
+        }
+        const size_t nfft = std::bit_ceil(std::max<size_t>(2 * n, static_cast<size_t>(4 * rate)));
+        const double gain_db = given ? *given : -room_gk_db(cache_dir, rate, wet, nfft, meter_rate);
+        if (!std::isfinite(gain_db) || std::abs(gain_db) > 30.0) {
+            throw std::runtime_error("BRIR normalization out of safe [-30, +30] dB bounds");
+        }
+        const double s = std::pow(10.0, gain_db / 20.0);
+        for (size_t c = 0; c < 4; ++c) {
+            out[c].resize(n);
+            for (size_t i = 0; i < n; ++i) out[c][i] = params.mix * s * wet[c][i];
+        }
+        return gain_db;
+    }
+
+    // The host already delivers audio in blocks of this size, so a partition up to one block adds no
+    // latency; larger partitions cut the spectral MAC work roughly in proportion.
+    static size_t partition(size_t host_block) noexcept {
+        constexpr size_t kMaxPart = 65536;
+        return std::max<size_t>(64, std::bit_floor(std::min(host_block, kMaxPart)));
     }
 
     void release_time_ir() noexcept {
@@ -616,7 +390,7 @@ inline size_t tail_length(const Params& p, int fs, const std::string& brir_dir =
     int ch = 0;
     bool ic_ok = false;
     double ic_val = 0.0;
-    load_wav_parts(brir_dir, p.wav_file, fs, p.legacy_14ch, direct_ir, tail_ir, delay, ch, ic_ok, ic_val);
+    load_wav_parts(brir_dir, p.wav_file, fs, direct_ir, tail_ir, delay, ch, ic_ok, ic_val);
     return direct_ir[0].size() - 1 - delay;
 }
 
@@ -630,7 +404,7 @@ inline int emit_preview_json(const Params& p, int fs, const std::string& cache_d
     double ic_val = 0.0;
     const double q_angle = std::round(p.angle * 100.0) / 100.0;
     if (p.room == "custom") {
-        load_wav_parts(brir_dir, p.wav_file, fs, false, direct_ir, tail_ir, delay, ch, ic_ok, ic_val);
+        load_wav_parts(brir_dir, p.wav_file, fs, direct_ir, tail_ir, delay, ch, ic_ok, ic_val);
     } else {
         const int rid = parse_room_id(p.room);
         if (rid < 0) throw std::invalid_argument("Invalid BRIR preview room: " + p.room);

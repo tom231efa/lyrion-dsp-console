@@ -1,0 +1,15 @@
+name Sennheiser HD 800 S
+short HD 800 S
+order 20
+# Fitted to the measurements that AutoEq uses against the diffuse field of the GRAS KEMAR, for a measured room behind it, which
+# already provides what the Harman curve adds
+Filter 1: ON LSC Fc 87 Hz Gain 3.4 dB Q 0.90
+Filter 2: ON PK Fc 1933 Hz Gain 2.3 dB Q 1.11
+Filter 3: ON PK Fc 261 Hz Gain -3.2 dB Q 0.54
+Filter 4: ON PK Fc 8812 Hz Gain 4.0 dB Q 4.3
+Filter 5: ON PK Fc 5694 Hz Gain -4.9 dB Q 2.58
+Filter 6: ON PK Fc 43 Hz Gain -5.9 dB Q 0.44
+Filter 7: ON PK Fc 3343 Hz Gain 1.0 dB Q 5.0
+Filter 8: ON PK Fc 1014 Hz Gain -1.5 dB Q 2.32
+Filter 9: ON PK Fc 2503 Hz Gain 3.1 dB Q 0.69
+Filter 10: ON HSC Fc 8999 Hz Gain 2.2 dB Q 0.90

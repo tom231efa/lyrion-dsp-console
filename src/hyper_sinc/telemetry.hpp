@@ -1,5 +1,6 @@
 #pragma once
 
+#include "output_stage.hpp"
 #include "upsampler_wta.hpp"
 #include <atomic>
 #include <condition_variable>
@@ -8,42 +9,6 @@
 #include <sstream>
 #include <thread>
 #include <unistd.h>
-
-inline bool write_wav_header(FILE* out, int sample_rate, int bits) {
-    // Unknown-length streaming RIFF/WAVE marker (0xFFFFFFFF) required by Squeezelite pcm.c
-    // so continuous streams > 2 GiB (e.g. > 5m49s at 768kHz/32-bit) never terminate early.
-    // The JUNK chunk pads the header to 72 bytes, a whole number of 24- and 32-bit frames: Squeezelite 2.0 drops
-    // the rest of the track when a frame straddles the end of its stream buffer after the server has disconnected.
-    uint32_t data_bytes = 0xFFFFFFFFu;
-    uint32_t riff_size = 0xFFFFFFFFu;
-    uint16_t audio_fmt = 1;
-    uint16_t channels = 2;
-    uint16_t block_align = static_cast<uint16_t>(channels * (bits / 8));
-    uint32_t byte_rate = static_cast<uint32_t>(sample_rate) * block_align;
-    uint16_t bps = static_cast<uint16_t>(bits);
-    uint32_t fmt_size = 16;
-    uint32_t sr = static_cast<uint32_t>(sample_rate);
-
-    bool ok = true;
-    ok = ok && (std::fwrite("RIFF", 1, 4, out) == 4);
-    ok = ok && (std::fwrite(&riff_size, 4, 1, out) == 1);
-    ok = ok && (std::fwrite("WAVEfmt ", 1, 8, out) == 8);
-    ok = ok && (std::fwrite(&fmt_size, 4, 1, out) == 1);
-    ok = ok && (std::fwrite(&audio_fmt, 2, 1, out) == 1);
-    ok = ok && (std::fwrite(&channels, 2, 1, out) == 1);
-    ok = ok && (std::fwrite(&sr, 4, 1, out) == 1);
-    ok = ok && (std::fwrite(&byte_rate, 4, 1, out) == 1);
-    ok = ok && (std::fwrite(&block_align, 2, 1, out) == 1);
-    ok = ok && (std::fwrite(&bps, 2, 1, out) == 1);
-    constexpr uint32_t pad_size = 20;
-    constexpr char pad[pad_size] = {};
-    ok = ok && (std::fwrite("JUNK", 1, 4, out) == 4);
-    ok = ok && (std::fwrite(&pad_size, 4, 1, out) == 1);
-    ok = ok && (std::fwrite(pad, 1, pad_size, out) == pad_size);
-    ok = ok && (std::fwrite("data", 1, 4, out) == 4);
-    ok = ok && (std::fwrite(&data_bytes, 4, 1, out) == 1);
-    return ok;
-}
 
 struct ColorationTelemetry {
     std::optional<double> tape_hiss_dbfs_a;
@@ -177,6 +142,7 @@ struct ColorationTelemetry {
     std::string brir_head;
     std::string brir_wav;
     int brir_channels = 0;
+    size_t brir_sources = 0; // loudspeakers in the room
     uint64_t brir_taps = 0;
     double brir_mix = 0.0;
     double brir_ambience = 0.0;
@@ -315,15 +281,14 @@ public:
 
 inline std::string format_telemetry_json(const UpsamplerConfig& cfg, double eff_headroom_db,
                                          const PolyphaseUltraSincWTA& up,
-                                         const std::string& active_shaper, double peak_lin,
-                                         uint64_t clips, uint64_t ns_overloads, uint64_t in_frames,
+                                         const std::string& active_shaper, const OutputStage& out, uint64_t in_frames,
                                          double elapsed_sec, double design_ms, bool cache_hit,
                                          size_t peq_count, bool room_conv, size_t room_taps,
                                          bool rme_active, bool tape_active,
                                          uint64_t tape_recoveries = 0,
                                          const ColorationTelemetry& ct = {}) {
     if (cfg.telemetry_file.empty()) return {};
-    double peak_db = (peak_lin > 1e-15) ? (20.0 * std::log10(peak_lin)) : -144.0;
+    double peak_db = (out.peak > 1e-15) ? (20.0 * std::log10(out.peak)) : -144.0;
     double audio_sec = static_cast<double>(in_frames) / std::max(1, cfg.in_rate);
     double rt_factor = (elapsed_sec > 1e-6) ? (audio_sec / elapsed_sec) : 0.0;
     double est_att_db = (up.resolved_window == "kaiser") ? (cfg.beta * 8.6858896 + 7.95) : 300.0;
@@ -344,6 +309,12 @@ inline std::string format_telemetry_json(const UpsamplerConfig& cfg, double eff_
           << "  \"actual_taps\": " << up.N << ",\n"
           << "  \"window\": \"" << up.resolved_window << "\",\n";
     if (!cfg.style_error.empty()) o << "  \"style_error\": " << std::quoted(cfg.style_error) << ",\n";
+    if (cfg.dsd_rate > 0) {
+        o << "  \"dsd_rate\": " << cfg.dsd_rate << ",\n"
+          << "  \"dsd_damped\": " << out.damped << ",\n"
+          << "  \"modulator\": \"" << cfg.modulator << "\",\n";
+    }
+    if (!cfg.modulator_error.empty()) o << "  \"modulator_error\": " << std::quoted(cfg.modulator_error) << ",\n";
     o     << "  \"voicing\": \"" << voicing_name(cfg.voicing) << "\",\n"
           << "  \"p0_bit_exact\": " << (up.p0_identity ? "true" : "false") << ",\n"
           << "  \"end_to_end_bit_exact\": false,\n"
@@ -433,7 +404,7 @@ inline std::string format_telemetry_json(const UpsamplerConfig& cfg, double eff_
           << "  \"turntable_wow_recoveries\": " << ct.turntable_wow_recoveries << ",\n"
           << "  \"turntable_recoveries\": " << ct.turntable_recoveries << ",\n"
           << std::setprecision(12)
-          << "  \"shaper_overloads\": " << ns_overloads << ",\n"
+          << "  \"shaper_overloads\": " << out.overloads << ",\n"
           << "  \"coloration_peak_db\": " << ct.coloration_peak_db << ",\n"
           << "  \"coloration_delay_frames\": " << ct.coloration_delay_frames << ",\n"
           << "  \"limiter_peak_reduction_db\": " << ct.limiter_peak_reduction_db << ",\n"
@@ -479,7 +450,7 @@ inline std::string format_telemetry_json(const UpsamplerConfig& cfg, double eff_
           << "  \"turntable_echo_recoveries\": " << ct.turntable_echo_recoveries << ",\n"
           << "  \"turntable_vtf_recoveries\": " << ct.turntable_vtf_recoveries << ",\n"
           << "  \"limiter_true_peak_os\": " << ct.limiter_true_peak_os << ",\n"
-          << "  \"pcm_clipped_samples\": " << clips << ",\n"
+          << "  \"pcm_clipped_samples\": " << out.clips << ",\n"
           << "  \"emitted_output_frames\": " << ct.emitted_output_frames << ",\n"
           << "  \"fft_threads\": " << ct.fft_threads << ",\n"
           << "  \"first_output_ms\": ";
@@ -503,6 +474,7 @@ inline std::string format_telemetry_json(const UpsamplerConfig& cfg, double eff_
           << "  \"brir_head\": "; emit_opt_str(ct.brir_head); o << ",\n"
           << "  \"brir_wav\": "; emit_opt_str(ct.brir_wav); o << ",\n"
           << "  \"brir_channels\": " << ct.brir_channels << ",\n"
+          << "  \"brir_sources\": " << ct.brir_sources << ",\n"
           << "  \"brir_taps\": " << ct.brir_taps << ",\n"
           << "  \"brir_mix\": " << ct.brir_mix << ",\n"
           << "  \"brir_ambience\": " << ct.brir_ambience << ",\n"
@@ -551,7 +523,7 @@ inline std::string format_telemetry_json(const UpsamplerConfig& cfg, double eff_
           << "  \"cache_hit\": " << (cache_hit ? "true" : "false") << ",\n"
           << "  \"filter_init_ms\": " << design_ms << ",\n"
           << "  \"peak_dbfs\": " << peak_db << ",\n"
-          << "  \"clipped_samples\": " << (clips + ns_overloads) << ",\n"
+          << "  \"clipped_samples\": " << (out.clips + out.overloads) << ",\n"
           << "  \"processed_seconds\": " << audio_sec << ",\n"
           << "  \"realtime_factor\": " << rt_factor << ",\n"
           << "  \"dsp_realtime_factor\": ";
@@ -563,8 +535,7 @@ inline std::string format_telemetry_json(const UpsamplerConfig& cfg, double eff_
 
 inline void write_telemetry(const UpsamplerConfig& cfg, double eff_headroom_db,
                             const PolyphaseUltraSincWTA& up,
-                            const std::string& active_shaper, double peak_lin,
-                            uint64_t clips, uint64_t ns_overloads, uint64_t in_frames,
+                            const std::string& active_shaper, const OutputStage& out, uint64_t in_frames,
                             double elapsed_sec, double design_ms, bool cache_hit,
                             size_t peq_count, bool room_conv, size_t room_taps,
                             bool rme_active, bool tape_active,
@@ -572,93 +543,12 @@ inline void write_telemetry(const UpsamplerConfig& cfg, double eff_headroom_db,
                             const ColorationTelemetry& ct = {}) {
     if (cfg.telemetry_file.empty()) return;
     const std::string payload = format_telemetry_json(
-        cfg, eff_headroom_db, up, active_shaper, peak_lin, clips, ns_overloads, in_frames,
+        cfg, eff_headroom_db, up, active_shaper, out, in_frames,
         elapsed_sec, design_ms, cache_hit, peq_count, room_conv, room_taps,
         rme_active, tape_active, tape_recoveries, ct);
     if (!payload.empty()) {
         write_atomic_exclusive_file(cfg.telemetry_file, payload);
     }
-}
-
-inline void print_usage() {
-    std::cerr << "hyper-sinc v6.4 — Multi-Brand Reference 64/80-bit DSP Engine (Two-Stage Pre-SRC + Dynamic Tube/OPT + Coupled Vinyl)\n"
-              << "Usage: hyper-sinc [options] < raw_s32le_stereo > raw_out_stereo\n"
-              << "  --in-rate <Hz>           Input sample rate (default 44100)\n"
-              << "  --ratio <1|2|4|8|16>     Integer upsampling ratio (default 4)\n"
-              << "  --taps <N>               Prototype taps (256 .. 33554432; product tiers 26368 .. 16777216)\n"
-              << "  --window <wta|p20|q20|kaiser|fluency|apodizing|gauss150|gauss180|nos|style:<id>>\n"
-              << "      fluency: short overshoot, about -1 dB at 15 kHz and -2.2 dB at 20 kHz (44.1 kHz input, bypass at 1x)\n"
-              << "      apodizing: no pre-ringing, about -0.2 dB at 20 kHz (44.1/48 kHz), -1 dB at 38 kHz (88.2/96 kHz), active at 1x\n"
-              << "      For both, est_stopband_db is stage 1 attenuation at input Nyquist, including FIR voicing.\n"
-              << "      style:<id>: a filter that is a text file, given with --style-file. If the file cannot be used, it plays as with wta\n"
-              << "  --style-file <file>      That file (required with --window style:<id>)\n"
-              << "  --style-response         Print its level from 0 Hz up in dB as JSON, for --in-rate and --ratio, then exit\n"
-              << "  --voicing <wta-ref|wta-hf|wta-warm|wta-warm-hf|hugo2-hf|hugo2-warm-hf|...>\n"
-              << "  --shaper <auto|ns192|ns768|tpdf|none>  24-bit Zero-NFM high-order noise shaper\n"
-              << "  --peq <file>             REW / EqualizerAPO PEQ file\n"
-              << "  --peq-mode <linear|minimum>  Quartet-style linear-phase FIR or extended-precision (long double) biquad\n"
-              << "  --quartet-eq <g0..g9>    Quartet 10-band EQ (20/40/80/160/320/640/2k/4k/8k/16k Hz, -18..18 dB, 0.5 dB step)\n"
-              << "  --quartet-strict         Use strict zero-overshoot Blackman autocorrelation window for Quartet EQ\n"
-              << "  --quartet-hf <off|18k|40k>  Quartet HF low-pass filter (18 kHz when >36 kHz; 40 kHz when >80 kHz)\n"
-              << "  --quartet-lf <off|15|10|3>  Quartet LF subsonic high-pass filter (Hz)\n"
-              << "  --conv <file.wav>        Room correction FIR WAV impulse response\n"
-              << "  --crossfeed <off|low|mid|high|meier-gentle|meier|meier-strong|bs2b-default|bs2b-cmoy|bs2b-jmeier|bs2b-*-flat>\n"
-              << "  --linkwitz <f0,Q0,fp,Qp> Siegfried Linkwitz sealed-box bass transform\n"
-              << "  --rme-loudness <bass,treble,ref_db,vol_db|iso226,ref_db,vol_db>  RME ADI-2 Dynamic Loudness, or that of ISO 226\n"
-              << "  --volume-file <path>     Live tmpfs player volume file for RME Dynamic Loudness\n"
-              << "  --volume-curve <squeezeplay|squeezebox2>  LMS volume curve mapping\n"
-              << "  --tape <drive,sat,width,mix[,asym[,speed]]>  Open-reel tape machine, speed 0|15|30 ips (omitted asym,speed default to 0,0)\n"
-              << "  --tube-300b <drive,mix>  Single-ended Western Electric 300B amplifier (0 dBFS = 0.06 to 9 W)\n"
-              << "  --pass-h2 <level_pct,pos|neg>  Nelson Pass First Watt H2 harmonic generator (0..5%)\n"
-              << "  --pultec <lf_f,lf_b,lf_a,hf_f,hf_b,hf_bw,hf_af,hf_a>  Pultec EQP-1A passive tube EQ\n"
-              << "  --neve-1073 <drive,mix>  Neve 1073 / Marinair LO1166 iron transformer model\n"
-              << "  --otl-hd820 <r_out,chamber_pct[,load]>  OTL damping and H2 (0..120 Ohm, 0 dBFS = 0.5 Vrms on HD 820) + HD 820 chamber EQ (0..100%)\n"
-              << "       load: hd820 (default)|hd800s|hd650|hd600|hd660s|t1|dt880_250|dt990_250|dt990_600|adx5000\n"
-              << "       or custom:ohms:peak_ohms:peak_hz (16..1000, 16..2000, 20..300, resistive if peak_ohms <= ohms)\n"
-              << "  --r2r-dac <model,nos|os,mix,tolerance,output_stage>  Discrete multi-bit R-2R DAC (tda1541a|pcm63k|holo_may|msb_select)\n"
-              << "  --turntable <model,mix,groove,crosstalk,subsonic[,defects[,wow]]>  Turntable/Cartridge/Phono (lp12_mc|sl1200_mm|garrard_spu|emt_927)\n"
-              << "  --shellac <model,needle,level_db,noise,crackle,wow>  Mono 78 rpm record and player, exclusive with --turntable, --tape and --r2r-dac\n"
-              << "       acoustic_1910|orthophonic_1926|radiogram_1938, soft|medium|loud, -6..6 dB, three amounts 0..2 (1 = typical)\n"
-              << "  --turntable-seed <uint64>  Optional deterministic seed for turntable or shellac defects/wow, tape flutter/noise, 300B hum/noise and R-2R noise (default: CPU RDSEED/RDRAND + getrandom)\n"
-              << "  --brir <room,mix,ambience,angle_deg>  2x2 UPOLS BRIR (studio_nearfield|reference_room|jazz_salon|concert_hall|custom; mix 0..1, 0=zero-op; ambience 0..1; angle 15..45; mutex with crossfeed/conv/linkwitz)\n"
-              << "  --brir-wav <file.wav>    Custom BRIR WAV basename inside --brir-dir (2/4/7/14-ch, 44.1..384 kHz, <=2.5s; required when --brir room=custom and mix>0)\n"
-              << "  --brir-dir <dir>         Custom BRIR WAV directory (default /opt/hifi-dsp/filters/brir)\n"
-              << "  --brir-head <id>         Measured dummy head for the synthetic rooms (ku100|fabian; default ku100)\n"
-              << "  --tail                   Print the output frames a room rings after the last input frame, then exit\n"
-              << "  --check-room <file>      (alone) Exit with 0 if --conv takes the file, else with 1 and the reason\n"
-              << "  --xtc <mode,span_deg,strength>        Crosstalk cancellation for loudspeakers (regularized|race; total angle 10..70; 0..1)\n"
-              << "  --stereo-field <width_db,centre>      Bass shuffler 0..8 dB and phantom-centre tone 0..1\n"
-              << "  --xo-phase <hz:order[,..]>            Linearise up to 3 Linkwitz-Riley crossovers (order 2|4|8)\n"
-              << "  --box-phase <sealed|vented,hz,q>      Linearise the low-frequency phase of the enclosure\n"
-              << "  --headphone-eq <preset|none,strength,bass_db>  hd820_harman|hd820_diffuse|hd800s_harman|hd800s_diffuse|ie900_harman|ie900_diffuse; 0..1; 0..6 dB\n"
-              << "  --brir-preview           Emit JSON BRIR preview spectrum to stdout (flag; requires --brir and --in-rate 44100..768000, plus --brir-wav for custom)\n"
-              << "  --loudness-match <dsp_auto,track_gain_db,basis_lufs|na,target_lufs,basis_tp|na,off|track|album|track-cap|album-cap|track-miss|album-miss>  ITU-R BS.1770-4 loudness matching + 8x true-peak proof (<= -0.5 dBTP)\n"
-              << "  --route-id <hex32>       Live route correlation ID (32 lowercase hex)\n"
-              << "  --stream-id <hex32>      Live stream correlation ID (32 lowercase hex)\n"
-              << "  --preset-id <id>         Active preset identifier ([A-Za-z0-9_-], 1..64 chars)\n"
-              << "  --client-mac <mac>       Player MAC identifier (12 lowercase hex chars, e.g. 001122334455)\n"
-              << "  --headroom <dB>          Pre-DSP headroom attenuation (default -4.5)\n"
-              << "  --out-bits <24|32>       Output bit depth (default 24)\n"
-              << "  --beta <val>             Kaiser beta (when --window kaiser, default 22)\n"
-              << "  --cutoff <frac>          Cutoff fraction of Nyquist (default 1.0 for WTA)\n"
-              << "  --cache-dir <dir>        FFT cache dir (default /var/cache/hyper-sinc)\n"
-              << "  --lead-in <file>         End of the previous track (raw PCM like stdin): heard by the filters. The output begins with its last\n"
-              << "                           20 ms, which its own conversion has left out\n"
-              << "  --lead-out <file>        Start of the next track, likewise; the output then ends 20 ms early, without a room tail.\n"
-              << "                           Read when the input has ended; if it is empty, nothing follows and the room decays as usual\n"
-              << "  --lead-in-short          The previous track was no longer than the 20 ms that a track leaves to the next one\n"
-              << "  --lead-in-as <options>   Options of its own conversion, separated by the character 0x1F, if that was another one\n"
-              << "  --lead-in-gain <dB>, --lead-out-gain <dB>  Level of that track relative to this one (default 0)\n"
-              << "  --soft-start             The input begins in the middle of a sound: raise its first 2 ms from silence\n"
-              << "  --edge-frames <n>        Also put out n output frames of the track before and after (default 0). The number of frames is\n"
-              << "                           then the same whatever the two files hold\n"
-              << "  --telemetry <file>       JSON telemetry path\n"
-              << "  --wav-header             Prepend streaming WAV header\n"
-              << "  --in-f32                 Read stereo little-endian 32-bit float PCM stdin (with finite guard)\n"
-              << "  --force-proof            Force 8x/4x OutputProof true-peak protection (<= -0.5 dBTP) independently\n"
-              << "  --trim-delay             Trim causal linear group delay (default)\n"
-              << "  --no-trim-delay          Keep causal filter group delay & FIR tail\n"
-              << "  --benchmark              Run 10s speed & filter telemetry benchmark\n";
 }
 
 inline int parse_strict_int(const std::string& s, const std::string& opt) {

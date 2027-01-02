@@ -1,8 +1,12 @@
-"""Filter styles that are files, as the pipeline finds them, and what they are called on the page."""
+"""Filter styles and DSD modulators that are files, as the pipeline finds them, and what they are called on the page."""
 
+import os
 import re
 
-from hifi_pipeline.filter_styles import about, file_of, is_style, left_out, listed  # noqa: F401
+from hifi_pipeline import modulators
+from hifi_pipeline.effect_rules import is_name
+from hifi_pipeline.filter_styles import file_of, is_style
+from hifi_pipeline.menu_files import about
 
 from .i18n import current
 
@@ -15,7 +19,7 @@ def in_own_words(texts: dict[str, str], key: str) -> str:
 
 
 def called(window: str, texts: dict[str, str]) -> str:
-    """What a style is called where there is little room."""
+    """What a style or a modulator is called where there is little room."""
     return in_own_words(texts, "short") or in_own_words(texts, "name") or window.removeprefix("style:")
 
 
@@ -34,3 +38,15 @@ def with_title(tel: dict | None, route: dict | None) -> dict | None:
     """The telemetry of a track, with the name of its filter where only the file had it."""
     window = (tel or {}).get("window")
     return {**tel, "window_name": called(window, (route or {}).get("filter_names") or {})} if is_style(window) else tel
+
+
+def modulator(sidecar: dict, tel: dict | None = None) -> dict[str, str]:
+    """Which DSD modulator plays a track, and its name. The pipeline tells of the one that it chose, with the names that the file had
+    then. The engine, where it is at work there, tells in its telemetry when it had to take its own, which is a shipped one."""
+    chosen, names = sidecar.get("dsd_modulator"), known_names(sidecar.get("modulator_names"))
+    plays = (tel or {}).get("modulator")
+    if is_name("modulator", plays) and (plays != chosen or tel.get("modulator_error")):
+        chosen, names = plays, about(os.path.join(modulators.FILES.shipped_dir, f"{plays}.txt"))
+    if not is_name("modulator", chosen):
+        return {"dsd_modulator": "", "modulator_name": ""}
+    return {"dsd_modulator": chosen, "modulator_name": chosen.upper() if chosen in modulators.SOX_DSD else called(chosen, names)}

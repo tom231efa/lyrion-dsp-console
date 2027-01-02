@@ -22,7 +22,7 @@
     {
       "id": "dsd_plus",
       "name": "DSD+ native demodulation",
-      "vendor": "DSD64–512",
+      "vendor": "DSD64–2048",
       "official_desc": "30 kHz filters more ultrasonic noise; 50 kHz retains more high-frequency detail.",
       "engine": "builtin_dsd_plus",
       "stage": "dsd",

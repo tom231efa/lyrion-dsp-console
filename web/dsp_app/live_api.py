@@ -7,7 +7,7 @@ import time
 
 from aiohttp import ClientSession, ClientTimeout, web
 
-from . import constants, filter_styles, lms_bridge, lms_state, lufs_api, storage
+from . import constants, filter_styles, lms_bridge, lms_state, storage
 from .i18n import shipped
 from .live_sanitize import (
     _HEX32_RE,
@@ -16,12 +16,10 @@ from .live_sanitize import (
     _VALID_IN_FMTS,
     _VALID_NATIVE_KINDS,
     _VALID_OUT_FMTS,
-    _VALID_SCAN_STATES,
     _VALID_SIDECAR_KINDS,
     _VALID_UNREPORTED_EFFECTS,
     _extract_track_info,
     _lookup_preset_name,
-    _mac12,
     _resolve_preset_id,
     _safe_int,
     _safe_nonneg_int,
@@ -30,8 +28,10 @@ from .live_sanitize import (
     _sanitize_fmt,
     _sanitize_str,
     _sanitize_telemetry,
+    _surround_of,
     _tracks_verified_same,
     _validate_and_sanitize_telemetry,
+    stream_owner,
 )
 
 _VALID_MP3_WIRE_RATES = {8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000}
@@ -95,31 +95,6 @@ async def _rpc_call(sess: ClientSession, target: str, cmd: list, timeout_sec: fl
             return res if isinstance(res, dict) else None
     except Exception:
         return None
-
-
-def _load_scanner_summary() -> dict:
-    doc, _ = _read_bounded_json(constants.LUFS_SCAN_STATUS_FILE)
-    summary: dict[str, object] = {
-        "state": "idle",
-        "discovered": 0,
-        "queued": 0,
-        "measured": 0,
-        "reused": 0,
-        "failed": 0,
-        "updated_at": 0,
-    }
-    if isinstance(doc, dict):
-        st_s = doc.get("state")
-        if isinstance(st_s, str) and st_s in _VALID_SCAN_STATES:
-            summary["state"] = st_s
-        for k in ("discovered", "queued", "measured", "reused", "failed", "updated_at"):
-            iv = _safe_strict_int(doc.get(k))
-            if iv is not None and iv >= 0:
-                summary[k] = iv
-    # A scanner that was killed leaves its last state behind.
-    if summary["state"] in ("discovering", "running") and not lufs_api._is_scanner_locked():
-        summary["state"] = "idle"
-    return summary
 
 
 def _sidecar_version_tuple(sc: dict | None) -> tuple:
@@ -217,7 +192,7 @@ def _merge_live_telemetry(
     if not pid_s:
         return None, None, False, None, "missing_preset_id"
 
-    mac12 = _mac12(mac)
+    mac12 = stream_owner(mac, lr)
     tel_dir = constants.PLAYER_CAPS_FILE.parent
     if not mac12 or not _HEX32_RE.fullmatch(stream_id) or not _HEX32_RE.fullmatch(route_id):
         return None, None, False, None, "pending_stream_id"
@@ -338,12 +313,8 @@ def _merge_live_telemetry(
                     return None, None, False, None, "bits_mismatch"
     sc_native = sc_kind in ("pipe_copy_dsf", "pipe_copy_flac")
 
-    sc_dsd_mod, sc_dsd_speed = "", None
-    if sc_kind == "hyper" and sc_out_fmt == "dsf":
-        sc_dsd_speed = _safe_num(sidecar.get("dsd_speed"))
-        raw_mod = sidecar.get("dsd_modulator")
-        if isinstance(raw_mod, str) and raw_mod in constants.VALID_DSD_MODULATORS:
-            sc_dsd_mod = raw_mod
+    makes_dsd = sc_kind == "hyper" and sc_out_fmt == "dsf"
+    sc_dsd_speed = _safe_num(sidecar.get("dsd_speed")) if makes_dsd else None
     sc_declip_on = (sidecar.get("declip_active") is True) if sc_kind == "hyper" else False
     raw_dbyp = sidecar.get("declip_bypass_reason")
     sc_declip_byp = raw_dbyp if (
@@ -369,12 +340,13 @@ def _merge_live_telemetry(
         "generation": gen,
         "stream_short": stream_id[:8],
         "decode_method": _sanitize_str(sidecar.get("loudness_method"), 64) or "",
-        "dsd_modulator": sc_dsd_mod,
+        **filter_styles.modulator(sidecar if makes_dsd else {}),
         "dsd_speed": sc_dsd_speed if sc_dsd_speed and 0 < sc_dsd_speed < 1e6 else None,
         "declip_active": sc_declip_on,
         "declip_bypass_reason": sc_declip_byp,
         "unreported_effects": raw_more if known_more else None,
         "filter_names": filter_styles.known_names(sidecar.get("filter_names")),
+        **_surround_of(sidecar),
     }
 
     if sc_state in ("error", "interrupted") or sc_kind == "error":
@@ -400,6 +372,8 @@ def _merge_live_telemetry(
         return route_info, None, False, None, "telemetry_route_mismatch"
     if tel.get("preset_id") != sc_pid:
         return route_info, None, False, None, "telemetry_preset_mismatch"
+    if makes_dsd:
+        route_info |= filter_styles.modulator(sidecar, tel)
 
     tel_state = str(tel.get("tel_state") or "")
     if tel_state not in ("running", "final"):
@@ -484,8 +458,8 @@ def _lr_switch_tuple(lr: object) -> tuple:
     )
 
 
-def _read_live_disk_bundle(caps_a: dict, tel_dir: Path) -> tuple[dict, dict, dict, str, dict | None, bool | None]:
-    """Read sidecars (bracketed before/after telemetry), caps_b, scanner summary & profiles off the event loop."""
+def _read_live_disk_bundle(caps_a: dict, tel_dir: Path) -> tuple[dict, dict, str, dict | None, bool | None]:
+    """Read sidecars (bracketed before/after telemetry), caps_b & profiles off the event loop."""
     prefetched: dict[tuple[str, str], tuple[dict | None, float | None, dict | None, float | None, bool]] = {}
     for cmac, cinfo in caps_a.items():
         if not isinstance(cmac, str) or not isinstance(cinfo, dict):
@@ -493,7 +467,7 @@ def _read_live_disk_bundle(caps_a: dict, tel_dir: Path) -> tuple[dict, dict, dic
         lr = cinfo.get("live_route")
         if not isinstance(lr, dict):
             continue
-        m12 = _mac12(cmac)
+        m12 = stream_owner(cmac, lr)
         sid = str(lr.get("stream_id") or "")
         if not m12 or not _HEX32_RE.fullmatch(sid) or (m12, sid) in prefetched:
             continue
@@ -508,7 +482,6 @@ def _read_live_disk_bundle(caps_a: dict, tel_dir: Path) -> tuple[dict, dict, dic
         prefetched[(m12, sid)] = (sc1, sc1_m, tl, tl_m, sc_changed)
 
     caps_b = storage.load_player_caps()
-    scanner = _load_scanner_summary()
     rt_cfg: dict | None = None
     rules_pending: bool | None = None
     config_rev = ""
@@ -522,7 +495,7 @@ def _read_live_disk_bundle(caps_a: dict, tel_dir: Path) -> tuple[dict, dict, dic
                 rules_pending = lms_bridge.rules_pending(parsed)
     except Exception:
         pass
-    return prefetched, caps_b, scanner, config_rev, rt_cfg, rules_pending
+    return prefetched, caps_b, config_rev, rt_cfg, rules_pending
 
 
 def _sync_members_set(cap: object) -> set[str]:
@@ -556,13 +529,13 @@ async def _collect_live_snapshot(sess: ClientSession) -> dict:
         if not pid or not pl.get("connected"):
             return pl, None
         async with sem:
-            st = await _rpc_call(sess, pid, ["status", "-", 1, "tags:rToualcK"], timeout_sec=0.7)
+            st = await _rpc_call(sess, pid, ["status", "-", 1, "tags:rToualcKHI"], timeout_sec=0.7)
             return pl, st
 
     results = await asyncio.gather(*(_query_one(p) for p in raw_players if isinstance(p, dict)))
 
     tel_dir = constants.PLAYER_CAPS_FILE.parent
-    prefetched, caps_b, scanner_sum, config_rev, rt_cfg, rules_pending = await asyncio.to_thread(
+    prefetched, caps_b, config_rev, rt_cfg, rules_pending = await asyncio.to_thread(
         _read_live_disk_bundle, caps_a, tel_dir
     )
 
@@ -751,7 +724,6 @@ async def _collect_live_snapshot(sess: ClientSession) -> dict:
             m: {k: v for k, v in cap.items() if k not in ("live_route", "formats")}
             for m, cap in caps_b.items() if isinstance(cap, dict)
         },
-        "scanner": scanner_sum,
     }
 
 

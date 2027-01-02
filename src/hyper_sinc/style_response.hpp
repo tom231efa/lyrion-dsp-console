@@ -21,7 +21,7 @@ struct StyleLevels {
 inline StyleLevels style_levels(const PolyphaseUltraSincWTA& up, const UpsamplerConfig& cfg) {
     StyleLevels out;
     if (!up.is_style(up.resolved_window) || up.fast_mode != PolyphaseUltraSincWTA::FastMode::UPOLS) return out;
-    const size_t n = std::bit_ceil(16 * up.N), turn = n / static_cast<size_t>(up.L); // the bins, and the input rate in them
+    const size_t n = std::min(std::bit_ceil(16 * up.N), size_t{1} << 21), turn = n / static_cast<size_t>(up.L); // the bins, and the input rate in them
     const auto gains = loudness::build_exact_stage1_src_mag_bins(up, n);
     const double rate = cfg.in_rate, image = std::min(std::max(rate - 20000.0, rate / 2.0) / (rate * up.L), 0.5); // of the output rate
     if (const double db = 20.0 * std::log10(*std::max_element(gains.begin(), gains.end())); db >= 0.1) out.peak_db = db;

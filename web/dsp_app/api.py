@@ -10,14 +10,16 @@ import sys
 from urllib.parse import urlparse
 
 from aiohttp import ClientSession, ClientTimeout, web
+from hifi_pipeline.effect_rules import RULES
 
-from . import brir_lufs_api, constants, filter_styles_api, i18n, live_api, lms_bridge, lms_state, managed, storage, upload_parts, validation
+from . import brir_lufs_api, constants, effective_rules, filter_styles_api, headphones, i18n, live_api, lms_bridge, lms_state, lufs_api, lufs_schedule, managed, storage, upload_parts, validation
 from .i18n import shipped, tr
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-CSS_BUNDLE_ORDER = ("theme.css", "console.css", "monitor.css", "effects.css")
+CSS_BUNDLE_ORDER = ("theme.css", "console.css", "monitor.css", "effects.css", "loudness.css")
 JS_BUNDLE_ORDER = (
     "i18n.js",
+    "effect_rules.js",
     "field_effects.js",
     "shellac.js",
     "models_rules.js",
@@ -34,6 +36,7 @@ JS_BUNDLE_ORDER = (
     "preset_order.js",
     "recovery.js",
     "live_monitor.js",
+    "loudness.js",
     "effect_actions.js",
     "app_controller.js",
 )
@@ -64,12 +67,19 @@ def _compute_asset_version() -> str:
     return _hash_assets(tuple(stamps))
 
 
+def page_rules() -> str:
+    """The rules of the effects for the page, with what they say in its language."""
+    told = [{**rule, "text": tr(rule["text"])} if "text" in rule else rule for rule in RULES["conflicts"]]
+    return json.dumps({**RULES, "conflicts": told}, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
+
+
 def render_index_html() -> str:
     ver = _compute_asset_version()
     raw = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     if i18n.current() != "en":  # before the scripts, which look their texts up as they load
         raw = raw.replace('<script src="static/', f'<script src="static/{i18n.current()}.js?v=__ASSET_VER__"></script>\n<script src="static/', 1)
-    return i18n.fill(raw.replace("__LANG__", HTML_LANG[i18n.current()])).replace("__ASSET_VER__", ver)
+    page = i18n.fill(raw.replace("__LANG__", HTML_LANG[i18n.current()])).replace("__ASSET_VER__", ver)
+    return page.replace('<script src="static/', f'<script>const RULES = {page_rules()};</script>\n<script src="static/', 1)
 
 
 def _load_preset_telemetries(cfg: dict) -> dict[str, dict]:
@@ -158,6 +168,8 @@ async def api_state(request: web.Request) -> web.Response:
         "last_save": last_save,
         "effects_catalog": enriched,
         "filter_styles": await filter_styles_api.offered(),
+        "dsd_modulators": await filter_styles_api.offered_modulators(),
+        "headphones": await asyncio.to_thread(headphones.offered),
         "players": players,
         "player_caps": storage.load_player_caps(),
         "peq_text": peq_text,
@@ -222,7 +234,7 @@ def _changes_a_player(old_cfg: dict | None, new_cfg: dict) -> bool:
     macs = {"", *storage.load_player_caps()}
     for cfg in (old_cfg, new_cfg):
         macs.update(cfg.get("device_bindings") or {}, cfg.get("device_max_rates") or {})
-    signature = validation.effective_dsp_signature
+    signature = effective_rules.effective_dsp_signature
     return any(signature(old_cfg, mac) != signature(new_cfg, mac) for mac in macs)
 
 
@@ -296,15 +308,6 @@ async def api_save(request: web.Request) -> web.Response:
 
             old_cfg: dict | None
             old_cfg_err: ValueError | None = None
-            raw_old_disk_cfg: dict | None = None
-            if old_profiles_existed and old_profiles_bytes is not None:
-                try:
-                    parsed_raw = storage.loads_strict_unique_json(old_profiles_bytes.decode("utf-8"))
-                    p_ver = parsed_raw.get("version") if isinstance(parsed_raw, dict) else None
-                    if isinstance(p_ver, int) and not isinstance(p_ver, bool) and p_ver in constants.SUPPORTED_PROFILE_VERSIONS:
-                        raw_old_disk_cfg = parsed_raw
-                except Exception:
-                    raw_old_disk_cfg = None
             try:
                 old_cfg, _ = storage._prepare_config_in_memory(catalog, old_profiles_bytes, old_profiles_existed, old_eff_bytes)
             except ValueError as exc:
@@ -512,9 +515,7 @@ async def api_save(request: web.Request) -> web.Response:
 
             # A failed apply advances the disk revision while players keep the earlier settings.
             retry = request.app["pending_reapply"]
-            sig_old_cfg = raw_old_disk_cfg if old_cfg is not None and raw_old_disk_cfg is not None else old_cfg
-            if old_marker_existed:
-                sig_old_cfg = retry.get(cur_digest, sig_old_cfg)
+            sig_old_cfg = retry.get(cur_digest, old_cfg) if old_marker_existed else old_cfg
             retry.clear()
             if not ok or (not live_reapply and storage.is_lms_restart_pending()):
                 retry[new_digest] = sig_old_cfg
@@ -594,12 +595,13 @@ async def _on_startup(app: web.Application) -> None:
     app["pending_reapply"] = {}
     app["last_save"] = {}  # which save of which page wrote the settings, for a page that was closed before the answer
     if constants.MANAGED:
-        app["rules_task"] = asyncio.create_task(_apply_rules(app["http_client"]))
+        app["tasks"] = [asyncio.create_task(_apply_rules(app["http_client"]))]
+    else:  # otherwise the plug-in's loop looks for new music
+        app["tasks"] = [asyncio.create_task(lufs_schedule.follow())]
 
 
 async def _on_cleanup(app: web.Application) -> None:
-    task = app.get("rules_task")
-    if task is not None:
+    for task in app.get("tasks", ()):
         task.cancel()
     sess = app.get("http_client")
     if sess is not None and not sess.closed:
@@ -629,8 +631,11 @@ def create_app(middlewares=()) -> web.Application:
         app.router.add_route(method, "/api/brir/files/{name}", brir_lufs_api.api_brir_delete)
     app.router.add_post("/api/brir/preview", brir_lufs_api.api_brir_preview)
     app.router.add_post("/api/styles/response", filter_styles_api.api_style_response)
-    app.router.add_get("/api/lufs/status", brir_lufs_api.api_lufs_status)
-    app.router.add_post("/api/lufs/scan", brir_lufs_api.api_lufs_scan)
+    app.router.add_get("/api/lufs/status", lufs_api.api_lufs_status)
+    app.router.add_post("/api/lufs/scan", lufs_api.api_lufs_scan)
+    app.router.add_post("/api/lufs/stop", lufs_api.api_lufs_stop)
+    app.router.add_post("/api/lufs/schedule", lufs_schedule.api_lufs_schedule)
+    app.router.add_post("/api/lufs/forget", lufs_api.api_lufs_forget)
     app.router.add_static("/static", STATIC_DIR, show_index=False)
     return app
 

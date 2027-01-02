@@ -37,7 +37,7 @@ class _Refused(_Unusable):
 def _yaml():
     try:
         import yaml
-    except ImportError:  # the plugin starts the pipeline without the packages that come with it, and the blind test has another Python
+    except ImportError:  # the plugin starts the pipeline without the packages that come with it
         root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         sys.path += [place for place in glob.glob(os.path.join(glob.escape(root), _PACKAGES)) if place not in sys.path]
         import yaml
@@ -178,20 +178,25 @@ def _filter_of(config, rate: int, longest: float) -> array:
     return made
 
 
-def _keep(path: str, made: array, rate: int) -> None:
-    os.makedirs(constants.CACHE_DIR, exist_ok=True)
+def wave_of(made: array, rate: int) -> bytes:
+    """A WAVE file of a filter for both channels."""
     sound = made.tobytes()
-    about = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(sound), b"WAVE", b"fmt ", 16, 3, 2, rate, rate * 16, 16, 64, b"data", len(sound))
+    return struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(sound), b"WAVE", b"fmt ", 16, 3, 2, rate, rate * 16, 16, 64, b"data", len(sound)) + sound
+
+
+def keep(path: str, content: bytes) -> None:
+    """Write a file to the cache, and clear the oldest of its kind."""
+    os.makedirs(constants.CACHE_DIR, exist_ok=True)
     with open(f"{path}.{os.getpid()}.{threading.get_ident()}", "wb") as f:
-        f.write(about + sound)
+        f.write(content)
     os.replace(f.name, path)
     with contextlib.suppress(OSError):  # another player may clear them as well
-        others = glob.glob(os.path.join(glob.escape(constants.CACHE_DIR), "camilladsp_*"))
+        others = glob.glob(os.path.join(glob.escape(constants.CACHE_DIR), os.path.basename(path).partition("_")[0] + "_*"))
         for old in sorted(others, key=os.path.getmtime)[:-_KEPT]:
             os.unlink(old)
 
 
-def _is_whole(path: str) -> bool:
+def is_whole(path: str) -> bool:
     """Whether that filter is in the cache, and not only the beginning of it, as after a power failure."""
     with contextlib.suppress(OSError), open(path, "rb") as f:
         start = f.read(8)
@@ -207,11 +212,11 @@ def _made(yaml, plan: dict, rate: int, files: list[str], longest: float) -> str:
 
     state = [config(""), *((about.st_dev, about.st_ino, about.st_size, about.st_mtime_ns, about.st_ctime_ns) for about in map(os.stat, [constants.CAMILLADSP, *files]))]
     kept = os.path.join(constants.CACHE_DIR, f"camilladsp_{hashlib.sha256(repr(state).encode()).hexdigest()[:32]}.wav")
-    if _is_whole(kept):
+    if is_whole(kept):
         with contextlib.suppress(OSError):
             os.utime(kept)  # it is in use
     else:
-        _keep(kept, _filter_of(config, rate, longest), rate)
+        keep(kept, wave_of(_filter_of(config, rate, longest), rate))
     return kept
 
 

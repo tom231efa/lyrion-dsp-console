@@ -97,6 +97,8 @@ function holdInPlace(root, key) {
   }, { passive: false });
 })();
 
+let REVEALED_PRESET = '';
+
 function renderPresetBar() {
   if (deferRender(renderPresetBar)) return;
   const bar = document.getElementById('preset-bar');
@@ -135,10 +137,12 @@ function renderPresetBar() {
   if (typeof markPlayingPreset === 'function') markPlayingPreset();
   reapplyControlLocks();
 
-  // The list scrolls vertically in the rail and horizontally in the narrow strip.
+  // The list scrolls vertically in the rail and horizontally in the narrow strip. By itself it only moves to a preset that was opened.
+  const open = `${ACTIVE_PRESET} ${PRESETS_EXPANDED}`;
+  const act = bar.querySelector('.preset-row:focus-within') || (open === REVEALED_PRESET ? null : bar.querySelector('.preset-row.active'));
+  if (bar.clientWidth) REVEALED_PRESET = open;
   const revealActivePreset = () => {
-    const act = bar.querySelector('.preset-row:focus-within') || bar.querySelector('.preset-row.active');
-    if (!act) return;
+    if (!act?.isConnected) return;
     const br = bar.getBoundingClientRect(), ar = act.getBoundingClientRect();
     if (bar.scrollHeight > bar.clientHeight + 4) {
       if (ar.top < br.top) bar.scrollTop += ar.top - br.top;
@@ -206,6 +210,22 @@ function renderFxRow(p, it) {
   `;
 }
 
+/* What becomes of more than two channels. It belongs to the preset and has no switch. */
+function renderChannelsHtml(p) {
+  const st = settings(p, ''), level = (key, label) => sliderRowHtml('', st, key, label, 0.5, 'level');
+  const choices = [['auto', tr('Follow the player')], ['stereo', tr('Stereo')], ['5.1', tr('5.1 at most')]];
+  return `
+      <h3 class="fx-group-heading">${tr('Multichannel')}</h3>
+      <div class="panel fx-group"><div class="fx-body">
+        ${listRowHtml('', 'channels', tr('Output channels'), optionsHtml(choices, st.channels))}
+        <div class="mojo-grid">
+          ${level('center_db', tr('Center level'))}
+          ${level('surround_db', tr('Surround level'))}
+          ${level('lfe_db', tr('Subwoofer level'))}
+        </div>
+      </div></div>`;
+}
+
 function renderRackHtml(p) {
   const catalog = STATE.effects_catalog || [];
   const visible = catalog.filter(it => (typeof isEffectVisibleInRackMode === 'function') ? isEffectVisibleInRackMode(it.id) : true);
@@ -241,13 +261,13 @@ function renderRackHtml(p) {
       <span>${mode === 'headphone' ? tr('Active speaker effects') : tr('Active headphone effects')}</span>
       ${hiddenOn.map(h => `<button type="button" class="btn btn-sm" data-action="jump-rack-fx" data-id="${esc(h.id)}">${esc(h.name)}</button>`).join('')}
     </div>` : ''}
-    <div class="fx-list">${listHtml}</div>
+    <div class="fx-list">${listHtml}${renderChannelsHtml(p)}</div>
   `;
 }
 
 /* The preset that is being edited: its headroom, the players that use it, and what it does to the sound. */
 function renderPresetPanelHtml(p) {
-  const bindings = STATE.config.device_bindings || {};
+  const bindings = STATE.config.device_bindings || {}, [lo, hi] = RULES.preset.headroom_db.range;
   const chip = (on, data, label, hint) => `<button type="button" class="chip" aria-pressed="${on}" title="${esc(hint)}" ${data}>${esc(label)}</button>`;
   const devices = allKnownDevices(), isShared = d => devices.some(o => o !== d && o.name === d.name);
   return `
@@ -255,7 +275,7 @@ function renderPresetPanelHtml(p) {
       <div class="preset-head">
         <h2 class="preset-title">${esc(shippedName(p.name))}</h2>
         <label class="preset-headroom" title="${tr('Digital headroom')}">${tr('Headroom')}
-          <input type="number" class="num" step="0.5" min="-24" max="0" value="${esc(p.headroom_db)}" data-change="preset-headroom" data-input="preset-headroom">dB
+          <input type="number" class="num" step="0.5" min="${lo}" max="${hi}" value="${esc(p.headroom_db)}" data-change="preset-headroom" data-input="preset-headroom">dB
         </label>
       </div>
       <div class="bind-list" role="group" aria-labelledby="bind-label">
@@ -290,9 +310,6 @@ function renderPresetEditor() {
   document.getElementById('preset-panel').innerHTML = renderPresetPanelHtml(p);
 
   renderCurveSvg();
-  if (typeof patchLufsStatusDom === 'function' && typeof LUFS_STATUS_CACHE !== 'undefined' && LUFS_STATUS_CACHE) {
-    patchLufsStatusDom(LUFS_STATUS_CACHE);
-  }
   attachCurveSvg(document.getElementById('active-svg'));
   reapplyControlLocks();
   restoreFocusWithin(pane, focusKey);
@@ -334,7 +351,7 @@ function renderDevicesTab() {
     const boundId = bindings[d.mac] || '';
     const curRate = maxRates[d.mac] ? String(maxRates[d.mac]) : '';
     const hasCurChoice = !curRate || rateChoices.some(c => c.val === curRate);
-    const meta = [d.name !== d.mac && d.mac, d.ip, d.maxRate && tr('Max. ~{rate} kHz', { rate: Math.round(d.maxRate / 1000) })];
+    const meta = [d.name !== d.mac && d.mac, d.ip, d.maxRate && tr('Max. ~{rate} kHz', { rate: Math.round(d.maxRate / 1000) }), d.channels > 2 && liveChannels(d.channels)];
     const effPresetId = boundId || defId;
     return `
       <div class="device-row">

@@ -17,21 +17,21 @@ function shellacAmount(v) {
 }
 
 function renderShellacBody(fid, st) {
-  const slider = (key, label, range, otherwise, fmt, more) => sliderRowHtml(fid, key, label, range, Number(st[key] ?? otherwise), fmt, more);
+  const slider = (...args) => sliderRowHtml(fid, st, ...args);
   return `
-      ${modelCardsHtml(fid, 'model', tr('Era and model'), SHELLAC_MODELS, st.model || 'orthophonic_1926')}
-      ${listRowHtml(fid, 'needle', tr('Needle'), optionsHtml(SHELLAC_NEEDLES, st.needle || 'medium'))}
+      ${modelCardsHtml(fid, 'model', tr('Era and model'), SHELLAC_MODELS, st.model)}
+      ${listRowHtml(fid, 'needle', tr('Needle'), optionsHtml(SHELLAC_NEEDLES, st.needle))}
       <div class="mojo-grid">
-        ${slider('level_db', tr('Cutting level'), [-6, 6, 0.5], 0, 'db1', { hint: tr('Higher adds distortion') })}
-        ${slider('noise', tr('Surface noise'), [0, 2, 0.05], 1, 'times')}
-        ${slider('crackle', tr('Crackle and scratches'), [0, 2, 0.05], 1, 'times')}
-        ${slider('wow', tr('Speed variation'), [0, 2, 0.05], 1, 'times')}
+        ${slider('level_db', tr('Cutting level'), 0.5, 'db1', { hint: tr('Higher adds distortion') })}
+        ${slider('noise', tr('Surface noise'), 0.05, 'times')}
+        ${slider('crackle', tr('Crackle and scratches'), 0.05, 'times')}
+        ${slider('wow', tr('Speed variation'), 0.05, 'times')}
       </div>`;
 }
 
 /* Response of ShellacStage in shellac.hpp, in dB from that at 1 kHz. */
 function shellacPrepare(F, p) {
-  if (!p?.enabled || !Number.isFinite(F) || F <= 0) return () => 0;
+  if (!p.enabled || !(F > 0)) return () => 0;
   let rate = F;
   while (rate < 176400) rate *= 2;
   while (rate >= 352800) rate /= 2;

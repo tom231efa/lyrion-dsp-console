@@ -5,73 +5,51 @@ const rateK = hz => `${(hz / 1000).toFixed(hz % 1000 ? 1 : 0)}k`;
 const peqRuleCount = () => parsePeqSpecs(STATE.peq_text || '').length;
 
 function skippedPeq(p) {
-  const peq = p.effects?.peq;
-  const saved = STATE.runtime_config?.presets?.[ACTIVE_PRESET]?.effects?.peq;
-  return peq?.enabled && isPlayingPreset() && PLAYING_SOURCE.peqSkipped && saved?.enabled
-    && (saved.mode ?? 'minimum') === (peq.mode ?? 'minimum');
+  const saved = STATE.runtime_config?.presets?.[ACTIVE_PRESET];
+  return isOn(p, 'peq') && isPlayingPreset() && PLAYING_SOURCE.peqSkipped && isOn(saved, 'peq') && settings(saved, 'peq').mode === settings(p, 'peq').mode;
 }
 
 function renderCurveSvg() {
   const svg = document.getElementById('active-svg');
   if (!svg || !STATE) return;
   const p = STATE.config.presets[ACTIVE_PRESET];
-  const vMode = effectiveVoicing(p);
-  const upSt = p.effects?.wta_upsampler || {};
-  const m2 = p.effects?.mojo2_uhd_dsp || {};
-  const m2On = !!m2.enabled;
-  const g20 = m2On ? (m2.g20 | 0) : 0, g125 = m2On ? (m2.g125 | 0) : 0;
-  const g3k = m2On ? (m2.g3k | 0) : 0, g20k = m2On ? (m2.g20k | 0) : 0;
-  const fit = m2.fit ?? 2;
-  const qEq = p.effects?.quartet_eq || {};
-  const qGainsOn = !!qEq.enabled && Array.isArray(qEq.gains) && qEq.gains.some(v => Math.abs(quantizeQuartetGain(v)) > 1e-9);
-  const qFiltOn = !!qEq.enabled && ((qEq.hf && qEq.hf !== 'off') || (qEq.lf && qEq.lf !== 'off'));
-  const ltSt = p.effects?.linkwitz_transform || {};
-  const rmeSt = p.effects?.rme_loudness || {};
+  const state = fid => ({ enabled: false, ...settings(p, fid) });
+  const voicing = acts(p, 'chord_voicing') ? state('chord_voicing').voicing : 'wta-ref';
+  const upsampler = state('wta_upsampler'), converter = state('r2r_dac'), linkwitz = state('linkwitz_transform'), loudness = state('rme_loudness');
+  const mojo2 = state('mojo2_uhd_dsp'), quartet = state('quartet_eq'), room = state('brir'), deemphasis = state('deemphasis');
   const volInfo = resolvePreviewVolumeInfo();
   const fs = previewRate();
   const aPlan = resolvePreviewAnalogPlan(p, fs, volInfo);
-  const previewRatio = aPlan.L;
   const previewFsOut = aPlan.Fo;
   const previewFsAna = aPlan.Fana;
-  const de = p.effects?.deemphasis || {};
-  const deForceOn = !!de.enabled && (de.mode === 'minimum' || de.mode === 'linear');
-  const peqOn = !!p.effects?.peq?.enabled;
-  const skipPeq = skippedPeq(p);
-  const specs = peqOn && !skipPeq ? parsePeqSpecs(STATE.peq_text || '', fs) : [];
+  const deForceOn = deemphasis.enabled && !deemphasis.mode.startsWith('auto');
+  const specs = isOn(p, 'peq') && !skippedPeq(p) ? parsePeqSpecs(STATE.peq_text || '', fs) : [];
   const peqSides = (specs.some(s => s.channels !== 3) ? [1, 2] : [3]).map(side => specs.filter(s => s.channels & side));
-  const pultecSt = p.effects?.pultec_eqp1a || {};
-  const neveSt = p.effects?.neve_1073 || {};
-  const otlSt = p.effects?.otl_hd820 || {};
-  const tubeSt = p.effects?.tube_300b || {};
-  const r2rSt = p.effects?.r2r_dac || {};
-  const ttSt = p.effects?.turntable_vinyl || {};
-  const tapeSt = p.effects?.analog_tape || {};
-  const brirSt = p.effects?.brir || {};
-  const pultecP = pultecPreviewParams(pultecSt, previewFsAna);
-  const neveP = neve1073PreviewParams(neveSt, previewFsAna);
-  const tubeP = tube300bPreviewParams(tubeSt, previewFsAna);
-  const otlP = otlHd820PreviewParams(otlSt, hd820ChamberPct(p), previewFsAna);
-  const tapeP = tapePreviewParams(tapeSt, previewFsAna);
-  const ttDb = turntablePrepare(previewFsAna, ttSt);
-  const shellacDb = shellacPrepare(previewFsAna, p.effects?.shellac_78);
-  const roomOn = isBrirEffective(p) && roomAtRate(brirSt, previewFsAna);
-  const fieldDb = fieldPrepareCurve(p, fs, roomOn);
-  const crossfeedLevel = isEffectEffective(p, 'crossfeed') ? p.effects.crossfeed.level ?? 'low' : 'off';
-  const brirPrep = typeof brirPrepareCurve === 'function' ? brirPrepareCurve(brirSt, previewFsAna) : { fn: () => 0, meta: null };
+  const pultecP = pultecPreviewParams(state('pultec_eqp1a'), previewFsAna);
+  const neveP = neve1073PreviewParams(state('neve_1073'), previewFsAna);
+  const tubeP = tube300bPreviewParams(state('tube_300b'), previewFsAna);
+  const otlP = otlHd820PreviewParams(state('otl_hd820'), hd820ChamberPct(p), previewFsAna);
+  const tapeP = tapePreviewParams(state('analog_tape'), previewFsAna);
+  const ttDb = turntablePrepare(previewFsAna, state('turntable_vinyl'));
+  const shellacDb = shellacPrepare(previewFsAna, state('shellac_78'));
+  const fieldDb = fieldPrepareCurve(p, fs, acts(p, 'brir') && roomAtRate(room, previewFsAna));
+  const crossfeed = acts(p, 'crossfeed') ? state('crossfeed').level : 'off';
+  const brirPrep = brirPrepareCurve(room, previewFsAna);
 
   const evalDb = (f, side = 0) => {
-    const r2rVal = aPlan.dacReq ? r2rDacMagDb(f, r2rSt, fs) : 0;
+    const r2rVal = aPlan.dacReq ? r2rDacMagDb(f, converter, fs) : 0;
     if (r2rVal === null) return null;
-    return (aPlan.dacReq ? 0 : interpMagDb(f, upSt, fs, aPlan.r1))
+    const own = Math.min(f, fs / 2); // what works at the rate of the track goes on above half of it as it ends there
+    return (aPlan.dacReq ? 0 : interpMagDb(f, upsampler, fs, aPlan.r1))
       + r2rVal
-      + voicingDb(f, vMode, previewFsAna)
-      + mojo2MagDb(f, g20, g125, g3k, g20k, previewFsAna, fit)
-      + (qGainsOn ? quartetEqMagDb(f, qEq.gains) : 0)
-      + (qFiltOn ? quartetFilterMagDb(f, qEq, fs) : 0)
-      + linkwitzMagDb(f, ltSt, fs)
-      + rmeLoudnessMagDb(f, rmeSt, fs, volInfo)
+      + voicingDb(f, voicing, previewFsAna)
+      + (mojo2.enabled ? mojo2MagDb(f, mojo2.g20, mojo2.g125, mojo2.g3k, mojo2.g20k, previewFsAna, mojo2.fit) : 0)
+      + (quartet.enabled ? quartetEqMagDb(f, quartet.gains) : 0)
+      + quartetFilterMagDb(f, quartet, fs)
+      + linkwitzMagDb(f, linkwitz, fs)
+      + rmeLoudnessMagDb(own, loudness, fs, volInfo)
       + (deForceOn ? deemphMagDb(f) : 0)
-      + peqMagDb(f, peqSides[side], fs)
+      + peqMagDb(own, peqSides[side], fs)
       + pultecMagDb(f, pultecP)
       + neve1073MagDb(f, previewFsAna, neveP)
       + tube300bMagDb(f, previewFsAna, tubeP)
@@ -79,8 +57,8 @@ function renderCurveSvg() {
       + tapeMagDb(f, tapeP)
       + ttDb(f)
       + shellacDb(f)
-      + fieldDb(f)
-      + crossfeedCentreDb(f, crossfeedLevel, previewFsAna)
+      + fieldDb(own)
+      + crossfeedCentreDb(f, crossfeed, previewFsAna)
       + brirPrep.fn(f);
   };
 
@@ -88,20 +66,20 @@ function renderCurveSvg() {
   // While playing, draw only the band available from the source and its decoder.
   const sourceLimit = isPlayingPreset() ? Math.min(fs / 2, PLAYING_SOURCE.passband ?? Infinity) : Infinity;
   const fMax = Math.min(80000, previewFsOut / 2, sourceLimit, aPlan.dacReq ? 0.455 * fs : Infinity);
+  // Also at the centre of each filter: a narrow one would not show its depth between two points.
+  const points = [...specs.map(s => s.freq), ...fieldDb.centres].filter(f => f > fMin && f < fMax);
+  for (let i = 0; i <= 180; i++) points.push(fMin * ((fMax / fMin) ** (i / 180)));
+  points.sort((a, b) => a - b);
   let lo = -6, hi = 6;
-  const samples = peqSides.map((_, side) => {
-    const line = [];
-    for (let i = 0; i <= 180; i++) {
-      const f = fMin * ((fMax / fMin) ** (i / 180));
-      const db = evalDb(f, side);
-      if (db === null || !Number.isFinite(db)) continue;
-      line.push([f, db]);
-      if (db < lo) lo = db;
-      if (db > hi) hi = db;
-    }
-    return line;
-  });
-  const spanBig = (hi > 6.5 || lo < -11.5);
+  const samples = peqSides.map(() => []);
+  for (const f of points) {
+    const levels = peqSides.map((_, side) => evalDb(f, side));
+    if (!levels.every(Number.isFinite)) continue; // both lines have the same points
+    levels.forEach((db, side) => samples[side].push([f, db]));
+    lo = Math.min(lo, ...levels);
+    hi = Math.max(hi, ...levels);
+  }
+  const spanBig = (hi > 6.1 || lo < -11.5);
   const dbMin = spanBig ? -20 : -12;
   const dbMax = spanBig ? 20 : 6;
   const ticks = spanBig ? [18, 9, 0, -9, -18] : [6, 0, -6, -12];
@@ -140,15 +118,15 @@ function renderCurveSvg() {
     out += `<polygon class="c-fill" points="${x0},${zeroY} ${pts.join(' ')} ${x1},${zeroY}"/>`;
   }
   out += `<polyline class="c-line" points="${pts.join(' ')}"/>`;
-  if (right) {
+  if (right?.length) {
     out += `<polyline class="c-line c-right" points="${right.join(' ')}"/>`;
-    // Each line has its letter where the two are farthest apart.
-    const [l, r] = samples, gap = i => Math.abs(l[i][1] - r[i][1]);
-    const at = l.reduce((best, _, i) => (gap(i) > gap(best) ? i : best), 0);
-    for (const [name, line, other] of [['L', l, r], ['R', r, l]]) {
-      const y = yOf(line[at][1]) + (line[at][1] < other[at][1] ? 14 : -6);
-      out += `<text class="c-label" x="${xOf(line[at][0]).toFixed(1)}" y="${Math.max(padT + 8, Math.min(H - padB - 3, y)).toFixed(1)}" text-anchor="middle">${name}</text>`;
-    }
+    // The letters stand above and below the two lines where these are farthest apart on the chart. Rounding does not move them.
+    const [l, r] = samples.map(line => line.map(([, db]) => yOf(db))), gap = i => Math.abs(l[i] - r[i]);
+    const at = l.reduce((best, _, i) => (gap(i) > gap(best) + 1e-9 ? i : best), 0);
+    const x = xOf(samples[0][at][0]).toFixed(1), lower = l[at] > r[at] ? 'L' : 'R';
+    const low = Math.max(padT + 20, Math.min(H - padB - 3, Math.max(l[at], r[at]) + 14));
+    const high = Math.max(padT + 8, Math.min(low - 12, Math.min(l[at], r[at]) - 6));
+    for (const name of ['L', 'R']) out += `<text class="c-label" x="${x}" y="${(name === lower ? low : high).toFixed(1)}" text-anchor="middle">${name}</text>`;
   }
   out += `<g id="svg-crosshair" class="c-cross" style="display:none;">
     <line id="svg-ch-v" x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}"/>
@@ -221,7 +199,6 @@ function handleCurveLeave() {
 
 /* The names in the order of processing. */
 function computeActiveChain(p) {
-  const eff = p.effects || {};
   const catalog = STATE.effects_catalog || [];
   const engineRank = {
     builtin_dsd_plus: 10,
@@ -257,126 +234,83 @@ function computeActiveChain(p) {
     builtin_phase: 70,
   };
   const ordered = catalog.slice().sort((a, b) => (engineRank[a.engine] ?? 99) - (engineRank[b.engine] ?? 99));
-  const activeChain = [];
+  const without = conflictsOf(p).map(([rule]) => rule.without); // a preset of an older version, which plays without them
+  const activeChain = [], rate = isPlayingPreset() ? PLAYING_SOURCE.rate : 0;
   for (const it of ordered) {
-    const st = eff[it.id] || {};
-    if (!st.enabled || (it.engine === 'builtin_peq' && (skippedPeq(p) || !peqRuleCount()))) continue;
-    if (it.engine === 'camilladsp' && (isBrirEffective(p) || eff.room_fir?.enabled)) continue; // a preset of an older version, which plays without it
+    if (!acts(p, it.id, rate) || without.includes(it.id) || (it.engine === 'builtin_peq' && (skippedPeq(p) || !peqRuleCount()))) continue;
+    const st = settings(p, it.id, rate);
     if (it.engine === 'builtin_declip') {
-      activeChain.push(tr('Clip repair'));
+      if (!(isPlayingPreset() && PLAYING_SOURCE.notStereo)) activeChain.push(tr('Clip repair'));
     } else if (it.engine === 'builtin_upsampler') {
       const volInfo = resolvePreviewVolumeInfo(), fs = previewRate();
       const outSpec = resolvePreviewOutputSpec(p, fs, volInfo);
       const { L, Fo, r1 } = resolvePreviewAnalogPlan(p, fs, volInfo);
-      const limited = outSpec.isDsdOut ? !outSpec.dsdReachable : outSpec.capRate < resolvePreviewOutputSpec(p, fs).capRate;
+      const limited = outSpec.isDsdOut ? !outSpec.dsdReachable : outSpec.capRate < resolvePreviewOutputSpec(p, fs, { allChannels: volInfo.allChannels }).capRate;
       const outTag = outSpec.isDsdOut && outSpec.dsdReachable
-        ? `${st.mode.toUpperCase()} ${String(st.dsd_modulator || 'clans-7').toUpperCase()}`
+        ? `${st.mode.toUpperCase()} ${modulatorLabel(playedModulator(st.dsd_modulator, outSpec.reqDsdRate / Fo))}`
         : limited ? tr('{rate} (player limit {limit})', { rate: rateK(Fo), limit: rateK(outSpec.maxCap) }) : rateK(Fo);
-      const win = playedWindow(st.window || 'wta'), taps = pipelineTaps(st.taps, fs, L);
+      const win = playedWindow(st.window), taps = pipelineTaps(st.taps, fs, L);
       const resolved = win !== 'wta' ? win : (L >= 16 && taps <= 1048576 ? 'q20' : 'p20'); // as the engine chooses
       // The R-2R converter has its own filter or none. Most others do nothing on a source that has the rate of the effects already.
-      const filtered = !isR2rEffective(p) && worksAt(win, fs, r1);
+      const filtered = !acts(p, 'r2r_dac') && worksAt(win, fs, r1);
       activeChain.push(filtered ? `${filterLabel(resolved, taps)} · ${outTag}` : outTag);
     } else if (it.engine === 'builtin_r2r_dac') {
-      const rMix = Number(st.mix ?? 1.0);
-      if (rMix > 0) {
-        const rm = R2R_MODELS.find(x => x.id === st.model) || R2R_MODELS[0];
-        const rMode = (st.mode || 'nos').toUpperCase();
-        const mixNote = rMix < 0.999 ? ` ${fmtPct(rMix)}` : '';
-        activeChain.push(`${rm.short} ${rMode}${mixNote}`);
-      }
+      const rm = R2R_MODELS.find(x => x.id === st.model);
+      activeChain.push(`${rm.short} ${st.mode.toUpperCase()}${st.mix < 0.999 ? ` ${fmtPct(st.mix)}` : ''}`);
     } else if (it.engine === 'builtin_voicing') {
-      if ((st.voicing || 'wta-ref') === 'wta-ref') continue;
       const f = ALL_VOICINGS.find(x => x.id === (VOICING_ALIASES[st.voicing] || st.voicing));
       activeChain.push(f ? f.label : it.name);
     } else if (it.engine === 'builtin_dsd_plus') {
-      activeChain.push(`DSD+ ${st.mode === 'dsd-50k' ? 50 : 30} kHz`);
+      const most = resolvePreviewVolumeInfo().maxRate;
+      if (!most || most >= 176400) activeChain.push(`DSD+ ${st.mode === 'dsd-50k' ? 50 : 30} kHz`);
     } else if (it.engine === 'builtin_quartet_eq') {
-      const gs = Array.isArray(st.gains) ? st.gains : [];
-      const cnt = gs.filter(v => Math.abs(quantizeQuartetGain(v)) > 1e-9).length;
+      const count = st.gains.filter(quantizeQuartetGain).length;
       const parts = [];
-      if (cnt > 0) parts.push(tr('bands: {count}', { count: cnt }));
-      if (st.hf && st.hf !== 'off') parts.push(st.hf === '40k' ? 'HF 40K (>80k)' : `HF ${st.hf.toUpperCase()}`);
-      if (st.lf && st.lf !== 'off') parts.push(`LF ${st.lf} Hz`);
-      if (parts.length) activeChain.push(tr('Quartet EQ ({settings})', { settings: parts.join(' · ') }));
+      if (count) parts.push(tr('bands: {count}', { count }));
+      if (st.hf !== 'off') parts.push(st.hf === '40k' ? 'HF 40K (>80k)' : `HF ${st.hf.toUpperCase()}`);
+      if (st.lf !== 'off') parts.push(`LF ${st.lf} Hz`);
+      activeChain.push(tr('Quartet EQ ({settings})', { settings: parts.join(' · ') }));
     } else if (it.engine === 'builtin_mojo2_eq') {
-      const vals = [st.g20 | 0, st.g125 | 0, st.g3k | 0, st.g20k | 0];
-      if (vals.some(v => v !== 0)) activeChain.push(tr('Mojo 2 EQ ({gains})', { gains: vals.map(v => (v > 0 ? '+' : '') + v).join('/') }));
+      activeChain.push(tr('Mojo 2 EQ ({gains})', { gains: MOJO2_BANDS.map(({ key }) => (st[key] > 0 ? '+' : '') + st[key]).join('/') }));
     } else if (it.engine === 'builtin_rme_loudness') {
-      if (isEffectEffective(p, it.id)) {
-        const b = Number(st.bass_db ?? 7), treble = Number(st.treble_db ?? 7);
-        activeChain.push(st.style === 'iso226' ? tr('ISO 226 loudness')
-          : tr('RME loudness (+{bass}/+{treble} dB)', { bass: b.toFixed(1), treble: treble.toFixed(1) }));
-      }
+      activeChain.push(st.style === 'iso226' ? tr('ISO 226 loudness')
+        : tr('RME loudness (+{bass}/+{treble} dB)', { bass: st.bass_db.toFixed(1), treble: st.treble_db.toFixed(1) }));
     } else if (it.engine === 'builtin_linkwitz') {
-      const f0 = Number(st.f0 ?? 80), q0 = Number(st.q0 ?? 0.707);
-      const fp = Number(st.fp ?? 40), qp = Number(st.qp ?? 0.707);
-      if (Math.abs(f0 - fp) > 1e-6 || Math.abs(q0 - qp) > 1e-6) {
-        activeChain.push(`Linkwitz ${f0.toFixed(0)}→${fp.toFixed(0)} Hz`);
-      }
+      activeChain.push(`Linkwitz ${st.f0.toFixed(0)}→${st.fp.toFixed(0)} Hz`);
     } else if (it.engine === 'builtin_tape') {
-      const mix = Number(st.mix ?? 0.25);
-      if (mix > 1e-9) {
-        const sp = Number(st.speed ?? 15);
-        const mixPct = fmtPct(mix);
-        activeChain.push(sp ? tr('Tape emulation {speed} ips ({mix})', { speed: sp, mix: mixPct }) : tr('Tape emulation ({mix})', { mix: mixPct }));
-      }
+      const mix = fmtPct(st.mix);
+      activeChain.push(st.speed ? tr('Tape emulation {speed} ips ({mix})', { speed: st.speed, mix }) : tr('Tape emulation ({mix})', { mix }));
     } else if (it.engine === 'builtin_neve_1073') {
-      const mix = Number(st.mix ?? 0.65);
-      if (mix > 1e-9) activeChain.push(tr('Neve 1073 ({mix})', { mix: fmtPct(mix) }));
+      activeChain.push(tr('Neve 1073 ({mix})', { mix: fmtPct(st.mix) }));
     } else if (it.engine === 'builtin_pass_h2') {
-      const lvl = Number(st.level_pct ?? 0.5);
-      if (lvl > 1e-9) {
-        const polS = st.polarity === 'pos' ? '+' : '-';
-        activeChain.push(`Pass ${polS}H2 ${lvl.toFixed(2)}%`);
-      }
+      activeChain.push(`Pass ${st.polarity === 'pos' ? '+' : '-'}H2 ${st.level_pct.toFixed(2)}%`);
     } else if (it.engine === 'builtin_tube_300b') {
-      const mix = Number(st.mix ?? 0.50);
-      if (mix > 1e-9) activeChain.push(tr('WE 300B ({mix})', { mix: fmtPct(mix) }));
+      activeChain.push(tr('WE 300B ({mix})', { mix: fmtPct(st.mix) }));
     } else if (it.engine === 'builtin_pultec') {
-      const lb = Number(st.lf_boost ?? 0), la = Number(st.lf_atten ?? 0);
-      const hb = Number(st.hf_boost ?? 0), ha = Number(st.hf_atten ?? 0);
-      if (lb > 5e-6 || la > 5e-6 || hb > 5e-6 || ha > 5e-6) {
-        activeChain.push(tr('Pultec EQP-1A ({freq} Hz)', { freq: Number(st.lf_freq ?? 60) }));
-      }
+      activeChain.push(tr('Pultec EQP-1A ({freq} Hz)', { freq: st.lf_freq }));
     } else if (it.engine === 'builtin_otl_hd820') {
-      const rOut = Number(st.r_out ?? 43);
-      if (rOut > 1e-9) activeChain.push(tr('OTL ({impedance} Ω)', { impedance: rOut.toFixed(0) }));
+      activeChain.push(tr('OTL ({impedance} Ω)', { impedance: st.r_out.toFixed(0) }));
     } else if (it.engine === 'builtin_shellac_78') {
       activeChain.push(shellacLabel(st.model));
     } else if (it.engine === 'builtin_turntable_vinyl') {
-      const ttm = Number(st.mix ?? 0.70), ttc = Number(st.crosstalk ?? 0.75);
-      const ttd = Number(st.defects ?? 0), ttw = Number(st.wow ?? 0), tts = Number(st.subsonic ?? 0);
-      if (ttm > 1e-9 || ttc > 1e-9 || tts === 1 || ttd > 1e-9 || ttw > 1e-9) {
-        activeChain.push(turntableLabel(st.model));
-      }
+      activeChain.push(turntableLabel(st.model));
     } else if (it.engine === 'builtin_crossfeed') {
-      const lv = st.level || 'low';
-      if (lv !== 'off') {
-        activeChain.push(lv.startsWith('meier') ? tr('Meier crossfeed') : (lv.startsWith('bs2b') ? tr('BS2B crossfeed') : tr('X-PHD ({level})', { level: lv })));
-      }
+      const lv = st.level;
+      activeChain.push(lv.startsWith('meier') ? tr('Meier crossfeed') : (lv.startsWith('bs2b') ? tr('BS2B crossfeed') : tr('X-PHD ({level})', { level: lv })));
     } else if (isFieldEffect(it.id)) {
       const label = fieldChainLabel(p, it.id);
       if (label) activeChain.push(label);
     } else if (it.engine === 'builtin_brir') {
-      const mix = Number(st.mix ?? 1);
-      if (isBrirEffective(p) && roomAtRate(st, resolvePreviewAnalogPlan(p, previewRate(), resolvePreviewVolumeInfo()).Fana)) {
-        const rm = BRIR_ROOMS.find(x => x.id === (st.room || 'reference_room')) || BRIR_ROOMS[1];
-        const lbl = st.room === 'custom' ? (st.wav_file || tr('Custom room')) : rm.short;
-        activeChain.push(tr('BRIR {room} ({mix})', { room: lbl, mix: fmtPct(mix) }));
-      }
+      if (!roomAtRate(st, resolvePreviewAnalogPlan(p, previewRate(), resolvePreviewVolumeInfo()).Fana)) continue;
+      const room = st.room === 'custom' ? st.wav_file : BRIR_ROOMS.find(x => x.id === st.room).short;
+      activeChain.push(tr('BRIR {room} ({mix})', { room, mix: fmtPct(st.mix) }));
     } else if (it.engine === 'builtin_loudness_match') {
-      const dOn = st.dsp_auto_gain !== false;
-      const tm = st.track_mode || 'off';
-      if (dOn || tm !== 'off') {
-        const parts = [];
-        if (dOn) parts.push(tr('Auto'));
-        const target = Number(st.target_lufs ?? -18).toFixed(0);
-        if (tm !== 'off') parts.push(tm === 'album' ? tr('Album ~{target} LUFS', { target }) : tr('Track ~{target} LUFS', { target }));
-        activeChain.push(tr('Loudness matching ({settings})', { settings: parts.join(' + ') }));
-      }
+      const parts = st.dsp_auto_gain ? [tr('Auto')] : [];
+      const target = st.target_lufs.toFixed(0);
+      if (st.track_mode !== 'off') parts.push(st.track_mode === 'album' ? tr('Album ~{target} LUFS', { target }) : tr('Track ~{target} LUFS', { target }));
+      activeChain.push(tr('Loudness matching ({settings})', { settings: parts.join(' + ') }));
     } else if (it.engine === 'builtin_deemph') {
-      activeChain.push((st.mode || 'auto_min').startsWith('auto') ? tr('Auto de-emphasis') : tr('De-emphasis'));
+      activeChain.push(st.mode.startsWith('auto') ? tr('Auto de-emphasis') : tr('De-emphasis'));
     } else if (it.configured) {
       activeChain.push(it.name);
     }

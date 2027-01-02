@@ -11,15 +11,16 @@ import time
 from . import constants
 from .constants import PipelineInterrupted, SignalController, _unblock_child_signals, defer_signals
 from .decode_stages import build_decode_and_pre_stages, decoder_cmd, ffmpeg_cmd, loudness_method, read_part
+from .dsd_file import needs_new_header
 from .dsd_slices import _has_nonzero_slice, _parse_nonneg_decimal, _stream_dff_slice, _stream_dsf_slice
 from .dsd_splice import kept_start
 from .dsd_stream import _stream_file_interruptible, count_frames, run_stages, terminate_and_reap
 from .effect_resolver import build_hyper_sinc_cmd
-from .filter_styles import names_of
 from .gapless import Neighbour, converted_as, is_worn_record, level_edges, parse_neighbour, plan_join, start_edge_decoders
 from .join_ticket import done_path, give_back, level_of, write_level
 from .lead_out import note
 from .loudness_plan import build_loudness_plan
+from .menu_files import names_of
 from .output_stages import build_output_stage, compute_brir_wav_sha, frames_per_second
 from .probe import _probe_src_channels, probe_audio_meta, probe_audio_meta_with_channels
 from .route_context import (
@@ -104,7 +105,7 @@ def main(entry_script: str | None = None) -> int:
         except PipelineInterrupted:
             os._exit(0)
 
-    cli_max_rate = safe_int(args.max_rate, 0, 0, 768000)
+    cli_max_rate = safe_int(args.max_rate, 0, 0, 1536000)
     if cli_max_rate < 8000:
         cli_max_rate = 0
     in_bits = safe_int(args.in_bits, 16, 8, 32)
@@ -157,7 +158,7 @@ def main(entry_script: str | None = None) -> int:
         sigctl.check()
         in_fmt = args.in_fmt.lower()
         out_fmt = args.out_fmt.lower()
-        settings = Settings.read(Order(args.client, args.preset, args.player, out_fmt, in_bits, in_channels, cli_max_rate))
+        settings = Settings.read(Order(args.client, args.preset, args.player, out_fmt, in_bits, cli_max_rate))
         active_preset_id = preset_id = settings.preset_id
         player_max_rate = settings.player_max_rate
         file_path = args.file
@@ -181,12 +182,29 @@ def main(entry_script: str | None = None) -> int:
         is_dsd_input = (detected_fmt in ("dsf", "dff")) or (in_fmt in ("dsf", "dff")) or (raw_rate >= 2822400)
         fx = settings.effects_for(raw_rate, has_preemph_tag, is_dsd_input)
         src_channels = probed_channels
-        if fx.declip_enabled and not is_dsd_input and src_channels <= 0:
+        if "declip_restore" in fx.on and not is_dsd_input and src_channels <= 0:
             src_channels = _probe_src_channels(file_path)
-        plan = settings.plan(fx, raw_rate, detected_fmt, is_dst_compressed, src_channels, in_fmt)
+        plan = settings.plan(fx, raw_rate, detected_fmt, is_dst_compressed, src_channels, file_path, in_fmt)
 
-        # Pure-headroom FLAC (abs(headroom_db) > 1e-6) must NOT bypass hyper-sinc
-        plain_flac = not plan.is_dsd_input and not plan.has_effective_pcm_fx and not plan.has_headroom and out_fmt == "flc"
+        takes = 2 if out_fmt == "mp3" else settings.player_channels  # a limited bit rate makes every track one of two channels
+        if takes > 2:
+            from . import discrete  # which the players of most people never need
+
+            about = raw_rate, has_preemph_tag, is_dst_compressed, detected_fmt, total_src_samples, is_big_endian_pcm, meta_ok, probed_channels
+            track = discrete.Track.at(Neighbour(file_path, start_sec, end_sec), about)
+            channels = discrete.channels_out(fx, track.channels, takes) if out_fmt == "flc" else 0
+            args.next_track = discrete.next_alike(args.next_track, fx, takes, channels)
+            if channels:
+                return discrete.play(
+                    track, fx, plan, settings, channels, args,
+                    entry_path=entry_path,
+                    ids={"route_id": route_id, "stream_id": stream_id, "client_mac12": mac12, "telemetry_path": stream_telemetry_path(mac12, stream_id, preset_id)},
+                    sigctl=sigctl, procs=procs, helpers=helpers, publish=_publish_sidecar,
+                )
+
+        # Pure-headroom FLAC (abs(headroom_db) > 1e-6) must NOT bypass hyper-sinc, nor may more channels than the player puts out
+        plain = not plan.is_dsd_input and not plan.has_effective_pcm_fx and not plan.has_headroom and out_fmt == "flc"
+        plain_flac = plain and not plan.surround
         prev = parse_neighbour(args.prev_track)
         if plain_flac and not prev:
             needs_downsample = (raw_rate > 655350) or (player_max_rate > 0 and raw_rate > plan.rate_cap)
@@ -226,10 +244,10 @@ def main(entry_script: str | None = None) -> int:
         if (
             plan.is_dsd_input and detected_fmt == "dsf" and out_fmt == "dsf"
             and not plan.has_effective_pcm_fx and not plan.dsd_plus_active
-            and not plan.has_headroom
+            and not plan.has_headroom and not plan.surround
             and (player_max_rate <= 0 or raw_rate <= player_max_rate * 32)
         ):
-            is_slice = _has_nonzero_slice(start_sec, end_sec)
+            is_slice = _has_nonzero_slice(start_sec, end_sec) or needs_new_header(file_path)
             dsf_kind = "slice_dsf" if is_slice else "pipe_copy_dsf"
             _publish_sidecar(
                 dsf_kind, "running",
@@ -247,34 +265,6 @@ def main(entry_script: str | None = None) -> int:
             _publish_sidecar(dsf_kind, "finished")
             return 0
 
-        if not plan.is_dsd_input and out_fmt == "pcm" and in_channels > 2:
-            be = is_big_endian_pcm and (in_fmt == "aif" or detected_fmt == "aif")
-            pcm_fmt_map = (
-                {8: "s8", 16: "s16be", 24: "s24be", 32: "s32be"}
-                if be
-                else {8: "s8", 16: "s16le", 24: "s24le", 32: "s32le"}
-            )
-            tgt_bits = 8 if in_bits <= 8 else (16 if in_bits <= 16 else (24 if in_bits <= 24 else 32))
-            mc_src_ch = src_channels if src_channels > 0 else _probe_src_channels(file_path)
-            _publish_sidecar(
-                "transcode_external", "running",
-                in_fmt=plan.canon_in_fmt, out_fmt="pcm",
-                raw_rate=raw_rate, dec_rate=raw_rate, out_rate=raw_rate, out_bits=tgt_bits,
-                channels=in_channels,
-            )
-            mc_cmd = ffmpeg_cmd(*read_part(file_path, raw_rate, start_sec, end_sec), [
-                "-vn", *(["-ac", str(in_channels)] if mc_src_ch > 0 and mc_src_ch != in_channels else []),
-                "-f", pcm_fmt_map[tgt_bits], "-",
-            ])
-            rc = run_stages([mc_cmd], procs, sigctl)
-            _publish_sidecar("transcode_external", "finished" if rc == 0 else "error")
-            return rc
-
-        if out_fmt == "dsf" and not os.path.exists(constants.SOX_DSD):
-            _publish_sidecar("error", "error", error_code="sox_dsd_missing")
-            constants.tell("out-fmt 'dsf' requires sox-dsd binary")
-            return 1
-
         held = safe_int(args.player_buffer, 0, 0, 1 << 40) / 8 / (frames_per_second(fx, plan, out_fmt, player_max_rate) or math.inf)
         join = plan_join(
             fx, plan,
@@ -290,6 +280,7 @@ def main(entry_script: str | None = None) -> int:
             ticket_id=args.join_ticket,
             fixed_length=out_fmt == "dsf",
             player_sec=held or math.inf,
+            plain=plain,
             route=settings.route,
         )
         ticket = join.ticket
@@ -324,7 +315,8 @@ def main(entry_script: str | None = None) -> int:
             sigctl=sigctl,
             prev_path=join.prev_path,
             next_path=join.next_path,
-            plain_channels=src_channels if plain_flac else 0,
+            channels=src_channels,
+            on_both_sides=plain_flac and src_channels == 1,
         )
 
         out_plan = build_output_stage(
@@ -351,6 +343,10 @@ def main(entry_script: str | None = None) -> int:
             _publish_sidecar("error", "error", error_code=out_plan.error_code)
             constants.tell(out_plan.error_msg)
             return 1
+        if out_fmt == "dsf" and not out_plan.engine_dsd and not os.path.exists(constants.SOX_DSD):
+            _publish_sidecar("error", "error", error_code="sox_dsd_missing")
+            constants.tell("out-fmt 'dsf' requires sox-dsd binary")
+            return 1
 
         active_tel_path = stream_telemetry_path(mac12, stream_id, preset_id)
         engine_tel_path = active_tel_path
@@ -373,8 +369,10 @@ def main(entry_script: str | None = None) -> int:
                 stream_id=stream_id,
                 client_mac12=mac12,
                 telemetry_path=engine_tel_path,
-                in_f32=plan.use_f32_input,
+                in_f32=plan.use_f32_input and not fx.pre_stages_spec,
                 force_proof=plan.force_proof,
+                in_layout=plan.in_layout,
+                in_peak=plan.in_peak,
             )
         )
         kind = raw_rate, detected_fmt, has_preemph_tag, is_dst_compressed, probed_channels
@@ -389,6 +387,7 @@ def main(entry_script: str | None = None) -> int:
             dsf_before = kept_start(done_path(args.prev_stream), out_plan.final_dsd_rate)
         if out_plan.edge_frames:
             edge_options += ["--edge-frames", str(out_plan.edge_frames)]
+        edge_options += out_plan.engine_dsd  # not in build_hyper_sinc_cmd, by which joins compare the sound of the engine
         stages[-1].extend(edge_options)
         stage_fds = {len(stages) - 1: engine_fds, 0: decoder_fds}
         if out_plan.stage_cmd:
@@ -396,11 +395,12 @@ def main(entry_script: str | None = None) -> int:
         dsf_bits = out_plan.patch_dsf_bits
         if callable(dsf_bits):  # the header is waiting for how much there is to decode, which takes little time
             as_long = replace(plan, declip_active=False) if plan.dec_rate == raw_rate else plan
-            command = stages[0] if plan.is_dsd_input else decoder_cmd(fx, as_long, file_path, raw_rate, start_sec=start_sec, end_sec=end_sec)
+            command = stages[0] if plan.is_dsd_input else decoder_cmd(
+                fx, as_long, file_path, raw_rate, start_sec=start_sec, end_sec=end_sec, channels=src_channels)
             with defer_signals():
                 counted = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, preexec_fn=_unblock_child_signals)
                 helpers.append(counted)
-            dsf_bits = lambda: out_plan.patch_dsf_bits(count_frames(counted, sigctl))
+            dsf_bits = lambda: out_plan.patch_dsf_bits(count_frames(counted, sigctl, channels=len(plan.in_layout) or 2))
 
         brir_wav_file, brir_wav_sha = compute_brir_wav_sha(fx)
         _publish_sidecar(
@@ -409,6 +409,7 @@ def main(entry_script: str | None = None) -> int:
             out_fmt=out_fmt,
             raw_rate=raw_rate,
             dec_rate=plan.dec_rate,
+            measured_rate=plan.measured_rate,
             engine_out_rate=plan.out_rate,
             engine_out_bits=plan.out_bits,
             out_rate=out_plan.final_wire_rate,
@@ -424,34 +425,38 @@ def main(entry_script: str | None = None) -> int:
             declip_bypass_reason=plan.declip_bypass_reason,
             unreported_effects=unreported_effects(fx, plan),
             filter_names=names_of(fx.up_style) if fx.up_style else {},
+            modulator_names=names_of(fx.modulator_file) if out_plan.engine_dsd and fx.modulator_file else {},
+            **({"source_channels": src_channels, "surround": plan.surround} if plan.surround else {}),
             **lufs_meta,
         )
-        # sox-dsd needs to seek in the output. With procfs, both processes can reopen the unlinked file;
-        # even SIGKILL then leaves no partial track behind.
+        # The last stage needs to seek in the output, the engine in its standard output. With procfs, both processes can reopen the
+        # unlinked file; even SIGKILL then leaves no partial track behind.
         path = out_plan.seekable_dsf_tmp
-        if path and os.path.isdir("/proc/self/fd"):
+        if path:
             dsf_file = open(path, "r+b")
+        if path and os.path.isdir("/proc/self/fd"):
             os.unlink(path)
             temp_files.remove(path)
             out_plan.seekable_dsf_tmp = f"/proc/self/fd/{dsf_file.fileno()}"
-            writer_fd = os.dup(dsf_file.fileno())
-            stage_fds[len(stages) - 1] = (writer_fd,)
-            stages[-1][stages[-1].index(path)] = f"/proc/self/fd/{writer_fd}"
+            if not out_plan.engine_dsd:
+                writer_fd = os.dup(dsf_file.fileno())
+                stage_fds[len(stages) - 1] = (writer_fd,)
+                stages[-1][stages[-1].index(path)] = f"/proc/self/fd/{writer_fd}"
         rc = run_stages(
             stages, procs, sigctl,
             patch_dsf_bits=dsf_bits,
             seekable_dsf_tmp=out_plan.seekable_dsf_tmp,
+            last_out=dsf_file if out_plan.engine_dsd else None,
             expected_dsd_rate=out_plan.final_dsd_rate,
             telemetry_path=engine_tel_path,
             expected_stream_id=stream_id,
             engine_out_rate=plan.out_rate,
             stage_fds=stage_fds,
-            last_env=out_plan.stage_env,
             dsf_edge_bits=out_plan.dsf_edge_bits,
             dsf_before=dsf_before,
             dsf_hiss=is_worn_record(fx),
             dsf_keep=ticket + ".done" if ticket and join.claimed else "",
-            tell_dsd_speed=lambda speed: write_dsd_speed(mac12, stream_id, speed),
+            tell_dsd_speed=None if out_plan.engine_dsd else lambda speed: write_dsd_speed(mac12, stream_id, speed),
         )
         ended_well = rc == 0 and not sigctl.output_closed and not sigctl.interrupted_sig
         _publish_sidecar("hyper", "finished" if rc == 0 else "error")

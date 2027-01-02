@@ -5,14 +5,13 @@
 //   Crosstalk cancellation   RACE (Glasgal & Miller) or a constant-regularised inverse (Kirkeby & Nelson)
 //   Stereo field             Blumlein/Gerzon bass shuffler, phantom-centre tone (Gunnarsson 2024)
 //   Loudspeaker phase        inverse all-pass of Linkwitz-Riley crossovers and of a sealed/vented box
-//   Headphone target         AutoEq parametric presets (MIT, Jaakko Pasanen) and a diffuse-field variant
+//   Headphone target         the sections of a correction curve, which the command line gives (see headphones/)
 
 #include "brir_convolver.hpp"
 #include <array>
 #include <complex>
 #include <span>
 #include <string>
-#include <string_view>
 #include <vector>
 
 namespace field {
@@ -27,6 +26,11 @@ struct Crossover {
     int order = 4; // Linkwitz-Riley 2, 4 or 8
 };
 
+struct Band {
+    char type; // 'L' low shelf, 'P' peaking, 'H' high shelf
+    double hz, gain_db, q;
+};
+
 struct Params {
     int xtc_mode = 0; // 0 off, 1 regularised, 2 race
     double xtc_span_deg = 30.0;
@@ -38,61 +42,18 @@ struct Params {
     int box = 0; // 0 none, 1 sealed, 2 vented (fourth-order Butterworth alignment)
     double box_hz = 40.0;
     double box_q = 0.707;
-    int headphone = 0; // index into kHeadphones + 1
+    std::vector<Band> headphone; // sections of the correction for a headphone
     double headphone_strength = 1.0;
     double headphone_bass_db = 0.0;
 
     bool xtc_on() const noexcept { return xtc_mode != 0 && xtc_strength > 0.0; }
     bool stereo_on() const noexcept { return bass_width_db > 0.0 || centre_tone > 0.0; }
     bool phase_on() const noexcept { return !crossovers.empty() || box != 0; }
-    bool headphone_on() const noexcept { return (headphone != 0 && headphone_strength > 0.0) || headphone_bass_db > 0.0; }
+    bool headphone_on() const noexcept { return (!headphone.empty() && headphone_strength > 0.0) || headphone_bass_db > 0.0; }
     bool active() const noexcept { return xtc_on() || stereo_on() || phase_on() || headphone_on(); }
     // Filters that act ahead of time need a modelling delay.
     bool needs_lookahead() const noexcept { return xtc_on() || stereo_on() || phase_on(); }
 };
-
-struct Band {
-    char type; // 'L' low shelf, 'P' peaking, 'H' high shelf
-    double hz, gain_db, q;
-};
-
-struct Headphone {
-    const char* id;
-    std::array<Band, 10> bands;
-};
-
-// Harman rows: AutoEq, oratory1990 measurements. Diffuse rows: the same measurements against the GRAS KEMAR
-// diffuse field; use them in front of a measured BRIR, whose room already provides what the Harman curve adds. The top
-// shelf of the HD 820 diffuse row is held at 3 dB (fit: 5.8 dB) because measurement rigs disagree above 10 kHz.
-// AutoEq softens Harman IE 2019 around 3-4 kHz and in the bass. Insertion depth affects the treble, so fit only the
-// broad trend above 7 kHz and keep it within +2.5 dB of 1 kHz across input rates.
-constexpr std::array<Headphone, 6> kHeadphones = {{
-    {"hd820_harman", {{{'L', 105, -2.9, 0.70}, {'P', 147, -8.6, 1.79}, {'P', 294, 7.6, 2.24}, {'P', 5732, 1.8, 0.18},
-                       {'P', 965, -3.9, 1.74}, {'H', 10000, -1.1, 0.70}, {'P', 74, 6.7, 2.74}, {'P', 69, -2.8, 0.80},
-                       {'P', 3823, 3.6, 5.33}, {'P', 5091, -4.0, 5.68}}}},
-    {"hd820_diffuse", {{{'L', 83, -11.4, 0.86}, {'P', 165, -4.2, 2.08}, {'P', 8718, 3.5, 5.0}, {'P', 274, 8.0, 2.24},
-                        {'P', 3066, 4.7, 0.58}, {'P', 972, -5.2, 1.13}, {'P', 117, -12.0, 0.81}, {'P', 5219, -5.3, 3.97},
-                        {'P', 75, 8.0, 2.13}, {'H', 10616, 3.0, 0.90}}}},
-    {"hd800s_harman", {{{'L', 105, 6.6, 0.70}, {'P', 142, -2.3, 0.30}, {'P', 1959, 2.5, 0.88}, {'P', 5679, -4.4, 4.36},
-                        {'P', 212, -0.5, 2.36}, {'H', 10000, -4.3, 0.70}, {'P', 1043, -1.0, 2.89}, {'P', 1445, 1.0, 3.43},
-                        {'P', 2640, -0.9, 4.01}, {'P', 3421, 1.3, 5.47}}}},
-    {"hd800s_diffuse", {{{'L', 87, 3.4, 0.90}, {'P', 1933, 2.3, 1.11}, {'P', 261, -3.2, 0.54}, {'P', 8812, 4.0, 4.3},
-                         {'P', 5694, -4.9, 2.58}, {'P', 43, -5.9, 0.44}, {'P', 3343, 1.0, 5.0}, {'P', 1014, -1.5, 2.32},
-                         {'P', 2503, 3.1, 0.69}, {'H', 8999, 2.2, 0.90}}}},
-    {"ie900_harman", {{{'L', 105, -2.3, 0.70}, {'P', 4081, 5.0, 2.86}, {'P', 204, -2.6, 1.13}, {'P', 1472, -2.7, 2.33},
-                       {'P', 2956, 5.2, 2.42}, {'H', 10000, -4.4, 0.70}, {'P', 67, 0.6, 1.76}, {'P', 26, -0.9, 3.19},
-                       {'P', 729, 0.4, 2.54}, {'P', 376, -0.4, 2.69}}}},
-    {"ie900_diffuse", {{{'L', 40, -14.0, 0.61}, {'P', 95, 1.8, 1.20}, {'P', 139, 1.2, 3.65}, {'P', 88, -14.0, 0.30},
-                        {'P', 401, -1.18, 1.30}, {'P', 1470, -8.03, 1.00}, {'P', 3047, 7.46, 0.83}, {'P', 5350, -4.81, 2.88},
-                        {'P', 6924, -4.43, 3.89}, {'H', 7000, -3.06, 0.90}}}},
-}};
-
-inline int parse_headphone_id(std::string_view s) noexcept {
-    for (size_t i = 0; i < kHeadphones.size(); ++i) {
-        if (s == kHeadphones[i].id) return static_cast<int>(i) + 1;
-    }
-    return 0;
-}
 
 // RBJ audio-EQ-cookbook section evaluated at z^-1.
 inline Cplx rbj(const Band& b, double fs, Cplx z1) noexcept {
@@ -112,6 +73,22 @@ inline Cplx rbj(const Band& b, double fs, Cplx z1) noexcept {
         d2 = (a + 1.0) + s * (a - 1.0) * c - sq;
     }
     return (n0 + z1 * (n1 + z1 * n2)) / (d0 + z1 * (d1 + z1 * d2));
+}
+
+// Seconds in which the sections of a correction die away by 70 dB. Above 20 Hz a filter of that length keeps within 0.04 dB
+// of them up to a Q of 4, and within 0.15 dB at a Q of 10. In a power below 1 the zeros of a section ring as its poles do.
+inline double decay(const Params& p) noexcept {
+    const auto resonance = [](double hz, double q) {
+        return 3.5 * std::numbers::ln10 / (2.0 * kPi * hz) * (q > 0.5 ? 2.0 * q : (1.0 + std::sqrt(1.0 - 4.0 * q * q)) / (2.0 * q));
+    };
+    double longest = 0.0;
+    for (const auto& b : p.headphone) {
+        const double a = std::pow(10.0, b.gain_db / 40.0), r = b.type == 'L' ? 1.0 / std::sqrt(a) : std::sqrt(a);
+        const double poles = b.type == 'P' ? resonance(b.hz, b.q * a) : resonance(b.hz * r, b.q);
+        const double zeros = b.type == 'P' ? resonance(b.hz, b.q / a) : resonance(b.hz / r, b.q);
+        longest = std::max({longest, poles, p.headphone_strength < 1.0 ? zeros : 0.0});
+    }
+    return p.headphone_strength > 0.0 ? longest : 0.0;
 }
 
 // Phase of a digital section with poles from s^2 + s/q + 1 (bilinear, pre-warped at hz): numerator over denominator,
@@ -210,9 +187,9 @@ inline std::pair<Cplx, Cplx> response(const Params& p, double fs, double f) noex
     if (p.headphone_on()) {
         const Cplx z1 = std::polar(1.0, -2.0 * kPi * f / fs);
         Cplx h{1.0, 0.0};
-        if (p.headphone != 0 && p.headphone_strength > 0.0) {
+        if (p.headphone_strength > 0.0) {
             // Each section turns the phase by less than 90 degrees, so a real power is still minimum phase.
-            for (const auto& b : kHeadphones[static_cast<size_t>(p.headphone - 1)].bands) h *= std::pow(rbj(b, fs, z1), p.headphone_strength);
+            for (const auto& b : p.headphone) h *= std::pow(rbj(b, fs, z1), p.headphone_strength);
         }
         if (p.headphone_bass_db > 0.0) h *= rbj({'L', 105.0, p.headphone_bass_db, 0.70}, fs, z1);
         mid *= h;
@@ -226,17 +203,18 @@ public:
     bool enabled = false;
     Params params{};
     size_t delay = 0; // input samples
+    size_t length = 0;
     double peak_db = 0.0;
 
     void configure(const Params& p, int fs, size_t block, int threads) {
         enabled = false;
         params = p;
         params.xtc_sine = std::sin(p.xtc_span_deg * kPi / 360.0);
-        delay = 0;
+        delay = length = 0;
         peak_db = 0.0;
         if (!p.active()) return;
         rate_ = fs;
-        const size_t n = std::bit_ceil(static_cast<size_t>(0.35 * fs));
+        const size_t n = length = std::bit_ceil(static_cast<size_t>(std::max(0.35, decay(p)) * fs));
         const size_t bins = n / 2 + 1;
         delay = p.needs_lookahead() ? n / 2 : 0;
         CVec spec[2] = {CVec(bins), CVec(bins)};

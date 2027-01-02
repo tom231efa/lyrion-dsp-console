@@ -22,11 +22,12 @@ import zipfile
 
 from tests.test_effect_schema import REPO, run_perl
 from tests.test_rule_table import PERL_PLUGIN
+from hifi_pipeline import filter_styles, modulators
 
 try:
     from aiohttp import web
     from aiohttp.test_utils import TestClient, TestServer
-    from dsp_app import api, constants, lufs_api, managed
+    from dsp_app import api, constants, lufs_api, lufs_schedule, managed
 except ImportError:
     managed = None
 
@@ -37,9 +38,10 @@ my $in = decode_json(do { local $/; <STDIN> });
 $main::httpaddr = delete $PREFS{addr};
 ($Plugins::HiFiDSPCaps::Host::MEMORY, $Plugins::HiFiDSPCaps::Host::PROC) = map { "$in->{box}/$_" } qw(memory proc);
 { no warnings 'once'; *Slim::Utils::Misc::findbin = sub { $in->{found}{$_[0]} }; }
+%ENV = (%ENV, %{$in->{env}});
 my $ok = hostInit($in->{plugin});
 hostWriteState() if $ok;
-print encode_json({ok => $ok, problem => scalar(hostProblem()), say => [hostProblem()], run => hostRun(), rules => hostRulesFile(), env => {map { $_ => $ENV{$_} } grep { /^(?:HIFI|OMP)_/ } keys %ENV}});
+print encode_json({ok => $ok, problem => scalar(hostProblem()), say => [hostProblem()], run => hostRun(), rules => hostRulesFile(), env => {map { $_ => $ENV{$_} } grep { /^(?:HIFI|G?OMP)_/ } keys %ENV}});
 """
 FLAGS = "avx avx2 bmi1 bmi2 f16c fma abm movbe sse4_2".split()
 
@@ -69,7 +71,7 @@ class PackageTest(unittest.TestCase):
         file.unlink(missing_ok=True)
         return count
 
-    def host(self, flags=FLAGS, cores=6, allowed="0-1023", quota="max 100000", model="Zen 2", group="0::/", mounts=(("/", "cgroup", "cgroup2 cgroup rw"),), **prefs):
+    def host(self, flags=FLAGS, cores=6, allowed="0-1023", quota="max 100000", model="Zen 2", group="0::/", mounts=(("/", "cgroup", "cgroup2 cgroup rw"),), env=None, **prefs):
         (self.box / "proc/self").mkdir(parents=True, exist_ok=True)
         (self.box / "proc/cpuinfo").write_text("".join(  # two threads a core, as Linux lists them: first one of each core
             f"processor\t: {cpu}\nmodel name\t: {model}\nphysical id\t: 0\ncore id\t\t: {cpu % cores}\nflags\t\t: {' '.join(flags)}\n\n" for cpu in range(2 * cores)))
@@ -79,7 +81,7 @@ class PackageTest(unittest.TestCase):
             f"33 20 0:28 {shown} {self.box}/{folder} rw,relatime shared:8 - {kind}\n" for shown, folder, kind in mounts))
         (self.box / "cgroup").mkdir(exist_ok=True)
         (self.box / "cgroup/cpu.max").write_text(quota + "\n")
-        given = {"plugin": str(self.plugin), "box": str(self.box),
+        given = {"plugin": str(self.plugin), "box": str(self.box), "env": env or {},
                  "found": {"flac": "/lms/Bin/flac"},
                  "prefs": {"dir": str(self.box / "prefs"), "cachedir": str(self.box / "cache"), "language": "EN", "httpport": 9001, **prefs}}
         return run_perl("host", given, HOST)
@@ -118,6 +120,11 @@ class PackageTest(unittest.TestCase):
             mounts = (("/", "cg/cpuset", "cgroup cgroup rw,cpuset"), (shown, folder, "cgroup cgroup rw,cpu,cpuacct"), ("/", "cgroup", "cgroup2 cgroup rw"))
             got = self.host(group=f"4:cpu,cpuacct:{group}\n0::/", mounts=mounts)
             self.assertEqual(got["env"]["OMP_NUM_THREADS"], str(threads), (shown, folder, group))
+
+    def test_threads_are_not_bound_to_cores(self):
+        """The programs that work on a track would all take the same first cores, and DSD512 would be made at a third of the speed."""
+        env = self.host(env={"OMP_PROC_BIND": "close", "OMP_PROC_BIND_ALL": "spread", "OMP_PLACES": "cores", "GOMP_CPU_AFFINITY": "0-3", "OMP_NUM_THREADS": "3"})["env"]
+        self.assertEqual({name: value for name, value in env.items() if "OMP" in name}, {"OMP_NUM_THREADS": "3", "OMP_WAIT_POLICY": "PASSIVE"})
 
     def test_a_computer_that_cannot_run_it_is_left_alone(self):
         for without in ("avx2", "fma"):
@@ -209,8 +216,8 @@ print encode_json([[sort @watched], [sort keys %asked]]);
         """The link under Extras works at the address of every skin, and an album shelf says when the library holds more than it was asked for."""
         got = run_perl("skins", {"run": str(self.box)}, PERL_PLUGIN + r"""
 BEGIN { @INC{qw(Slim/Schema.pm Slim/Web/Settings.pm)} = (__FILE__) x 2 }
-{ package Albums; sub prepare { $_[0] } sub execute { $_[0]{left} = $_[1] < 46 ? $_[1] : 46 } sub fetchrow_array { my $n = $_[0]{left}--; $n > 0 ? ($n, "A$n", undef, 'B', 96000, 24) : () } }
-my (%links, %shelves);
+{ package Albums; sub prepare { $_[0] } sub execute { $_[0]{left} = $_[1] < 46 ? $_[1] : 46 } sub fetchrow_array { my $n = $_[0]{left}--; $n > 0 ? ($n, "A$n", undef, 'B', $n < 7 ? (44100 + 3900 * ($n % 2)) * 64 * 2 ** ($n - 1) : 96000, 24) : () } }
+my (%links, %shelves, %names);
 sub main::WEBUI { 1 }
 sub Slim::Web::Settings::new {}
 sub Slim::Web::Pages::addPageLinks { $links{$_[1]} = $_[2]{PLUGIN_HIFIDSPCAPS} }
@@ -222,17 +229,21 @@ $p->initPlugin;
 $p->postinitPlugin;
 my %said;
 for my $shelf (keys %shelves) {
-    for my $asked (0, 20, 45, 46, 25000) { $shelves{$shelf}->(undef, sub { push @{$said{$shelf}}, [$_[0]{count}, scalar @{$_[0]{item_loop}}] }, {quantity => $asked}) }
+    for my $asked (0, 20, 45, 46, 25000) { $shelves{$shelf}->(undef, sub { push @{$said{$shelf}}, [$_[0]{count}, scalar @{$_[0]{item_loop}}]; $names{$shelf} = [map { (split ' ', $_->{text})[-1] } @{$_[0]{item_loop}}] }, {quantity => $asked}) }
 }
-print encode_json([$links{plugins}, \%said]);
+print encode_json([$links{plugins}, \%said, [@{$names{hifi_dsd}}[-6 .. -1]]]);
 """)
-        self.assertEqual(got, ["/dsp/", dict.fromkeys(("hifi_dsd", "hifi_hires"), [[21, 20], [21, 20], [46, 45], [46, 46], [46, 46]])])
+        self.assertEqual(got, ["/dsp/", dict.fromkeys(("hifi_dsd", "hifi_hires"), [[21, 20], [21, 20], [46, 45], [46, 46], [46, 46]]),
+                               [f"DSD{times}" for times in (2048, 1024, 512, 256, 128, 64)]])
 
     def test_all_that_the_repository_names_lies_beside_it(self):
         spec = importlib.util.spec_from_file_location("package", REPO / "packaging/package.py")
         package = importlib.util.module_from_spec(spec)
         with mock.patch("subprocess.run", return_value=mock.Mock(stdout=b"1800000000")):  # the time of the last commit
             spec.loader.exec_module(package)
+        for menu in (filter_styles.FILES, modulators.FILES):  # the pipeline looks for them beside its scripts, as here
+            folder = os.path.relpath(menu.shipped_dir, REPO)
+            self.assertIn((folder, f"app/{folder}"), package.PARTS)
         out = self.box / "out"
         out.mkdir()
         (self.box / "cache/src").mkdir(parents=True)
@@ -433,10 +444,10 @@ class ManagedPanelTest(unittest.IsolatedAsyncioTestCase):
 
         for track_mode, bound, tracks, wanted in (("album", True, 0, True), ("album", False, 0, False), ("off", True, 0, False), ("off", False, 9, True)):
             start = mock.AsyncMock()
-            with (mock.patch.object(lufs_api, "SCAN_FIRST_SEC", 0), mock.patch.object(lufs_api, "_is_scanner_locked", lambda: False),
+            with (mock.patch.object(lufs_schedule, "SCAN_FIRST_SEC", 0), mock.patch.object(lufs_api, "_is_scanner_locked", lambda: False),
                   mock.patch.object(lufs_api, "start_scan", start), mock.patch.object(lufs_api, "_load_lufs_db_counts", lambda: {"tracks": 0, "missing": tracks}),
                   mock.patch.object(lufs_api.storage, "ensure_config", lambda: config(track_mode, bound))):
-                music = lufs_api.NewMusic()
+                music = lufs_schedule.NewMusic()
                 for _ in range(2):
                     await music.measure_when_due()
                 self.assertEqual(start.await_args_list, [mock.call("missing", False)] if wanted else [], (track_mode, bound, tracks))
@@ -465,10 +476,10 @@ class ManagedPanelTest(unittest.IsolatedAsyncioTestCase):
                 return scans[:]
 
             with (mock.patch.object(constants, "LMS_STATE_FILE", told), mock.patch.object(lufs_api, "_is_scanner_locked", lambda: running),
-                  mock.patch.object(lufs_api, "start_scan", start), mock.patch.object(lufs_api, "_wanted", lambda cfg: wanted),
+                  mock.patch.object(lufs_api, "start_scan", start), mock.patch.object(lufs_schedule, "_wanted", lambda cfg: wanted),
                   mock.patch.object(lufs_api, "_read_lufs_status_sync", lambda: {"state": "done", "job_id": "", "retry": False}),
-                  mock.patch.object(lufs_api.storage, "ensure_config", dict), mock.patch.object(lufs_api, "time", SimpleNamespace(monotonic=lambda: clock))):
-                music = lufs_api.NewMusic()
+                  mock.patch.object(lufs_api.storage, "ensure_config", dict), mock.patch.object(lufs_schedule, "time", SimpleNamespace(monotonic=lambda: clock))):
+                music = lufs_schedule.NewMusic()
                 self.assertEqual(await later(3600, 0), [120])  # an older plug-in does not tell
                 self.assertEqual(await later(12 * 3600), [120 + 12 * 3600])
                 clock = 1000.0
@@ -497,12 +508,12 @@ class ManagedPanelTest(unittest.IsolatedAsyncioTestCase):
             return web.Response(status=202)
 
         with (mock.patch.object(lufs_api, "_is_scanner_locked", lambda: False), mock.patch.object(lufs_api, "start_scan", start),
-              mock.patch.object(lufs_api, "_wanted", lambda cfg: True), mock.patch.object(lufs_api.storage, "ensure_config", dict),
+              mock.patch.object(lufs_schedule, "_wanted", lambda cfg: True), mock.patch.object(lufs_api.storage, "ensure_config", dict),
               mock.patch.object(lufs_api, "_read_lufs_status_sync", lambda: {"job_id": "a", "retry": False, **ends[results.pop(0)]}),
               mock.patch.dict(lufs_api._ACTIVE_SCAN_META, {"job_id": "a"}),
               mock.patch.object(lufs_api.lms_state, "library_scanned", lambda: 1),
-              mock.patch.object(lufs_api, "time", SimpleNamespace(monotonic=lambda: clock)), contextlib.redirect_stderr(io.StringIO())):
-            music = lufs_api.NewMusic()
+              mock.patch.object(lufs_schedule, "time", SimpleNamespace(monotonic=lambda: clock)), contextlib.redirect_stderr(io.StringIO())):
+            music = lufs_schedule.NewMusic()
             for given, wanted in ((["killed", "unread", "never began", "done", "done"], [2, 17, 47, 107, 107 + 720]), (["failed"] * 9, [2, 17, 47, 107, 227, 467, 947, 1667, 2387]),
                                   (["refused"] * 9, [2, 17, 47, 107, 227, 467, 947, 1667, 2387])):
                 results[:], scans[:], clock = given, [], 0.0
@@ -514,7 +525,7 @@ class ManagedPanelTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_panel_looks_for_new_music_until_lms_ends(self):
         looked = mock.AsyncMock()
-        with (mock.patch.object(managed.lufs_api.NewMusic, "measure_when_due", looked), mock.patch.object(managed, "PARENT_CHECK_SEC", 0),
+        with (mock.patch.object(managed.lufs_schedule.NewMusic, "measure_when_due", looked), mock.patch.object(managed, "PARENT_CHECK_SEC", 0),
               mock.patch.object(managed.os, "getppid", side_effect=[7, 7, 1]), mock.patch.object(managed.os, "kill") as end):
             await managed._follow_lms(7)
         self.assertEqual([looked.await_count, end.call_count], [2, 1])

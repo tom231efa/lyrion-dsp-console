@@ -1,16 +1,16 @@
 """The OTL output stage at the level of the headphones, after the room and loudness matching."""
 
 import json
-from pathlib import Path
 import shutil
 import subprocess
 import unittest
 
-from tests import test_engine
+from tests import test_engine, texts
+from tests.test_effect_schema import choices
 from tests.test_engine import FULL, np
 
 
-PRESETS = ("hd820", "hd800s", "hd650", "hd600", "hd660s", "t1", "dt880_250", "dt990_250", "dt990_600", "adx5000")
+PRESETS = tuple(load for load in choices("otl_hd820", "load") if load != "custom")
 
 
 class OtlTest(test_engine.EngineTest):
@@ -305,11 +305,10 @@ class OtlTest(test_engine.EngineTest):
 
     @unittest.skipUnless(shutil.which("node"), "needs Node")
     def test_panel_still_shows_the_fundamental(self):
-        js = Path(__file__).resolve().parents[1] / "web/dsp_app/static/dsp_preview_math.js"
-        script = """const fs = require('fs'), vm = require('vm'); vm.runInThisContext(fs.readFileSync(process.argv[1], 'utf8'));
-            const [rate, at, states] = JSON.parse(process.argv[2]);
+        script = texts.page_code("effect_rules", "dsp_preview_math") + """
+            const [rate, at, states] = JSON.parse(process.argv[1]);
             console.log(JSON.stringify(states.map(st => {
-                const amp = otlHd820PreviewParams({enabled:true,r_out:120,...st},50,rate);
+                const amp = otlHd820PreviewParams(settings({effects: {otl_hd820: {enabled: true, r_out: 120, ...st}}}, 'otl_hd820'), 50, rate);
                 return at.map(f => otlHd820MagDb(f,rate,amp));
             })));"""
         at = [20, 68, 110, 280, 1000, 3450, 5000, 6000, 15000, 20000]
@@ -317,7 +316,7 @@ class OtlTest(test_engine.EngineTest):
         for z, peak, hz in ((16, 160, 300), (80, 16, 20)):
             loads[f"custom:{z}:{peak}:{hz}"] = {"load": "custom", "load_ohms": z, "peak_ohms": peak, "peak_hz": hz}
         for rate in (44100, 192000):
-            cmd = ["node", "-e", script, js, json.dumps([rate, at, list(loads.values())])]
+            cmd = ["node", "-e", script, json.dumps([rate, at, list(loads.values())])]
             curves = json.loads(subprocess.run(cmd, capture_output=True, check=True).stdout)
             for load, curve in zip(loads, curves, strict=True):
                 with self.subTest(rate=rate, load=load):

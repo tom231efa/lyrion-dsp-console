@@ -4,6 +4,7 @@ import json
 import os
 
 from . import constants
+from .effect_rules import ENGINES
 from .validators import safe_float, safe_int
 
 
@@ -34,12 +35,7 @@ def load_effects_catalog() -> list[dict]:
         raise ValueError("effects.json top-level must be a JSON object")
     items = data.get("effects")
     if isinstance(items, list):
-        canonical_engines = {
-            fb["id"]: fb["engine"]
-            for fb in constants.FALLBACK_EFFECTS
-            if isinstance(fb.get("id"), str) and isinstance(fb.get("engine"), str)
-        }
-        valid_engines = set(canonical_engines.values()) | {"cmd"}
+        valid_engines = {*ENGINES.values(), "cmd"}
         seen: set[str] = set()
         for it in items:
             if not isinstance(it, dict):
@@ -54,18 +50,16 @@ def load_effects_catalog() -> list[dict]:
                 raise ValueError(f"effects.json duplicate effect id: {fid!r}")
             seen.add(fid)
             if eng.startswith("builtin_"):
-                if canonical_engines.get(fid) != eng:
+                if ENGINES.get(fid) != eng:
                     raise ValueError(f"effects.json built-in engine {eng!r} cannot be bound to alias id {fid!r}")
-            elif fid in canonical_engines and canonical_engines[fid] != eng:
-                raise ValueError(f"effects.json official id {fid!r} must use engine {canonical_engines[fid]!r}")
+            elif ENGINES.get(fid, eng) != eng:
+                raise ValueError(f"effects.json official id {fid!r} must use engine {ENGINES[fid]!r}")
         merged = list(items)
         for fb in constants.FALLBACK_EFFECTS:
             if fb["id"] not in seen:
                 merged.append(dict(fb))
         return merged
     return constants.FALLBACK_EFFECTS
-
-
 
 
 def normalize_preset(raw: dict) -> dict:
@@ -181,7 +175,7 @@ def sync_group(client_id: str) -> tuple[set[str], dict[str, dict]]:
                 if not isinstance(sm, list):
                     continue
                 sm_norms = {norm_client_id(str(mm)) for mm in sm if norm_client_id(str(mm))}
-                if not sm_norms:
+                if cmac not in sm_norms:  # switched off: it is told who plays without it
                     continue
                 if cmac in member_norms or (member_norms & sm_norms):
                     before = len(member_norms)
@@ -197,6 +191,7 @@ def resolve_player_max_rate(client_id: str, player_model: str, cli_max_rate: int
     Determine authoritative player & sync-group maxSupportedSamplerate ceiling (Hz).
     NEVER allows a manual device_max_rates entry to relax a known hardware/model ceiling,
     and propagates manual device_max_rates & model limits from all active sync_members!
+    The highest that squeezelite reports is 1536 kHz, for a DAC that takes DSD1024.
     """
     limits: list[int] = []
     if cli_max_rate >= 8000:
@@ -229,10 +224,10 @@ def resolve_player_max_rate(client_id: str, player_model: str, cli_max_rate: int
             limits.append(r_manual)
         minfo = caps_by_norm.get(mn)
         if minfo:
-            g_rate = safe_int(minfo.get("group_max_rate", 0), 0, 0, 768000)
+            g_rate = safe_int(minfo.get("group_max_rate", 0), 0, 0, 1536000)
             if g_rate >= 8000:
                 limits.append(g_rate)
-            m_rate = safe_int(minfo.get("max_rate", 0), 0, 0, 768000)
+            m_rate = safe_int(minfo.get("max_rate", 0), 0, 0, 1536000)
             if m_rate >= 8000:
                 limits.append(m_rate)
             m_model = str(minfo.get("model") or "").strip().lower()
@@ -240,6 +235,12 @@ def resolve_player_max_rate(client_id: str, player_model: str, cli_max_rate: int
                 limits.append(constants.LEGACY_MODEL_MAX_RATES[m_model])
 
     return min(limits) if limits else 0
+
+
+def resolve_player_channels(client_id: str) -> int:
+    """How many channels all players of the sync group take. Two, unless each of them says otherwise."""
+    members, caps = sync_group(client_id)
+    return min((safe_int(caps.get(name, {}).get(key), 2, 2, 64) for name in members for key in ("channels", "group_channels")), default=2)
 
 
 def family_rate_cap(is_441: bool, limit_hz: int) -> int:

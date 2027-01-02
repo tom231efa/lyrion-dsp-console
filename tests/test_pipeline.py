@@ -118,6 +118,29 @@ class PipelineJoinTest(unittest.TestCase):
         for options in ((), ("--next-track", self.token(path), "--join-ticket", "0" * 32)):
             self.assertEqual(subprocess.run(**self.command(path, "flc", *options), check=True).stdout, path.read_bytes())
 
+    def test_rates_that_flac_cannot_hold_when_they_are_multiplied(self):
+        self.preset(False)
+        for self.RATE, want in ((44056, 44056), (47952, 47952), (44100, 176400), (80005, 160010), (88115, 176230)):
+            made = subprocess.run(**self.command(self.track("song", self.recording(0.5, self.RATE)), "flc"), check=True).stdout
+            heard = subprocess.run(["ffmpeg", "-v", "error", "-i", "-", "-f", "s32le", "-"], input=made, stdout=subprocess.PIPE, check=True).stdout
+            self.assertEqual((int.from_bytes(made[18:21], "big") >> 4, len(heard) // 8), (want, self.RATE // 2 * (want // self.RATE)))
+        for self.RATE in (88112, 95904):  # not even as they are
+            made = subprocess.run(**self.command(self.track("song", self.recording(0.5, self.RATE)), "flc"), check=True).stdout
+            self.assertEqual(int.from_bytes(made[18:21], "big") >> 4, 192000)
+
+    def test_a_name_that_is_not_utf_8_plays(self):
+        self.preset(False)
+        profiles = json.loads((self.box / "profiles.json").read_text())
+        profiles["presets"]["p"]["effects"]["loudness_match"] = {"enabled": True, "track_mode": "album"}
+        (self.box / "profiles.json").write_text(json.dumps(profiles))
+        plain, old = self.track("plain", self.recording(1)), Path(os.fsdecode(os.fsencode(self.box) + "/月神.flac".encode("gbk")))
+        try:
+            shutil.copyfile(plain, old)
+        except OSError:
+            self.skipTest("the file system takes no such names")
+        self.assertEqual(self.convert(old).tobytes(), self.convert(plain).tobytes())
+        self.assertEqual([json.loads(line)["path"] for line in (self.box / "queue").read_text().splitlines()], [str(old), str(plain)])
+
     def test_seek_within_a_cue_track_is_not_a_track_boundary(self):
         self.preset(False)
         path = self.track("song", self.recording(3))
@@ -223,6 +246,46 @@ class PipelineJoinTest(unittest.TestCase):
             at = f"{cut / rate:.14f}"
             self.assertClose(np.vstack([self.convert(whole, "--start=0", f"--end={at}", "--next-track", f"{self.token(whole)}:{at}-2"),
                                         self.convert(whole, f"--start={at}", "--end=2", "--prev-track", f"{self.token(whole)}:0-{at}")]), want, -50)
+
+    @unittest.skipUnless(DSD_READY and os.access(SOX_DSD, os.X_OK), "needs dsd-plus and sox-dsd")
+    def test_dsd1024_plays_on_every_player(self):
+        """It stays as it is where a preset without effects meets a player that takes it. Otherwise dsd-plus goes first, as sox-dsd is not fast enough."""
+        rate = 45158400
+        t = np.arange(rate // 5) / rate
+        path = write_dsf(self.box / "song.dsf", one_bit(0.3 * np.sin(2 * np.pi * t[:, None] * [1000, 7000])), rate)
+        self.preset(False)
+        profiles = json.loads((self.box / "profiles.json").read_text())
+        profiles["presets"]["p"].update(effects={}, headroom_db=0.0)
+        (self.box / "profiles.json").write_text(json.dumps(profiles))
+        self.assertEqual(subprocess.run(**self.command(path, "dsf", "--max-rate", "1536000"), check=True).stdout, path.read_bytes())
+        part = ("--start", "0.05", "--end", "0.15")
+        for most, out in ((768000, 176400), (192000, 176400), (96000, 88200), (44100, 44100)):
+            for options, begin, end in (((), 0, 0.2), (part, 0.05, 0.15)):
+                got = self.convert(path, "--max-rate", str(most), *options)
+                self.assertEqual(len(got), round((end - begin) * out), (most, options))
+                t = np.arange(len(got))[:, None] / out + begin
+                off = got - 10 ** (-6 / 20) * 0.6 * np.sin(2 * np.pi * t * [1000, 7000])  # as loud as with sox-dsd alone
+                self.assertLess(np.abs(off)[out // 100:-out // 100].max(), 2e-3, (most, options))
+
+    @unittest.skipUnless(os.access(SOX_DSD, os.X_OK), "needs sox-dsd")
+    def test_a_dsf_file_with_a_wrong_header_plays(self):
+        """Here nobody has filled in how long it has become, which most players and sox-dsd take for silence."""
+        path, rate = self.box / "song.dsf", 2822400
+        whole = write_dsf(path, one_bit(0.3 * np.sin(2 * np.pi * np.arange(rate // 2)[:, None] / rate * [1000, 7000])), rate).read_bytes()
+        for effects in ({}, {"dsd_plus": {"enabled": True}}):
+            self.preset(False)
+            profiles = json.loads((self.box / "profiles.json").read_text())
+            profiles["presets"]["p"].update(effects=effects, headroom_db=0.0)
+            (self.box / "profiles.json").write_text(json.dumps(profiles))
+            sound = []
+            for count in (whole[64:72], bytes(8)):
+                path.write_bytes(whole[:64] + count + whole[72:])
+                sound.append(self.convert(path, "--max-rate", "192000"))
+                if not effects:
+                    got = subprocess.run(**self.command(path, "dsf", "--max-rate", "192000"), check=True).stdout
+                    self.assertEqual((got[:64], got[72:-8192]), (whole[:64], whole[72:-8192]))  # only what fills up the last block is not the same
+                    self.assertAlmostEqual(int.from_bytes(got[64:72], "little"), rate // 2, delta=7)
+            self.assertClose(sound[1][:len(sound[0])], sound[0], -60)
 
     def test_decay_is_played_when_nothing_follows_after_all(self):
         """The plugin takes the ticket away when the queue changes, at any time before the track has been decoded."""
@@ -442,6 +505,64 @@ class PipelineJoinTest(unittest.TestCase):
                 self.assertEqual(int.from_bytes(data[64:72], "little"), expected * 98 // 100)
                 self.assertEqual(int.from_bytes(data[12:20], "little"), len(data))
 
+    def test_the_engine_makes_dsd_with_a_modulator_that_is_a_file(self):
+        """By the pipe and by a file, alone and between others, with and without the modulator: there is always music, all of it, and
+        sox-dsd is not even there."""
+        self.preset(True)
+        profiles = json.loads((self.box / "profiles.json").read_text())
+        effects = profiles["presets"]["p"]["effects"]
+        effects["wta_upsampler"].update(taps=65536, mode="dsd256", dsd_modulator="mine")
+        profiles["presets"]["p"]["headroom_db"] = -6.0
+        catalog = json.loads((self.box / "effects.json").read_text())
+        catalog["effects"].append({"id": "own", "name": "own", "engine": "cmd", "config": {"command": "cat"}})
+        (self.box / "effects.json").write_text(json.dumps(catalog))
+        folder = self.box / "data/filters/modulators"
+        folder.mkdir(parents=True)
+        forgetful = self.box / "forgetful"  # nobody knows how long the room rings
+        forgetful.write_text(f"""#!/bin/sh\nfor a; do [ "$a" != --tail ] || exit 1; done\nexec '{ENGINE}' "$@"\n""")
+        forgetful.chmod(0o755)
+        noise = self.recording(0.6)
+        sound = np.cumsum(noise - noise.mean(0), 0)  # mostly below 1 kHz
+        sound = np.round(sound * 12000 / np.abs(sound).max()).astype("<i2")
+        first, song, last = self.track("first", sound[:8820]), self.track("song", sound[8820:17640]), self.track("last", sound[17640:])
+        joined = "--prev-track", self.token(first)
+        both = *joined, "--next-track", self.token(last)
+        text = "dsd 1\nname Mine\n{}rate 256\nsum 1 0.327739 0.0623251 0.00639903 0.000268499 4.09564e-06 4.03511e-09\nzeros 9607 19768 36284\nadapt -0.181826 0.0323156\ndrive 1.13874\ndither 0.00442242\n"
+        good, bad = text.format(""), text.format("gain 3\n")
+        other = text.format("").replace("rate 256", "rate 512")
+        for case, options, engine, room, own, modulator, frames in (
+            ("alone", (), ENGINE, False, False, good, 8820), ("after another", joined, ENGINE, False, False, good, 9702), ("between", both, ENGINE, False, False, good, 8820),
+            ("whole at first", (), ENGINE, False, True, good, 8820), ("whole at first, with a room between others", both, forgetful, True, False, good, 8820),
+            ("bad", (), ENGINE, False, False, bad, 8820), ("for another rate", (), ENGINE, False, False, other, 8820), ("gone", (), ENGINE, False, True, None, 8820),
+        ):
+            with self.subTest(case):
+                for old in (*self.box.glob("route_*"), *self.box.glob("telemetry_*"), *folder.iterdir()):
+                    old.unlink()
+                if modulator:
+                    (folder / "mine.txt").write_text(modulator)
+                effects["brir"]["enabled"], effects["own"] = room, {"enabled": own}
+                (self.box / "profiles.json").write_text(json.dumps(profiles))
+                command = self.command(song, "dsf", *options)
+                command["args"][5], command["args"][7] = engine, "/nonexistent/sox-dsd"
+                command["env"] |= {"HIFI_DSP_DATA": str(self.box / "data"), "TMPDIR": str(self.box)}
+                done = subprocess.run(**command, stderr=subprocess.PIPE, timeout=60)
+                said = done.stderr.decode()
+                self.assertEqual((done.returncode, len(said.splitlines())), (0, modulator != good), said)
+                size, bits, rate = (int.from_bytes(done.stdout[a:a + n], "little") for a, n in ((12, 8), (64, 8), (56, 4)))
+                self.assertEqual((rate, bits, size), (11289600, frames * 256, len(done.stdout)))
+                self.assertEqual(list(self.box.glob("hifi_dsf_*")), [])
+                ones = np.bitwise_count(np.frombuffer(done.stdout[92:], np.uint8).reshape(-1, 2, 4096).transpose(1, 0, 2).reshape(2, -1, 32)).sum(2)[:, :frames]
+                begin = 8820 - 882 * bool(options)  # with the last 20 ms of the track before
+                want = sound[begin:begin + frames].T
+                if not room:
+                    for levels in zip(ones, want):  # a millisecond at a time, where some bits at its ends are 40 dB below the music
+                        a, b = (x[:len(x) // 49 * 49].reshape(-1, 49).mean(1) for x in levels)
+                        self.assertGreater(np.corrcoef(a, b)[0, 1], 0.999)
+                route, tel = (json.loads(next(self.box.glob(name)).read_text()) for name in ("route_*", "telemetry_client_*"))
+                self.assertEqual((route["dsd_modulator"], route["modulator_names"]), ("mine", {"name": "Mine"}) if modulator else ("", {}))
+                self.assertEqual((tel["dsd_rate"], tel["dsd_damped"], tel["shaper_overloads"]), (11289600, 0, 0))
+                self.assertEqual("modulator_error" in tel, modulator in (bad, other))
+
     def test_room_at_low_rates(self):
         """A room needs 44.1 kHz. Where a track does not get there, it plays without one."""
         usual = ((88200, 44100, True), (96000, 88200, True), (176400, 88200, True), (192000, 176400, True))
@@ -537,18 +658,13 @@ class PipelineJoinTest(unittest.TestCase):
         self.assertLess(np.abs(got - want).max(), 1e-6)
         self.assertFalse((self.box / f"join_{sid}.done").exists())
 
-        for channels in (1, 6):
-            with self.subTest(channels=channels):
-                samples = np.resize(own, (rate, channels))
-                if channels > 2:
-                    samples[:, 2:] = -samples[:, 2:]
-                track = self.write(f"plain-{channels}.flac", samples, rate, "-sample_fmt", "s16")
-                got = played(track, "--prev-track", self.token(first))
-                self.assertEqual(len(got), len(want))
-                np.testing.assert_allclose(got[:882], want[:882], atol=1e-6)
-                pair = samples[:, [0, min(1, channels - 1)]]
-                np.testing.assert_allclose(got[882 + rate // 10:], pair[rate // 10:] / 2.0**31, atol=1e-6)
-                self.assertEqual(subprocess.run(**self.command(track, "flc"), check=True).stdout, track.read_bytes())
+        samples = np.resize(own, (rate, 1))  # the player puts a single channel on both sides
+        track = self.write("mono.flac", samples, rate, "-sample_fmt", "s16")
+        got = played(track, "--prev-track", self.token(first))
+        self.assertEqual(len(got), len(want))
+        np.testing.assert_allclose(got[:882], want[:882], atol=1e-6)
+        np.testing.assert_allclose(got[882 + rate // 10:], samples[rate // 10:, [0, 0]] / 2.0**31, atol=1e-6)
+        self.assertEqual(subprocess.run(**self.command(track, "flc"), check=True).stdout, track.read_bytes())
 
     def test_effects_that_only_the_track_before_can_have_go_on(self):
         """At a low rate some are left out, and others do not work at every ratio of the rates."""

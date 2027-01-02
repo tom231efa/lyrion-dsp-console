@@ -289,3 +289,11 @@ process.stdout.write(JSON.stringify(samples.map(args => interpMagDb(...args))));
 """
         actual = subprocess.check_output(["node", "-e", code], input=json.dumps(points).encode(), timeout=20)
         np.testing.assert_allclose(json.loads(actual), expected, atol=0.0001)
+
+    def test_an_unknown_voicing_is_refused(self):
+        for name in ("wta-ref", "lab-red"):
+            self.engine("--ratio", 1, "--voicing", name, data=bytes(800))
+        for name in ("", "wta", "WTA-HF", "off"):
+            done = self.engine("--ratio", 1, "--voicing", name, data=bytes(800), ok=False)
+            self.assertEqual((done.returncode, done.stdout), (2, b""))
+            self.assertIn(b"--voicing", done.stderr)

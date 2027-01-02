@@ -6,6 +6,7 @@ import os
 import stat
 import threading
 import time
+from typing import Callable
 
 try:
     import fcntl
@@ -53,24 +54,6 @@ def _write_all_fd(fd: int, data: bytes) -> None:
         if written <= 0:
             raise OSError(errno.EIO, "short write")
         off += written
-
-
-def _atomic_write_json(path: str, data: dict) -> None:
-    parent = os.path.dirname(os.path.abspath(path))
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    tmp = f"{path}.tmp.{os.getpid()}.{time.time_ns()}"
-    raw = (json.dumps(data, ensure_ascii=False) + "\n").encode("utf-8")
-    try:
-        with open(tmp, "wb") as f:
-            f.write(raw)
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, path)
-    except OSError:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
 
 
 def _safe_subdir_under_root(sub_dir: str, root_real: str) -> str:
@@ -172,10 +155,12 @@ def _methods_for_file(
     sox_dsd_bin: str,
     *,
     root_real: str = "",
+    channels_of: Callable[[str], int] = lambda path: 2,
 ) -> list[str]:
     ext = os.path.splitext(file_path)[1].lower()
+    mixed = channels_of(file_path) > 2
     if ext not in DSD_EXTS:
-        return ["pcm_v2_native"]
+        return [decode_method_tag(False, False, False, "", 0, mixed=mixed)]
     is_48k, is_dst = False, False
     if root_real:
         opened, err_no = _open_safe_regular_under_root_ex(file_path, root_real)
@@ -202,7 +187,7 @@ def _methods_for_file(
     rates = (192000, 384000) if is_48k else (176400, 352800)
     methods: list[str] = []
     for r in rates:
-        m = decode_method_tag(True, is_dst, True, dsd_mode, r, dp_ok, sx_ok)
+        m = decode_method_tag(True, is_dst, True, dsd_mode, r, dp_ok, dp_ok if mixed else sx_ok, mixed=mixed)
         if m not in methods:
             methods.append(m)
     return methods
@@ -219,14 +204,22 @@ def _discover_audio_files(
     ident_map: dict[str, tuple[int, int]] = {}
     err_dirs: set[str] = set()
     err_subtrees: set[str] = set()
+    unread: list[str] = []  # the files and folders themselves, one for each error
     info: dict[str, object] = {
         "root_ok": False,
         "truncated": False,
         "io_errors": 0,
+        "unread": unread,
         "error_dirs": err_dirs,
         "error_subtrees": err_subtrees,
         "ident_map": ident_map,
     }
+
+    def _unread(path: str, known: set[str], folder: str) -> None:
+        info["io_errors"] = int(info["io_errors"]) + 1  # type: ignore[call-overload]
+        unread.append(os.path.normpath(path))
+        known.add(os.path.normpath(folder))
+
     _DISCOVER_STATE.info = info
     root_real = os.path.realpath(root_dir)
     if not os.path.isdir(root_real):
@@ -238,8 +231,7 @@ def _discover_audio_files(
         if sub_st == "missing":
             return out
         if sub_st == "error":
-            info["io_errors"] = 1
-            err_subtrees.add(os.path.normpath(os.path.abspath(start_dir)))
+            _unread(os.path.abspath(start_dir), err_subtrees, os.path.abspath(start_dir))
             return out
         walk_root = os.path.normpath(os.path.abspath(start_dir))
     base_depth = root_real.rstrip(os.sep).count(os.sep)
@@ -258,8 +250,7 @@ def _discover_audio_files(
         except OSError as exc:
             closed = exc.errno == errno.EACCES and os.path.basename(cur) == "lost+found"  # only root may read that of a file system
             if int(exc.errno or 0) not in (_BENIGN_OPEN_ERRNOS if cur == walk_root else _NOT_THERE_ERRNOS) and not closed:
-                info["io_errors"] = int(info["io_errors"]) + 1  # type: ignore[arg-type]
-                err_subtrees.add(os.path.normpath(os.path.abspath(str(getattr(exc, "filename", None) or cur))))
+                _unread(cur, err_subtrees, os.path.abspath(str(getattr(exc, "filename", None) or cur)))
             continue
 
         sub_dirs: list[str] = []
@@ -273,8 +264,7 @@ def _discover_audio_files(
                 is_dir = entry.is_dir(follow_symlinks=False)
             except OSError as exc:
                 if int(exc.errno or 0) not in _BENIGN_OPEN_ERRNOS:
-                    info["io_errors"] = int(info["io_errors"]) + 1  # type: ignore[arg-type]
-                    err_subtrees.add(os.path.normpath(ep))
+                    _unread(ep, err_subtrees, ep)
                     if os.path.splitext(name)[1].lower() in AUDIO_EXTS:
                         err_dirs.add(os.path.normpath(cur))
                 continue
@@ -292,8 +282,7 @@ def _discover_audio_files(
                         safe_dirs.append(dp)
                 except OSError as exc:
                     if int(exc.errno or 0) not in _NOT_THERE_ERRNOS:
-                        info["io_errors"] = int(info["io_errors"]) + 1  # type: ignore[arg-type]
-                        err_subtrees.add(os.path.normpath(dp))
+                        _unread(dp, err_subtrees, dp)
                     continue
             for dp in reversed(safe_dirs):
                 stack.append(dp)
@@ -307,8 +296,7 @@ def _discover_audio_files(
             checked, err_no = _open_safe_regular_under_root_ex(os.path.join(cur, name), root_real)
             if checked is None:
                 if err_no not in _NOT_THERE_ERRNOS:
-                    info["io_errors"] = int(info["io_errors"]) + 1  # type: ignore[arg-type]
-                    err_dirs.add(os.path.normpath(cur))
+                    _unread(os.path.join(cur, name), err_dirs, cur)
                 continue
             rp, st, fd = checked
             _close_fd(fd)
@@ -348,11 +336,6 @@ def _discover_album_siblings_ex(album_dir: str, root_real: str, method: str = ""
     return out, io_errors
 
 
-def _discover_album_siblings(album_dir: str, root_real: str, method: str = "") -> list[tuple[str, int, int, int, int]]:
-    sibs, _err = _discover_album_siblings_ex(album_dir, root_real, method)
-    return sibs
-
-
 def _method_matches_file(file_path: str, method: str) -> bool:
     is_dsd_file = os.path.splitext(file_path)[1].lower() in DSD_EXTS
     is_dsd_method = not method.startswith("pcm_")
@@ -365,9 +348,9 @@ def _requeue_miss_items(queue_path: str, items: list[tuple[str, str]]) -> bool:
         return True
     now = int(time.time())
     payload = "".join(
-        json.dumps({"path": rp, "method": md, "ts": now}, ensure_ascii=False) + "\n"
+        json.dumps({"path": rp, "method": md, "ts": now}) + "\n"
         for rp, md in items
-    ).encode("utf-8")
+    ).encode()
     tok = f"{os.getpid()}.{time.time_ns()}"
     sp_tmp = f"{queue_path}.sptmp.restore.{tok}"
     sp_dst = f"{queue_path}.spill.restore.{tok}"
@@ -787,8 +770,3 @@ def _drain_miss_queue_ex(
         else:
             _ack_proc_files(remaining_procs, proc_locks)
     return items, rejected, io_errors, io_error_albums
-
-
-def _drain_miss_queue(queue_path: str, root_real: str, max_items: int = 4096) -> tuple[list[tuple[str, str]], int]:
-    items, rejected, _io_errs, _io_albums = _drain_miss_queue_ex(queue_path, root_real, max_items=max_items)
-    return items, rejected

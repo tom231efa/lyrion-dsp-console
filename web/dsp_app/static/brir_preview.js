@@ -22,22 +22,21 @@ function invalidateBrirPreviewCache(wavName = '') {
   }
 }
 
+/* What makes a difference to the engine: the angle of an imported room is in its file. */
+function brirAsked({ room, wav_file, angle_deg }) {
+  const own = room === 'custom';
+  return { room, wav: own ? wav_file : '', angle: own ? 30 : Math.round(angle_deg * 100) / 100 };
+}
+
 function brirPreviewKey(st, rate) {
-  const room = st?.room || 'reference_room';
-  const wav = room === 'custom' ? (st?.wav_file || '') : '';
-  const ang = room === 'custom' ? 30 : Math.round(Number(st?.angle_deg ?? 30) * 100) / 100;
-  const rev = room === 'custom' ? BRIR_WAV_REV : 0;
-  const head = room === 'custom' ? '' : (st?.head || 'ku100');
-  return `${room}|${wav}|${head}|${ang}|${rate}|${rev}`;
+  const { room, wav, angle } = brirAsked(st), own = room === 'custom';
+  return `${room}|${wav}|${own ? '' : st.head}|${angle}|${rate}|${own ? BRIR_WAV_REV : 0}`;
 }
 
 /* One at a time: the engine finishes a request even when nobody waits for it any more. */
 async function requestBrirPreview(st, rate) {
-  if (typeof fetch !== 'function' || !st || !st.enabled) return;
-  const room = st.room || 'reference_room';
-  const wav = room === 'custom' ? (st.wav_file || '') : '';
+  const { room, wav, angle } = brirAsked(st);
   if (room === 'custom' && !wav) return;
-  const ang = room === 'custom' ? 30 : Math.round(Number(st.angle_deg ?? 30) * 100) / 100;
   const key = brirPreviewKey(st, rate);
   BRIR_PREVIEW_WANTED_KEY = key;
   if (BRIR_PREVIEW_CACHE.has(key) || BRIR_PREVIEW_PENDING_KEY) return;
@@ -50,7 +49,7 @@ async function requestBrirPreview(st, rate) {
     const r = await fetch(API('api/brir/preview'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ room, head: st.head || 'ku100', wav_file: wav, angle_deg: ang, rate }),
+      body: JSON.stringify({ room, head: st.head, wav_file: wav, angle_deg: angle, rate }),
       signal: ctrl ? ctrl.signal : undefined,
     });
     if (!r.ok) return;
@@ -74,11 +73,11 @@ async function requestBrirPreview(st, rate) {
 }
 
 function roomAtRate(st, rate) {
-  return rate >= 44100 && (st?.room !== 'custom' || [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000].includes(rate));
+  return rate >= 44100 && (st.room !== 'custom' || [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000].includes(rate));
 }
 
 function brirPrepareCurve(st, rate) {
-  if (!st || !st.enabled || Number(st.mix ?? 1) <= 0 || !roomAtRate(st, rate)) {
+  if (!st.enabled || st.mix <= 0 || !roomAtRate(st, rate)) {
     return { fn: () => 0, meta: null };
   }
   let data = BRIR_PREVIEW_CACHE.get(brirPreviewKey(st, rate));
@@ -93,8 +92,7 @@ function brirPrepareCurve(st, rate) {
     if (!data) return { fn: () => 0, meta: null };
   }
 
-  const mix = Math.max(0, Math.min(1, Number(st.mix ?? 1)));
-  const amb = Math.max(0, Math.min(1, Number(st.ambience ?? 1)));
+  const { mix, ambience: amb } = st;
   const [ed, edt, et] = data.energy || [1, 0, 0];
   const eWet = Math.max(1e-18, ed + 2 * amb * edt + amb * amb * et);
   const s = 1 / Math.sqrt(eWet);
